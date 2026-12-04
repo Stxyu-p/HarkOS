@@ -99,3 +99,8 @@ config_schema:
     default: true
     label: "Share the open chat"
     description: "Give the voice the title and latest messages of the chat on screen when a call starts."
+  project_root:
+    type: str
+    default: ""
+    label: "Project folder"
+    description: "Working directory for sessions the voice starts itself, so project memory and relative paths resolve. Empty means Hermes decides."

@@ -26,8 +26,8 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 
 /*@ENGINE@*/
 
-const PLUGIN_ID = 'hark'
-const ROUTE = '/gemini-live'
+const PLUGIN_ID = /*@PLUGIN_ID@*/
+const ROUTE = `/${PLUGIN_ID}`
 const STYLE_ID = 'glive-plugin-style'
 const CSS = /*@CSS@*/ ''
 

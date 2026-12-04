@@ -18,6 +18,15 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 
 
+def plugin_id() -> str:
+    """The plugin's id, read from the native manifest — the one place it is written down."""
+    for line in (ROOT / "plugin.yaml").read_text(encoding="utf-8").splitlines():
+        if line.startswith("name:"):
+            return line.split(":", 1)[1].strip().strip("\"'")
+    raise SystemExit("plugin.yaml has no name:")
+
+
+
 def _engine(indent: str = "") -> str:
     text = (SRC / "engine.js").read_text(encoding="utf-8").rstrip() + "\n"
     if not indent:
@@ -31,8 +40,13 @@ def outputs() -> dict[Path, str]:
     dashboard = (SRC / "dashboard.js").read_text(encoding="utf-8")
     assert "/*@ENGINE@*/" in desktop and "/*@CSS@*/ ''" in desktop, "desktop.js placeholders missing"
     assert "  /*@ENGINE@*/" in dashboard, "dashboard.js placeholder missing"
-    desktop = desktop.replace("/*@ENGINE@*/\n", _engine()).replace("/*@CSS@*/ ''", json.dumps(css))
-    dashboard = dashboard.replace("  /*@ENGINE@*/\n", _engine("  "))
+    assert "/*@PLUGIN_ID@*/" in desktop and "/*@PLUGIN_ID@*/" in dashboard, "plugin id placeholder missing"
+    pid = json.dumps(plugin_id())
+    desktop = (desktop.replace("/*@PLUGIN_ID@*/", pid)
+                      .replace("/*@ENGINE@*/\n", _engine())
+                      .replace("/*@CSS@*/ ''", json.dumps(css)))
+    dashboard = (dashboard.replace("/*@PLUGIN_ID@*/", pid)
+                          .replace("  /*@ENGINE@*/\n", _engine("  ")))
     return {
         ROOT / "desktop" / "plugin.js": desktop,
         ROOT / "dashboard" / "dist" / "index.js": dashboard,
@@ -43,6 +57,11 @@ def outputs() -> dict[Path, str]:
 def main() -> int:
     check = "--check" in sys.argv[1:]
     stale = []
+    manifest = json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("name") != plugin_id() or manifest.get("tab", {}).get("path") != f"/{plugin_id()}":
+        print(f"dashboard/manifest.json disagrees with plugin.yaml name: {plugin_id()}")
+        if check:
+            return 1
     for path, content in outputs().items():
         current = path.read_text(encoding="utf-8") if path.exists() else None
         if current == content:

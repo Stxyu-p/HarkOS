@@ -88,7 +88,7 @@ function fakeGateway() {
   return { calls, emit, rpc, state, onEvent: fn => (listeners.add(fn), () => listeners.delete(fn)) }
 }
 
-function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval } = {}) {
+function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot } = {}) {
   const { createGeminiLiveEngine } = loadEngine()
   globalThis.WebSocket = fakeSocketClass(script)
   globalThis.WebSocket.all = []
@@ -102,7 +102,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
   const rest = async (path, opts) => {
     restCalls.push({ path, body: opts && opts.body })
     if (path === '/session') {
-      return { agent_name: agentName, voice_approval: voiceApproval, token: `tok${restCalls.length}`, ws_url: 'wss://fake', model: 'gemini-3.8-live', voice: opts.body.voice || 'Puck', persona: opts.body.persona || 'hermes', persona_label: opts.body.persona || 'Hermes', tools }
+      return { agent_name: agentName, voice_approval: voiceApproval, token: `tok${restCalls.length}`, ws_url: 'wss://fake', model: 'gemini-3.8-live', voice: opts.body.voice || 'Puck', persona: opts.body.persona || 'hermes', persona_label: opts.body.persona || 'Hermes', project_root: projectRoot, tools }
     }
     if (path === '/tool' && opts.body.name === 'run_readonly') {
       return { ok: true, result: { refused: true, layer: 'review', reason: 'That could print secrets.' } }
@@ -792,6 +792,30 @@ test('a new session gets the request alone, a follow-up keeps the call transcrip
   state.delegation.status = 'done'
   await CLIENT_TOOLS.ask_hermes({ request: 'now shorten that', where: 'last_task' }, {})
   assert.match(sent().voice_context, /set an alarm/)
+  await t.engine.stop()
+})
+
+test('a session the voice starts itself is created in the project folder', async () => {
+  const gateway = fakeGateway()
+  const t = makeEngine({ gateway, projectRoot: 'C:/Users/gugmn/Workspace/lotus-6650-final' })
+  await t.engine.start({})
+  await tick(5)
+  const { CLIENT_TOOLS } = t.engine._test
+  await CLIENT_TOOLS.ask_hermes({ request: 'update the deck', where: 'new' }, {})
+  const created = gateway.calls.find(c => c.method === 'session.create')
+  assert.deepEqual(created.params, { cwd: 'C:/Users/gugmn/Workspace/lotus-6650-final', cwd_explicit: true })
+  await t.engine.stop()
+})
+
+test('with no project folder the new session is created the way it always was', async () => {
+  const gateway = fakeGateway()
+  const t = makeEngine({ gateway })
+  await t.engine.start({})
+  await tick(5)
+  const { CLIENT_TOOLS } = t.engine._test
+  await CLIENT_TOOLS.ask_hermes({ request: 'update the deck', where: 'new' }, {})
+  const created = gateway.calls.find(c => c.method === 'session.create')
+  assert.deepEqual(created.params, {})
   await t.engine.stop()
 })
 

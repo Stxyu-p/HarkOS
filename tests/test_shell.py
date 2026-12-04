@@ -220,7 +220,7 @@ def test_contained_run_cannot_write_files(shell, tmp_path):
 
 
 def test_core_wires_settings_context_and_the_tool_declaration(home, core, monkeypatch):
-    home.write(config="plugins:\n  entries:\n    gemini-live:\n      settings:\n        readonly_shell: true\n",
+    home.write(config=f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n        readonly_shell: true\n",
                env="GEMINI_LIVE_API_KEY=k-123\n")
     seen = {}
 

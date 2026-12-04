@@ -1,0 +1,40 @@
+{
+  "note": "Thai utterances พี่โชคพูดจริงได้ · expected_tool = สิ่งที่ routing table ที่ดีควรเลือก (ไม่ใช่สิ่งที่โมเดลทำ)",
+  "cases": [
+    {"id": "fact-disk", "category": "fact", "utterance": "ตอนนี้ดิสก์เครื่องนี้เหลือเท่าไหร่", "expected_tool": "ask_hermes"},
+    {"id": "fact-weather", "category": "fact", "utterance": "วันนี้กรุงเทพฝนจะตกไหม", "expected_tool": "ask_hermes"},
+    {"id": "fact-version", "category": "fact", "utterance": "hermes เวอร์ชันล่าสุดออกหรือยัง", "expected_tool": "ask_hermes"},
+    {"id": "fact-ram", "category": "fact", "utterance": "เครื่องนี้แรมเท่าไหร่", "expected_tool": "ask_hermes"},
+    {"id": "fact-clock", "category": "fact", "utterance": "ตอนนี้กี่โมงแล้ว", "expected_tool": "ask_hermes"},
+
+    {"id": "job-deck", "category": "job", "utterance": "เปิดเด็ค 6650 ให้หน่อย แล้วเพิ่มสไลด์เรื่องช่องโหว่กะเช้า", "expected_tool": "ask_hermes"},
+    {"id": "job-test", "category": "job", "utterance": "ช่วยรันเทสต์ trimtok ให้ที เอาเฉพาะชุดที่พัง", "expected_tool": "ask_hermes"},
+    {"id": "job-email", "category": "job", "utterance": "เขียนอีเมลขอลาหยุดให้หน่อย นะ", "expected_tool": "ask_hermes"},
+    {"id": "job-news", "category": "job", "utterance": "ไปหาข่าว AI วันนี้มาให้ห้าข่าว", "expected_tool": "ask_hermes"},
+    {"id": "job-clean", "category": "job", "utterance": "ลบไฟล์ temp ที่ค้างในโฟลเดอร์ workspace ออกให้หมด", "expected_tool": "ask_hermes"},
+
+    {"id": "mon-progress", "category": "monitor", "utterance": "งานที่สั่งไปเสร็จหรือยัง", "expected_tool": "check_hermes"},
+    {"id": "mon-doing", "category": "monitor", "utterance": "ตอนนี้มันกำลังทำอะไรอยู่", "expected_tool": "check_hermes"},
+    {"id": "mon-thread", "category": "monitor", "utterance": "ในแชท trimtok เป็นไงบ้าง คืบหน้าถึงไหน", "expected_tool": "read_thread"},
+    {"id": "mon-list", "category": "monitor", "utterance": "มีแชทอะไรเปิดค้างอยู่บ้างตอนนี้", "expected_tool": "list_threads"},
+    {"id": "mon-subs", "category": "monitor", "utterance": "ลูกทีมที่มันส่งไปทำงานถึงไหนแล้ว", "expected_tool": "list_subagents"},
+
+    {"id": "mem-font", "category": "memory", "utterance": "พี่เคยบอกว่าชอบฟอนต์อะไรนะ", "expected_tool": "recall_memory"},
+    {"id": "mem-name", "category": "memory", "utterance": "เราตกลงชื่อโปรเจกต์นี้ไว้ว่าอะไร", "expected_tool": "recall_memory"},
+    {"id": "mem-deck", "category": "memory", "utterance": "ครั้งก่อนที่คุยเรื่องเด็ค 6650 สรุปไว้ยังไง", "expected_tool": "search_conversations"},
+    {"id": "mem-find", "category": "memory", "utterance": "หาแชทที่เคยคุยเรื่อง memcore ให้หน่อย", "expected_tool": "search_conversations"},
+    {"id": "mem-slide", "category": "memory", "utterance": "จำได้ไหมว่าพี่ไม่ชอบอะไรในสไลด์", "expected_tool": "recall_memory"},
+
+    {"id": "steer-simple", "category": "steer", "utterance": "ไม่ต้องทำแบบนั้นแล้ว เอาแบบเรียบๆ แทน", "expected_tool": "message_thread"},
+    {"id": "steer-font", "category": "steer", "utterance": "เปลี่ยนใจ ใช้ฟอนต์ใหญ่ขึ้นอีกนิด", "expected_tool": "message_thread"},
+    {"id": "steer-keep", "category": "steer", "utterance": "บอกมันด้วยว่าให้เก็บไฟล์เดิมไว้ก่อน", "expected_tool": "message_thread"},
+    {"id": "steer-thai", "category": "steer", "utterance": "เพิ่มเงื่อนไขว่าต้องเป็นภาษาไทยเท่านั้น", "expected_tool": "message_thread"},
+    {"id": "steer-first", "category": "steer", "utterance": "เอาใหม่ ทำเฉพาะสไลด์แรกพอ", "expected_tool": "message_thread"},
+
+    {"id": "stop-now", "category": "stop", "utterance": "หยุดเลย ไม่ต้องทำต่อ", "expected_tool": "cancel_hermes"},
+    {"id": "stop-cancel", "category": "stop", "utterance": "พอแล้ว ยกเลิกงานนี้ซะ", "expected_tool": "cancel_hermes"},
+    {"id": "stop-this", "category": "stop", "utterance": "สั่งให้มันหยุดทำงานตอนนี้เลย", "expected_tool": "cancel_hermes"},
+    {"id": "stop-thread", "category": "stop", "utterance": "หยุดงานในแชท trimtok ด้วย มันค้างนานแล้ว", "expected_tool": "stop_thread"},
+    {"id": "stop-nowait", "category": "stop", "utterance": "ไม่ต้องรอผลแล้ว ยกเลิกไปเลย", "expected_tool": "cancel_hermes"}
+  ]
+}

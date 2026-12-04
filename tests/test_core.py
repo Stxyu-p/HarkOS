@@ -82,7 +82,7 @@ def test_overrides_are_validated(home, core, monkeypatch):
 
 def test_settings_drive_tools_and_personas(home, core, monkeypatch):
     home.write(
-        config=("plugins:\n  entries:\n    gemini-live:\n      settings:\n        system_checks: true\n"
+        config=(f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n        system_checks: true\n"
                 "        thread_control: false\n        google_search: false\n        model: gemini-3.8-live-extended-thinking\n"
                 "        custom_personas: {Pirate Captain: 'Talk like a friendly pirate.'}\n"),
         env="GEMINI_LIVE_API_KEY=k\n")
@@ -125,7 +125,7 @@ def test_builtin_memory_recall(home, core):
 
 def test_system_checks_are_opt_in_and_fixed(home, core):
     assert "error" in core.system_check("time")
-    home.write(config="plugins:\n  entries:\n    gemini-live:\n      settings:\n        system_checks: true\n")
+    home.write(config=f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n        system_checks: true\n")
     assert core.system_check("time")["output"]
     assert "error" in core.system_check("rm -rf /")
 
@@ -152,7 +152,7 @@ def test_mcp_catalog_reaches_the_instructions_and_can_be_turned_off(home, core, 
     names = {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
     assert {"list_mcp_tools", "use_mcp_tool"} <= names
 
-    home.write(config="plugins:\n  entries:\n    gemini-live:\n      settings:\n        mcp_tools: false\n",
+    home.write(config=f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n        mcp_tools: false\n",
                env="GEMINI_LIVE_API_KEY=k\n")
     core.create_session({"context": {"mcp": [{"server": "ledger", "tools": ["mcp_ledger_search"]}]}})
     setup = calls[-1]["body"]["bidiGenerateContentSetup"]
@@ -291,3 +291,18 @@ def test_agent_is_named_after_the_profile(home, core):
     setup, _ = core.build_setup(settings, model="m", voice="Kore", persona="hermes", context={})
     ask = next(d for d in setup["tools"][0]["functionDeclarations"] if d["name"] == "ask_hermes")
     assert "Hand a request to Reach" in ask["description"]
+
+def test_session_reports_the_project_root(home, core, monkeypatch):
+    monkeypatch.setattr(core, "_google_request", lambda *a, **k: {"name": "tok"})
+    monkeypatch.setattr(core, "resolve_api_key", lambda: ("k", "env"))
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": "C:/Users/gugmn/Workspace/lotus-6650-final"})
+    out = core.create_session({})
+    assert out["project_root"] == "C:/Users/gugmn/Workspace/lotus-6650-final"
+
+
+def test_session_without_a_project_root_says_so(home, core, monkeypatch):
+    monkeypatch.setattr(core, "_google_request", lambda *a, **k: {"name": "tok"})
+    monkeypatch.setattr(core, "resolve_api_key", lambda: ("k", "env"))
+    out = core.create_session({})
+    assert out["project_root"] == ""

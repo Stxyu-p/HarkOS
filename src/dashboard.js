@@ -17,7 +17,8 @@
 
   /*@ENGINE@*/
 
-  const PLUGIN_API = '/api/plugins/hark'
+  const PLUGIN_ID = /*@PLUGIN_ID@*/
+  const PLUGIN_API = `/api/plugins/${PLUGIN_ID}`
 
   // ── doors ──────────────────────────────────────────────────────────────────────────────────
 
@@ -490,5 +491,5 @@
     )
   }
 
-  window.__HERMES_PLUGINS__.register('hark', GeminiLivePage)
+  window.__HERMES_PLUGINS__.register(PLUGIN_ID, GeminiLivePage)
 })()

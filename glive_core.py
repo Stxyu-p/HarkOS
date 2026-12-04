@@ -32,7 +32,19 @@ from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
-PLUGIN_ID = "hark"
+
+def _manifest_id() -> str:
+    """The plugin id, read from the native manifest beside this module — never written twice."""
+    try:
+        for line in (Path(__file__).resolve().parent / "plugin.yaml").read_text(encoding="utf-8").splitlines():
+            if line.startswith("name:"):
+                return line.split(":", 1)[1].strip().strip("\"'") or "hark"
+    except OSError:
+        pass
+    return "hark"
+
+
+PLUGIN_ID = _manifest_id()
 VERSION = "1.2.1"
 
 API_ROOT = "https://generativelanguage.googleapis.com"
@@ -105,6 +117,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "turn_detection": "balanced",
     "share_chat_context": True,
     "voice_approval": False,
+    "project_root": "",
 }
 TURN_DETECTION = ("patient", "balanced", "snappy")
 
@@ -727,6 +740,7 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
     return {"token": name, "ws_url": WS_URL, "model": model, "voice": voice, "persona": persona,
             "persona_label": _persona_label(persona, settings), "agent_name": agent_name(),
             "voice_approval": bool(settings.get("voice_approval")), "tools": routes,
+            "project_root": str(settings.get("project_root") or ""),
             "expires_at": _iso(expires), "resumed": bool(handle)}
 
 

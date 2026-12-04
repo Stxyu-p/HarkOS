@@ -1743,7 +1743,10 @@
       if (args.where !== 'new' && focus.sessionId) {
         return resolveTarget()
       }
-      const created = await env.rpc('session.create', {}, 30000).catch(() => null)
+      // A session the voice starts itself runs in the user's project folder when one is set, so
+      // project memory and relative paths resolve the same way they do in the chat they came from.
+      const cwd = session && session.project_root
+      const created = await env.rpc('session.create', cwd ? { cwd, cwd_explicit: true } : {}, 30000).catch(() => null)
 
       return created && created.session_id ? { sessionId: created.session_id, viaComposer: false, fresh: true } : resolveTarget()
     }
@@ -2621,7 +2624,8 @@
     }
   }
 
-  const PLUGIN_API = '/api/plugins/hark'
+  const PLUGIN_ID = "hark"
+  const PLUGIN_API = `/api/plugins/${PLUGIN_ID}`
 
   // ── doors ──────────────────────────────────────────────────────────────────────────────────
 
@@ -3094,5 +3098,5 @@
     )
   }
 
-  window.__HERMES_PLUGINS__.register('hark', GeminiLivePage)
+  window.__HERMES_PLUGINS__.register(PLUGIN_ID, GeminiLivePage)
 })()
