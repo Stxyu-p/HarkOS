@@ -116,7 +116,53 @@ async def ask_one(core, case: dict, ws_module) -> dict:
     }
 
 
-async def run(cases: list[dict], delay: float) -> list[dict]:
+
+def ask_one_rest(core, case: dict, model: str) -> dict:
+    """Same setup, different transport: one generateContent call, first functionCall wins.
+
+    The Live endpoint is the real target; this is the sanctioned proxy for when the key has no
+    realtime quota left (see bench/README.md). Same instruction, same tool declarations.
+    """
+    import urllib.error
+    import urllib.request
+
+    settings = core.load_settings()
+    setup, _routes = core.build_setup(settings, model=model, voice=settings["voice"],
+                                      persona=settings.get("persona") or "hermes", context={})
+    body = {
+        "systemInstruction": setup.get("systemInstruction"),
+        "tools": setup.get("tools"),
+        "contents": [{"role": "user", "parts": [{"text": case["utterance"]}]}],
+        "generationConfig": {"temperature": 0},
+    }
+    key, _src = core.resolve_api_key()
+    url = f"{core.API_ROOT}/v1beta/models/{model}:generateContent"
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers={"x-goog-api-key": key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:400]
+        raise RuntimeError(f"{exc.code}: {detail}") from exc
+    parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+    calls = [p["functionCall"] for p in parts if p.get("functionCall")]
+    first = calls[0] if calls else None
+    said = " ".join(p["text"] for p in parts if p.get("text")).strip()
+    return {
+        "id": case["id"],
+        "category": case["category"],
+        "utterance": case["utterance"],
+        "expected_tool": case["expected_tool"],
+        "expected_args": case.get("expected_args") or {},
+        "actual_tool": (first or {}).get("name") or "(none)",
+        "actual_args": (first or {}).get("args") or {},
+        "args_ok": args_ok(case.get("expected_args"), (first or {}).get("args")),
+        "said": said[:200],
+    }
+
+
+async def run(cases: list[dict], delay: float, mode: str = "live", model: str = "") -> list[dict]:
     import websockets
 
     import glive_core as core
@@ -124,7 +170,10 @@ async def run(cases: list[dict], delay: float) -> list[dict]:
     rows = []
     for i, case in enumerate(cases, 1):
         try:
-            row = await ask_one(core, case, websockets)
+            if mode == "rest":
+                row = await asyncio.to_thread(ask_one_rest, core, case, model or "gemini-3.5-flash")
+            else:
+                row = await ask_one(core, case, websockets)
         except Exception as exc:  # a broken case must not kill the run
             row = {"id": case["id"], "category": case["category"], "utterance": case["utterance"],
                    "expected_tool": case["expected_tool"], "expected_args": case.get("expected_args") or {},
@@ -162,6 +211,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--delay", type=float, default=0.4)
     ap.add_argument("--like", default="", metavar="PLUGIN_ID",
                     help="seed settings from plugins.entries.<PLUGIN_ID> (e.g. gemini-live)")
+    ap.add_argument("--mode", default="live", choices=("live", "rest"),
+                    help="live: the realtime endpoint (what a call uses); rest: generateContent proxy")
+    ap.add_argument("--model", default="", help="model id for --mode rest (default gemini-3.5-flash)")
     args = ap.parse_args(argv)
 
     if args.like:
@@ -172,9 +224,11 @@ def main(argv: list[str] | None = None) -> int:
     cases = load_cases(Path(args.cases))
     if args.limit:
         cases = cases[: args.limit]
-    rows = asyncio.run(run(cases, args.delay))
+    rows = asyncio.run(run(cases, args.delay, args.mode, args.model))
     report = score(rows)
     report["rows"] = rows
+    report["mode"] = args.mode
+    report["model"] = args.model or ("gemini-3.5-flash" if args.mode == "rest" else "live")
     print(f"\naccuracy {report['correct']}/{report['total']} = {report['accuracy']:.1%}")
     for cat in CATEGORIES:
         if cat in report["by_category"]:
