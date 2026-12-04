@@ -262,6 +262,10 @@ _PATH_CHECKED = {"cat", "head", "tail", "grep", "ls", "stat", "file", "wc", "du"
 def check_command(command: str, cwd: Optional[Path],
                   hermes_home: Optional[Path] = None) -> tuple[Optional[list[str]], str]:
     """Layer 1. Returns (argv, "") when allowed, else (None, reason)."""
+    if os.name != "posix":
+        # The rules are POSIX by construction (allow-listed binaries, /var/log, no drive letters).
+        # Approving a command here only to have it spawn nothing would read as "it ran".
+        return None, "read-only commands are available on POSIX hosts only"
     cmd = str(command or "").strip()
     if not cmd:
         return None, "empty command"
@@ -398,6 +402,9 @@ def _limits() -> None:  # pragma: no cover - runs in the child
 
 
 def execute(argv: list[str], cwd: Path) -> dict[str, Any]:
+    if os.name != "posix":
+        return {"refused": True, "layer": "rules",
+                "reason": "read-only commands are available on POSIX hosts only"}
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
            "HOME": str(Path.home()), "TERM": "dumb", "NO_COLOR": "1", "SYSTEMD_PAGER": "", "PAGER": "cat",
            "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}

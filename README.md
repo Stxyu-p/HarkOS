@@ -143,14 +143,22 @@ dashboard/plugin_api.py  REST routes at /api/plugins/hark (shared by Desktop and
 src/engine.js         the call engine (audio, Live socket, tool router, delegation) — no imports
 src/desktop.js        Desktop shell        src/dashboard.js  dashboard shell        src/ui.css  styles
 scripts/build.py      inlines the engine/CSS into desktop/plugin.js and dashboard/dist/ (--check for CI)
+scripts/test.py       the one gate: bundles fresh + Python suite + engine suite, one verdict
+scripts/deploy.py     link this checkout into ~/.hermes/plugins, enable it, run the doctor
 upstream/             the companion Desktop patch and its PR notes
 ```
 
 ```bash
+python scripts/test.py             # bundles, Python suite, engine suite → "3/3 gates passed"
 python scripts/build.py            # regenerate the bundles after editing src/
-scripts/test.sh                    # Python + engine tests with Hermes' own interpreter (never starts a server)
-GLIVE_LIVE=1 GLIVE_HOME=<a hermes home with a key> node tests/engine.test.mjs   # real hark calls
+python scripts/deploy.py           # install/refresh the live plugin (idempotent)
+python bench/score_call.py --since "<call start>" --script fact-disk,mem-font   # score a real call
 ```
+
+`scripts/test.py` finds the Hermes source itself (`HARK_HERMES_AGENT`, then `$HERMES_HOME/hermes-agent`,
+then `~/.hermes/hermes-agent`) and bootstraps `.devdeps` from `requirements-dev.txt`, so no long
+`PYTHONPATH` incantation is needed. `tests/test_shell.py` is POSIX-only and skips elsewhere; the
+refusal on non-POSIX hosts is pinned by `tests/test_shell_platform.py`, which runs everywhere.
 
 Never start a second `hermes serve`/`hermes dashboard` on a machine whose Hermes backend runs as a
 service while testing: a new backend can reap the running one as an orphan. The tests above never do.

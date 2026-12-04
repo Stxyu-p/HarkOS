@@ -18,12 +18,23 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 
 
+def _manifest_field(name: str) -> str:
+    for line in (ROOT / "plugin.yaml").read_text(encoding="utf-8").splitlines():
+        if line.startswith(f"{name}:"):
+            return line.split(":", 1)[1].strip().strip("\"'")
+    raise SystemExit(f"plugin.yaml has no {name}:")
+
+
 def plugin_id() -> str:
     """The plugin's id, read from the native manifest — the one place it is written down."""
-    for line in (ROOT / "plugin.yaml").read_text(encoding="utf-8").splitlines():
-        if line.startswith("name:"):
-            return line.split(":", 1)[1].strip().strip("\"'")
-    raise SystemExit("plugin.yaml has no name:")
+    return _manifest_field("name")
+
+
+def code_version() -> str:
+    for line in (ROOT / "hark_core.py").read_text(encoding="utf-8").splitlines():
+        if line.startswith("VERSION ="):
+            return line.split("=", 1)[1].strip().strip("\"'")
+    raise SystemExit("hark_core.py has no VERSION")
 
 
 
@@ -57,6 +68,9 @@ def outputs() -> dict[Path, str]:
 def main() -> int:
     check = "--check" in sys.argv[1:]
     stale = []
+    if _manifest_field("version") != code_version():
+        print(f"plugin.yaml version {_manifest_field('version')} != hark_core VERSION {code_version()}")
+        return 1
     manifest = json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("name") != plugin_id() or manifest.get("tab", {}).get("path") != f"/{plugin_id()}":
         print(f"dashboard/manifest.json disagrees with plugin.yaml name: {plugin_id()}")

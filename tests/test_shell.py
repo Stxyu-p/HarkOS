@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
+
+# The sandbox is POSIX by construction: an allow-list of commands, /var/log, no drive letters, and
+# a symlink-escape check. On Windows every case fails for the same reason (a C:\ path reads as
+# shell syntax), which buried 63 real assertions under noise. Skip the module there so a red suite
+# means something; the feature is off by default and documented as POSIX-only.
+pytestmark = pytest.mark.skipif(
+    os.name != "posix",
+    reason="read-only shell sandbox is POSIX-only (allow-list, /var/log, no drive letters)",
+)
 
 
 @pytest.fixture

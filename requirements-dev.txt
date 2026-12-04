@@ -1,0 +1,7 @@
+# Test-only dependencies, installed into .devdeps (never site-packages).
+# Hermes itself is not listed: the suite imports agent.secret_scope / hermes_cli.config /
+# hermes_constants from a Hermes source tree, which scripts/test.py locates.
+ruamel.yaml>=0.18
+fastapi>=0.110
+httpx>=0.27
+websockets>=15
