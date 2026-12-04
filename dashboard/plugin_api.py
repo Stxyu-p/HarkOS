@@ -1,4 +1,4 @@
-"""Gemini Live backend routes, mounted at ``/api/plugins/gemini-live/``.
+"""hark backend routes, mounted at ``/api/plugins/hark/``.
 
 Shared by the Desktop half (``ctx.rest``) and the web dashboard tab (``fetchJSON``). Every
 request runs inside the requesting profile's scope (the dashboard mount binds it), so the key,
@@ -17,8 +17,8 @@ from typing import Any, NoReturn
 
 from fastapi import APIRouter, HTTPException
 
-_CORE_PATH = Path(__file__).resolve().parent.parent / "glive_core.py"
-_CORE_NAME = "hermes_gemini_live_core"
+_CORE_PATH = Path(__file__).resolve().parent.parent / "hark_core.py"
+_CORE_NAME = "hermes_hark_core"
 
 
 def _core():

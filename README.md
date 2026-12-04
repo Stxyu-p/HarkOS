@@ -1,6 +1,6 @@
-# Gemini Live for Hermes
+# hark for Hermes
 
-![Gemini Live for Hermes](docs/assets/banner.png)
+![hark for Hermes](docs/assets/banner.png)
 
 Full-duplex voice calls with your Hermes agent, powered by the Gemini Live API. Talk naturally,
 interrupt any time, and let the voice hand real work to Hermes while you keep talking. It can watch
@@ -70,9 +70,9 @@ The other routes to Hermes (`ask_hermes`, `message_thread`, `steer_subagent`, `u
 ## Install
 
 ```bash
-hermes plugins install cineglobe/hermes-gemini-live --enable
+hermes plugins install cineglobe/hermes-hark --enable
 hermes config set GEMINI_LIVE_API_KEY <your key>     # https://aistudio.google.com/apikey
-hermes gemini-live doctor                             # checks the key and lists your Live models
+hermes hark doctor                             # checks the key and lists your Live models
 ```
 
 A free Gemini API key works, within Google's free-tier limits. If a new call is over quota before Gemini speaks, it retries without Google Search and then on `gemini-2.5-flash-native-audio-latest`, and says so in the transcript.
@@ -83,14 +83,14 @@ voice, instructions and tools are locked server-side.
 
 ### Where it shows up
 
-- **Desktop:** in the composer's voice-engine picker as **Gemini Live**, next to the built-in
+- **Desktop:** in the composer's voice-engine picker as **hark**, next to the built-in
   engines, when your Desktop has the `composer.voiceEngines` area (see below). The start-voice
-  button then starts a Gemini Live call. On older Desktop builds it adds its own call button. Also:
-  a **Gemini Live** page in the sidebar (call screen, transcript, activity, threads), a status-bar
-  chip during a call, and palette commands (*Gemini Live: Start voice call*, *End call*, *Toggle mute*).
-- **Web dashboard:** a **Gemini Live** tab with the same call screen.
+  button then starts a hark call. On older Desktop builds it adds its own call button. Also:
+  a **hark** page in the sidebar (call screen, transcript, activity, threads), a status-bar
+  chip during a call, and palette commands (*hark: Start voice call*, *End call*, *Toggle mute*).
+- **Web dashboard:** a **hark** tab with the same call screen.
 
-### Settings (`plugins.entries.gemini-live.settings`, or Settings → Plugins)
+### Settings (`plugins.entries.hark.settings`, or Settings → Plugins)
 
 | Key | Default | |
 |---|---|---|
@@ -102,7 +102,7 @@ voice, instructions and tools are locked server-side.
 | `readonly_reviewer_model` | `gemini-3.5-flash-lite` | The safety reviewer. |
 | `turn_detection` | `balanced` | `patient` / `balanced` / `snappy`. |
 
-## A Gemini Live entry in the built-in voice pickers
+## A hark entry in the built-in voice pickers
 
 **Desktop.** The plugin SDK had no way to add an engine to the composer's voice picker, so this
 project includes a small companion change to Hermes Desktop (`upstream/desktop-voice-engines.patch`):
@@ -112,13 +112,13 @@ backend change, and nothing changes for users without such a plugin. The plugin 
 uses it automatically.
 
 **Mobile — a request to the Hermes team.** The Hermes mobile app currently offers only GPT Live, and
-its source is not public yet, so we could not add it ourselves. We would love **Gemini Live as an
+its source is not public yet, so we could not add it ourselves. We would love **hark as an
 option in the mobile voice picker** too. Everything the app would need already exists on the
-backend side of this plugin (`/api/plugins/gemini-live/session` mints the locked ephemeral token;
+backend side of this plugin (`/api/plugins/hark/session` mints the locked ephemeral token;
 the tool router and delegation logic are framework-free in `src/engine.js`).
 
 **Open offer.** If the Hermes maintainers would like it, we are happy to contribute the whole thing
-to Hermes itself: the backend, the Desktop and dashboard UIs, and help with mobile, so Gemini Live
+to Hermes itself: the backend, the Desktop and dashboard UIs, and help with mobile, so hark
 becomes a built-in voice engine everywhere next to GPT Live. Just say the word in the PR or an issue.
 
 ## Guides
@@ -137,10 +137,10 @@ becomes a built-in voice engine everywhere next to GPT Live. Just say the word i
 ## Development
 
 ```
-glive_core.py         backend: settings, key, model list, token mint, tool catalog, memory, server tools
-glive_shell.py        run_readonly: rules → review → contained run
-dashboard/plugin_api.py  REST routes at /api/plugins/gemini-live (shared by Desktop and dashboard)
-src/engine.js         the call engine (audio, Gemini Live socket, tool router, delegation) — no imports
+hark_core.py         backend: settings, key, model list, token mint, tool catalog, memory, server tools
+hark_shell.py        run_readonly: rules → review → contained run
+dashboard/plugin_api.py  REST routes at /api/plugins/hark (shared by Desktop and dashboard)
+src/engine.js         the call engine (audio, Live socket, tool router, delegation) — no imports
 src/desktop.js        Desktop shell        src/dashboard.js  dashboard shell        src/ui.css  styles
 scripts/build.py      inlines the engine/CSS into desktop/plugin.js and dashboard/dist/ (--check for CI)
 upstream/             the companion Desktop patch and its PR notes
@@ -149,7 +149,7 @@ upstream/             the companion Desktop patch and its PR notes
 ```bash
 python scripts/build.py            # regenerate the bundles after editing src/
 scripts/test.sh                    # Python + engine tests with Hermes' own interpreter (never starts a server)
-GLIVE_LIVE=1 GLIVE_HOME=<a hermes home with a key> node tests/engine.test.mjs   # real Gemini Live calls
+GLIVE_LIVE=1 GLIVE_HOME=<a hermes home with a key> node tests/engine.test.mjs   # real hark calls
 ```
 
 Never start a second `hermes serve`/`hermes dashboard` on a machine whose Hermes backend runs as a

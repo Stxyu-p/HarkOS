@@ -53,5 +53,5 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def core():
-    import glive_core
-    return importlib.reload(glive_core)
+    import hark_core
+    return importlib.reload(hark_core)

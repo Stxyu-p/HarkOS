@@ -419,7 +419,7 @@ def run_readonly(command: str, transcript: str, *, enabled: bool, key: str, mode
                  request: Callable[[str, str, Optional[dict]], dict],
                  hermes_home: Optional[str] = None) -> dict[str, Any]:
     if not enabled:
-        return {"error": "Read-only commands are turned off in the Gemini Live settings."}
+        return {"error": "Read-only commands are turned off in the hark settings."}
     root = workspace_root(Path(cwd)) if cwd else None
     where = root or Path("/")
     argv, why = check_command(command, root, Path(hermes_home) if hermes_home else None)

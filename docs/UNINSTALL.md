@@ -6,32 +6,32 @@ user runs the key step themselves.
 
 ## 1. Stop any call and quit Desktop
 
-End any Gemini Live call, then quit Hermes Desktop with ⌘Q.
+End any hark call, then quit Hermes Desktop with ⌘Q.
 
 ## 2. Remove the plugin from Hermes
 
 ```bash
-hermes plugins disable gemini-live || true
-ls -la ~/.hermes/plugins/gemini-live          # should be a symlink to the repo checkout
-rm ~/.hermes/plugins/gemini-live              # removes only the LINK; the repo checkout stays
-rm -rf ~/.hermes/desktop-plugins/gemini-live  # Desktop's app-level copy of the UI half
+hermes plugins disable hark || true
+ls -la ~/.hermes/plugins/hark          # should be a symlink to the repo checkout
+rm ~/.hermes/plugins/hark              # removes only the LINK; the repo checkout stays
+rm -rf ~/.hermes/desktop-plugins/hark  # Desktop's app-level copy of the UI half
 ```
 
-If `~/.hermes/plugins/gemini-live` is a real folder rather than a symlink (because it was installed
-with `hermes plugins install`), use `hermes plugins remove gemini-live` instead of `rm`.
+If `~/.hermes/plugins/hark` is a real folder rather than a symlink (because it was installed
+with `hermes plugins install`), use `hermes plugins remove hark` instead of `rm`.
 
 Do the same for every profile it was added to:
 
 ```bash
-ls -d ~/.hermes/profiles/*/plugins/gemini-live 2>/dev/null
+ls -d ~/.hermes/profiles/*/plugins/hark 2>/dev/null
 ```
 
 ## 3. Remove its settings
 
 ```bash
-hermes config unset plugins.entries.gemini-live
-hermes config get plugins.enabled                 # if gemini-live is still listed, remove it:
-# hermes config set plugins.enabled '[...the list without gemini-live...]'
+hermes config unset plugins.entries.hark
+hermes config get plugins.enabled                 # if hark is still listed, remove it:
+# hermes config set plugins.enabled '[...the list without hark...]'
 ```
 
 Or restore the backup made during setup, if nothing else has changed since:
@@ -66,13 +66,13 @@ cd apps/desktop && npm run pack  # rebuilds the original Hermes.app
 
 ```bash
 hermes gateway restart
-hermes plugins list | grep -i gemini || echo "gemini-live is gone"
+hermes plugins list | grep -i gemini || echo "hark is gone"
 ```
 
 Open Desktop and confirm that:
-- the **Gemini Live** sidebar entry, composer button and status chip are gone;
+- the **hark** sidebar entry, composer button and status chip are gone;
 - the voice picker shows only the built-in engines;
-- **Capabilities → Plugins** doesn't list gemini-live.
+- **Capabilities → Plugins** doesn't list hark.
 
 ## 7. Demo leftovers (optional; ask the user about each)
 

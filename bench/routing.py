@@ -5,7 +5,7 @@
     python bench/routing.py --cases bench/cases.json --limit 5
 
 Each case is one user sentence with the tool a competent routing table would pick. The bench mints
-a real ephemeral token through ``glive_core.create_session`` (so the model, instruction, personas
+a real ephemeral token through ``hark_core.create_session`` (so the model, instruction, personas
 and tool declarations are exactly the ones a live call gets), then sends the sentence as text over
 the Live socket and records the first ``toolCall`` it makes.
 
@@ -186,7 +186,7 @@ def ask_one_rest(core, case: dict, model: str) -> dict:
 async def run(cases: list[dict], delay: float, mode: str = "live", model: str = "") -> list[dict]:
     import websockets
 
-    import glive_core as core
+    import hark_core as core
 
     rows = []
     for i, case in enumerate(cases, 1):
@@ -226,20 +226,20 @@ def adopt_settings(core, plugin_id: str) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Route Thai voice utterances through the live hark model.")
+    ap = argparse.ArgumentParser(description="Route Thai voice utterances through the live Gemini model.")
     ap.add_argument("--cases", default=str(ROOT / "bench" / "cases.json"))
     ap.add_argument("--out", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--delay", type=float, default=1.0, help="seconds between cases")
     ap.add_argument("--like", default="", metavar="PLUGIN_ID",
-                    help="seed settings from plugins.entries.<PLUGIN_ID> (e.g. gemini-live)")
+                    help="seed settings from plugins.entries.<PLUGIN_ID> (e.g. hark)")
     ap.add_argument("--mode", default="live", choices=("live", "rest"),
                     help="live: the realtime endpoint (what a call uses); rest: generateContent proxy")
     ap.add_argument("--model", default="", help="model id for --mode rest (default gemini-3.5-flash)")
     args = ap.parse_args(argv)
 
     if args.like:
-        import glive_core as core
+        import hark_core as core
         used = adopt_settings(core, args.like)
         print(f"settings from {args.like}: {json.dumps(used, ensure_ascii=False)}")
 

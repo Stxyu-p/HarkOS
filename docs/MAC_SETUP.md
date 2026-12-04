@@ -1,6 +1,6 @@
 # Mac setup and end-to-end test (instructions for a local coding agent)
 
-These steps install Gemini Live into the Hermes on **this Mac**: the Desktop app at
+These steps install hark into the Hermes on **this Mac**: the Desktop app at
 `~/.hermes/hermes-agent/apps/desktop/release/mac-arm64/Hermes.app`, built from the
 `~/.hermes/hermes-agent` checkout, and its local backend. Work through them in order and stop at the
 first failure.
@@ -26,16 +26,16 @@ cd <this repo> && python3 scripts/build.py --check   # bundles match src/
 ```bash
 cp ~/.hermes/config.yaml ~/.hermes/config.yaml.bak-$(date +%Y%m%d%H%M%S)
 mkdir -p ~/.hermes/plugins
-ln -s "$PWD" ~/.hermes/plugins/gemini-live      # run from this repo's root
-hermes plugins enable gemini-live
-hermes plugins doctor gemini-live
+ln -s "$PWD" ~/.hermes/plugins/hark      # run from this repo's root
+hermes plugins enable hark
+hermes plugins doctor hark
 ```
 
 ## 3. Gemini key (the user runs this, not the agent)
 
 ```bash
 hermes config set GEMINI_LIVE_API_KEY <key from https://aistudio.google.com/apikey>
-hermes gemini-live doctor          # should say the key works and list Live models
+hermes hark doctor          # should say the key works and list Live models
 ```
 
 If `gemini-3.8-live` reports a quota error, pick `gemini-2.5-flash-native-audio-latest` on the
@@ -44,9 +44,9 @@ call screen. Quotas are per model.
 ## 4. Load it in Desktop
 
 1. Quit Hermes Desktop completely (⌘Q) and reopen it, so the backend loads the plugin's routes.
-2. In **Capabilities → Plugins**, turn on **gemini-live** (Desktop has its own enable switch,
+2. In **Capabilities → Plugins**, turn on **hark** (Desktop has its own enable switch,
    which is off by default), then click **Rescan**.
-3. Check that **Gemini Live** appears in the sidebar and that its page shows the model, voice and
+3. Check that **hark** appears in the sidebar and that its page shows the model, voice and
    persona pickers without a key warning.
 4. In macOS **System Settings → Privacy & Security → Microphone**, allow Hermes.
 
@@ -58,14 +58,14 @@ Desktop.
 Turn on the opt-in server tools, after backing up config first:
 
 ```bash
-hermes config set plugins.entries.gemini-live.settings.readonly_shell true
-hermes config set plugins.entries.gemini-live.settings.system_checks true
+hermes config set plugins.entries.hark.settings.readonly_shell true
+hermes config set plugins.entries.hark.settings.system_checks true
 ```
 
 MCP tools are on by default. Every MCP server already connected to this profile is visible to the
 voice.
 
-## 6. Optional: "Gemini Live" inside the built-in voice picker
+## 6. Optional: "hark" inside the built-in voice picker
 
 This needs the companion Desktop patch (`upstream/desktop-voice-engines.patch`) and a rebuild.
 **Ask the user first.** It modifies their Hermes checkout, and `hermes update` will need the change
@@ -80,7 +80,7 @@ cd apps/desktop && npm run pack             # rebuilds release/mac-arm64/Hermes.
 ```
 
 Reopen the app. The composer's voice-engine menu (the chevron next to the mic) should now list
-**Gemini Live**. Choosing it makes the mic button start a Gemini Live call, and the plugin's own
+**hark**. Choosing it makes the mic button start a hark call, and the plugin's own
 composer button disappears. To undo, follow `docs/UNINSTALL.md` §5.
 
 ## 7. End-to-end test (speak each step and watch the Activity tab)
@@ -100,4 +100,4 @@ composer button disappears. To undo, follow `docs/UNINSTALL.md` §5.
 | 11 | "Goodbye." | Says goodbye and hangs up. |
 
 Report each row as pass or fail with what you saw. For failures, include the Desktop devtools
-console lines tagged `gemini-live` and `hermes logs --since 10m | grep -i gemini`.
+console lines tagged `hark` and `hermes logs --since 10m | grep -i gemini`.

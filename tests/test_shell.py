@@ -11,8 +11,8 @@ import pytest
 @pytest.fixture
 def shell():
     import importlib.util
-    path = Path(__file__).resolve().parent.parent / "glive_shell.py"
-    spec = importlib.util.spec_from_file_location("glive_shell_under_test", path)
+    path = Path(__file__).resolve().parent.parent / "hark_shell.py"
+    spec = importlib.util.spec_from_file_location("hark_shell_under_test", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

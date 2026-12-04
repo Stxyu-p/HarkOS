@@ -1,4 +1,4 @@
-// Engine behaviour tests. Offline by default: a scripted fake of the Gemini Live socket and a
+// Engine behaviour tests. Offline by default: a scripted fake of the hark socket and a
 // contract-shaped fake of the Hermes gateway. `GLIVE_LIVE=1` adds tests/live_engine.mjs (real API).
 //
 //   node tests/engine.test.mjs
@@ -553,12 +553,12 @@ test('a spoken promise with no tool call gets exactly one follow-through nudge',
 })
 
 test('promise detection ignores sign-offs', () => {
-  const { glPromisedAction } = loadEngine()
+  const { harkPromisedAction } = loadEngine()
   for (const yes of ["I'll ask Hermes to check", 'Let me look that up', "I'm going to have Hermes search", 'I will get Hermes to run it']) {
-    assert.ok(glPromisedAction(yes), yes)
+    assert.ok(harkPromisedAction(yes), yes)
   }
   for (const no of ['Let me know if you need anything else.', "I'll be here.", 'Hermes checked and it is green.', 'Sure, ask away.']) {
-    assert.ok(!glPromisedAction(no), no)
+    assert.ok(!harkPromisedAction(no), no)
   }
 })
 
@@ -573,8 +573,8 @@ test('the name Hermes survives mishearing in the transcript', async () => {
 })
 
 test('the orb is one fixed set of dots that never jumps', () => {
-  const { glCreateOrb } = loadEngine()
-  const orb = glCreateOrb()
+  const { harkCreateOrb } = loadEngine()
+  const orb = harkCreateOrb()
   let points = []
   const g = { clearRect: () => { points = [] }, beginPath() {}, fill() {}, arc: (x, y) => points.push([x, y]), globalAlpha: 1, fillStyle: '' }
   const names = ['terminal', 'web_search', 'read_file', 'mcp_tool']
@@ -602,7 +602,7 @@ test('the orb is one fixed set of dots that never jumps', () => {
 })
 
 test('the real Hermes tools each get a fitting symbol', () => {
-  const { glSymbolFor, glSample } = loadEngine()
+  const { harkSymbolFor, harkSample } = loadEngine()
   const expected = {
     terminal: 'terminal', read_terminal: 'terminal', process_manage: 'terminal', execute_code: 'code',
     read_file: 'file', write_file: 'edit', patch: 'edit', search_files: 'search', x_search: 'search',
@@ -617,15 +617,15 @@ test('the real Hermes tools each get a fitting symbol', () => {
     mcp_github_list_issues: 'mcp', manage_connections: 'mcp', something_new: 'tool'
   }
   for (const [name, symbol] of Object.entries(expected)) {
-    assert.equal(glSymbolFor(name), symbol, name)
-    assert.equal(glSample(symbol, 132).length, 132)
-    assert.ok(glSample(symbol, 132).every(([x, y]) => Math.abs(x) <= 1 && Math.abs(y) <= 1), `${symbol} stays inside its circle`)
+    assert.equal(harkSymbolFor(name), symbol, name)
+    assert.equal(harkSample(symbol, 132).length, 132)
+    assert.ok(harkSample(symbol, 132).every(([x, y]) => Math.abs(x) <= 1 && Math.abs(y) <= 1), `${symbol} stays inside its circle`)
   }
 })
 
 test('a refused tool turns red on the orb without moving a dot', () => {
-  const { glCreateOrb } = loadEngine()
-  const orb = glCreateOrb()
+  const { harkCreateOrb } = loadEngine()
+  const orb = harkCreateOrb()
   let points = 0
   const fills = []
   const g = { clearRect: () => { points = 0; fills.length = 0 }, beginPath() {}, fill() { fills.push(g.fillStyle) }, arc: () => { points += 1 }, globalAlpha: 1, fillStyle: '' }
@@ -722,12 +722,12 @@ test('without a gesture report, a vanished approval is still called answered els
 })
 
 test('notices show the news, not the instructions for the voice', () => {
-  const { glNoticeShown } = loadEngine()
-  assert.equal(glNoticeShown('[Hermes update] The user approved that request. Acknowledge it in a few words.'), 'The user approved that request.')
-  assert.equal(glNoticeShown('[Hermes update] The user nodded to approve that request, and Hermes has it. Acknowledge it in a word or two, like "Approved."'), 'The user nodded to approve that request, and Hermes has it.')
-  assert.equal(glNoticeShown("[Hermes update] Hermes needs the user's approval before it can do this: rm x. Ask it as one short, plain question, as if it's yours to do. Then say they can nod or shake. They can nod."), "Hermes needs the user's approval before it can do this: rm x.")
-  assert.equal(glNoticeShown("[Hermes update] Hermes needs the user's approval before it can do this: rm x. Say in one plain sentence what it wants to do and ask them to decide. You cannot approve it yourself."), "Hermes needs the user's approval before it can do this: rm x.")
-  assert.equal(glNoticeShown('[Hermes update] About your request “x”: Hermes replied: What should it say? Tell the user what that says, and only that. Say something was done only if it says so. If it asks a question, ask the user, then send their reply with ask_hermes, where last_task.'), 'About your request “x”: Hermes replied: What should it say?')
+  const { harkNoticeShown } = loadEngine()
+  assert.equal(harkNoticeShown('[Hermes update] The user approved that request. Acknowledge it in a few words.'), 'The user approved that request.')
+  assert.equal(harkNoticeShown('[Hermes update] The user nodded to approve that request, and Hermes has it. Acknowledge it in a word or two, like "Approved."'), 'The user nodded to approve that request, and Hermes has it.')
+  assert.equal(harkNoticeShown("[Hermes update] Hermes needs the user's approval before it can do this: rm x. Ask it as one short, plain question, as if it's yours to do. Then say they can nod or shake. They can nod."), "Hermes needs the user's approval before it can do this: rm x.")
+  assert.equal(harkNoticeShown("[Hermes update] Hermes needs the user's approval before it can do this: rm x. Say in one plain sentence what it wants to do and ask them to decide. You cannot approve it yourself."), "Hermes needs the user's approval before it can do this: rm x.")
+  assert.equal(harkNoticeShown('[Hermes update] About your request “x”: Hermes replied: What should it say? Tell the user what that says, and only that. Say something was done only if it says so. If it asks a question, ask the user, then send their reply with ask_hermes, where last_task.'), 'About your request “x”: Hermes replied: What should it say?')
 })
 
 test('a voice message cannot answer an approval, and ending the call clears it', async () => {
@@ -822,9 +822,9 @@ test('with no project folder the new session is created the way it always was', 
   await t.engine.stop()
 })
 
-test('glPlain strips markdown for speech', () => {
-  const { glPlain } = loadEngine()
-  assert.equal(glPlain('## Done\n- **one** `two`\n[link](http://x)'), 'Done • one two link')
+test('harkPlain strips markdown for speech', () => {
+  const { harkPlain } = loadEngine()
+  assert.equal(harkPlain('## Done\n- **one** `two`\n[link](http://x)'), 'Done • one two link')
 })
 
 let failed = 0

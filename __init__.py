@@ -1,8 +1,8 @@
-"""Gemini Live for Hermes — agent half.
+"""hark for Hermes — agent half.
 
 The call itself lives in the Desktop pane (``desktop/plugin.js``) and the web dashboard tab
 (``dashboard/``); both reach ``dashboard/plugin_api.py`` for the session token and server tools.
-This half adds ``hermes gemini-live`` for setup checks from a terminal.
+This half adds ``hermes hark`` for setup checks from a terminal.
 """
 
 from __future__ import annotations
@@ -12,19 +12,19 @@ import json
 
 def _core():
     # Imported on use: `hermes --help` loads every plugin, and this half only needs the core
-    # when a `hermes gemini-live` command actually runs.
-    from . import glive_core
-    return glive_core
+    # when a `hermes hark` command actually runs.
+    from . import hark_core
+    return hark_core
 
 
 def _doctor(_args) -> int:
     core = _core()
     key, source = core.resolve_api_key()
     settings = core.load_settings()
-    print(f"Gemini Live plugin {core.VERSION}")
+    print(f"hark plugin {core.VERSION}")
     if not key:
         print("✗ No Gemini API key. Set one with:  hermes config set GEMINI_LIVE_API_KEY <key>")
-        print("  (or add it in Desktop → Settings → Plugins → Gemini Live). Get a key at aistudio.google.com/apikey")
+        print("  (or add it in Desktop → Settings → Plugins → hark). Get a key at aistudio.google.com/apikey")
         return 1
     print(f"✓ API key found ({source})")
     try:
@@ -81,5 +81,5 @@ def _setup(parser) -> None:
 
 
 def register(ctx) -> None:
-    ctx.register_cli_command(name="gemini-live", help="Gemini Live voice: setup checks and model list",
+    ctx.register_cli_command(name="hark", help="hark voice: setup checks and model list",
                              setup_fn=_setup, handler_fn=_dispatch)

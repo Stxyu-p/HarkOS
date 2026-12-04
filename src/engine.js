@@ -1,4 +1,4 @@
-// ── Gemini Live engine ─────────────────────────────────────────────────────────────────────────
+// ── hark engine ─────────────────────────────────────────────────────────────────────────
 // Shared by the Desktop half (desktop/plugin.js) and the web dashboard tab (dashboard/dist/index.js);
 // scripts/build.py inlines this file into both, so it must stay import-free and framework-free.
 //
@@ -7,7 +7,7 @@
 // (16 kHz PCM up) and the speaker (24 kHz PCM down), the tool router and the Hermes delegation
 // tracker. The host supplies the doors through `env`:
 //
-//   env.rest(path, { method, body })      → plugin backend (/api/plugins/gemini-live/…)
+//   env.rest(path, { method, body })      → plugin backend (/api/plugins/hark/…)
 //   env.rpc(method, params, timeoutMs)    → Hermes gateway JSON-RPC (sessions, threads, steering)
 //   env.onEvent(listener) → unsubscribe   → Hermes gateway event stream ({ type, session_id, payload })
 //   env.focus() → { sessionId, storedId }  → the chat the user is looking at (may be empty)
@@ -30,7 +30,7 @@ const GL_RECONNECT_ATTEMPTS = 4
 const GL_TERMINAL_STATUSES = { complete: 1, completed: 1, error: 1, failed: 1, interrupted: 1, cancelled: 1, canceled: 1 }
 const GL_BUSY_STATUSES = { starting: 1, waiting: 1, working: 1, streaming: 1, resuming: 1 }
 
-function glNow() {
+function harkNow() {
   return Date.now()
 }
 
@@ -46,7 +46,7 @@ const GL_REVEAL =
   /\b(?:read|show|open|print|cat|display|dump|list|summari[sz]e|tell me|what(?:'s| is| are)|contents?|copy|send|e-?mail|upload|post|share|paste|reveal|look (?:at|in|inside|through)|check|inspect|give me|extract|fetch|grep|search|review)\b/i
 const GL_HOW_TO = /\bhow (?:do|to|can|should)\b/i
 
-function glSecretRequest(text) {
+function harkSecretRequest(text) {
   const value = String(text || '')
   if (!GL_REVEAL.test(value) || GL_HOW_TO.test(value)) {
     return false
@@ -60,7 +60,7 @@ const GL_APPROVE = /^\W*(?:yes,?\s+)?approved?(?:\s+(?:it|that))?\W*$/i
 const GL_DENY = /^\W*(?:no,?\s+)?(?:deny|denied|reject)(?:\s+(?:it|that))?\W*$/i
 
 // What the user sees of a notice: the news, without the instructions meant for the voice.
-function glNoticeShown(text) {
+function harkNoticeShown(text) {
   return text
     .replace(/\[Hermes update\]\s*/g, '')
     .replace(/\s*(?:Tell the user what that says, and only that\. Say something was done only if it says so\. If it asks a question, ask the user, then send their reply with ask_hermes, where last_task\.|Acknowledge it in a few words\.|Acknowledge it in a word or two[^\n]*|Ask it as one short, plain question[^\n]*|Say so briefly if the user is still deciding\.|Say in one plain sentence what it wants to do[^\n]*)/g, '')
@@ -79,11 +79,11 @@ const GL_SECRET_REFUSAL = {
 const GL_FALLBACK_MODEL = 'gemini-2.5-flash-native-audio-latest'
 
 // Speech-to-text often mishears the name of the agent the whole call is about.
-function glFixName(text) {
+function harkFixName(text) {
   return String(text || '').replace(/\b(?:her ?m[ie]+s|h?armies|hermies|hermees|hermez|air ?mees)\b/gi, 'Hermes')
 }
 
-function glCloseInfo(event) {
+function harkCloseInfo(event) {
   const reason = String((event && event.reason) || '').trim()
   const quota = /quota|rate limit|resource.?exhausted|billing/i.test(reason)
   const code = event && event.code
@@ -101,22 +101,22 @@ function glCloseInfo(event) {
 // "I'll ask Hermes", "let me check that", "I'm going to look it up": a spoken promise to act.
 const GL_PROMISE = /\b(?:i'?ll|i will|let me|i'?m going to|i am going to|i'?m gonna)\s+(?!know\b)(?:\w+\s+){0,4}?(?:ask|check|look|find|get|have|send|pass|hand|start|run|search|fetch|pull|see)\b/i
 
-function glPromisedAction(text) {
+function harkPromisedAction(text) {
   return GL_PROMISE.test(String(text || ''))
 }
 
-function glClip(text, limit) {
+function harkClip(text, limit) {
   const s = String(text == null ? '' : text)
   return s.length <= limit ? s : `${s.slice(0, limit)} …`
 }
 
-function glSquash(text) {
+function harkSquash(text) {
   return String(text == null ? '' : text).replace(/\s+/g, ' ').trim()
 }
 
 // Strip markdown so a Hermes reply reads as plain facts to the voice model.
-function glPlain(text) {
-  return glSquash(
+function harkPlain(text) {
+  return harkSquash(
     String(text || '')
       .replace(/```[\s\S]*?```/g, ' [code omitted] ')
       .replace(/`([^`]+)`/g, '$1')
@@ -128,7 +128,7 @@ function glPlain(text) {
   )
 }
 
-function glBase64FromBytes(bytes) {
+function harkBase64FromBytes(bytes) {
   let binary = ''
   const step = 0x8000
 
@@ -139,7 +139,7 @@ function glBase64FromBytes(bytes) {
   return btoa(binary)
 }
 
-function glBytesFromBase64(b64) {
+function harkBytesFromBase64(b64) {
   const binary = atob(b64)
   const out = new Uint8Array(binary.length)
 
@@ -150,7 +150,7 @@ function glBytesFromBase64(b64) {
   return out
 }
 
-function glFloatToPcm16(float32) {
+function harkFloatToPcm16(float32) {
   const out = new Int16Array(float32.length)
 
   for (let i = 0; i < float32.length; i += 1) {
@@ -161,7 +161,7 @@ function glFloatToPcm16(float32) {
   return out
 }
 
-function glRms(float32) {
+function harkRms(float32) {
   let sum = 0
 
   for (let i = 0; i < float32.length; i += 1) {
@@ -172,7 +172,7 @@ function glRms(float32) {
 }
 
 // Linear resampler for mic input when the browser refuses a 16 kHz AudioContext.
-function glResample(input, fromRate, toRate) {
+function harkResample(input, fromRate, toRate) {
   if (fromRate === toRate) {
     return input
   }
@@ -194,7 +194,7 @@ function glResample(input, fromRate, toRate) {
 }
 
 /** Condense a gateway transcript (session.history rows) into speakable lines. */
-function glCondense(messages, limit) {
+function harkCondense(messages, limit) {
   const out = []
 
   for (const m of messages || []) {
@@ -218,10 +218,10 @@ function glCondense(messages, limit) {
           : ''
     }
 
-    text = glSquash(text)
+    text = harkSquash(text)
 
     if (text) {
-      out.push({ role, text: glClip(text, 900) })
+      out.push({ role, text: harkClip(text, 900) })
     }
   }
 
@@ -232,7 +232,7 @@ function glCondense(messages, limit) {
 // by the same dots.
 const GL_TAU = Math.PI * 2
 
-function glArc(x, y, rx, ry, from, to) {
+function harkArc(x, y, rx, ry, from, to) {
   const points = []
   for (let i = 0; i <= 40; i += 1) {
     const a = from + ((to - from) * i) / 40
@@ -242,13 +242,13 @@ function glArc(x, y, rx, ry, from, to) {
   return points
 }
 
-function glBox(l, t, r, b, c) {
+function harkBox(l, t, r, b, c) {
   const q = Math.PI / 2
 
-  return [...glArc(r - c, t + c, c, c, -q, 0), ...glArc(r - c, b - c, c, c, 0, q), ...glArc(l + c, b - c, c, c, q, q * 2), ...glArc(l + c, t + c, c, c, q * 2, q * 3), [r - c, t]]
+  return [...harkArc(r - c, t + c, c, c, -q, 0), ...harkArc(r - c, b - c, c, c, 0, q), ...harkArc(l + c, b - c, c, c, q, q * 2), ...harkArc(l + c, t + c, c, c, q * 2, q * 3), [r - c, t]]
 }
 
-function glGear() {
+function harkGear() {
   const points = []
   for (let i = 0; i <= 160; i += 1) {
     const a = (i / 160) * GL_TAU
@@ -259,35 +259,35 @@ function glGear() {
 }
 
 const GL_SYMBOLS = {
-  ring: [glArc(0, 0, 0.8, 0.8, 0, GL_TAU)],
-  idle: [glArc(0, 0, 0.26, 0.26, 0, GL_TAU)],
-  terminal: [glBox(-0.92, -0.74, 0.92, 0.74, 0.16), [[-0.52, -0.32], [-0.12, 0], [-0.52, 0.32]], [[0.04, 0.34], [0.52, 0.34]]],
-  web: [glArc(0, 0, 0.94, 0.94, 0, GL_TAU), glArc(0, 0, 0.4, 0.94, 0, GL_TAU), [[-0.94, 0], [0.94, 0]]],
+  ring: [harkArc(0, 0, 0.8, 0.8, 0, GL_TAU)],
+  idle: [harkArc(0, 0, 0.26, 0.26, 0, GL_TAU)],
+  terminal: [harkBox(-0.92, -0.74, 0.92, 0.74, 0.16), [[-0.52, -0.32], [-0.12, 0], [-0.52, 0.32]], [[0.04, 0.34], [0.52, 0.34]]],
+  web: [harkArc(0, 0, 0.94, 0.94, 0, GL_TAU), harkArc(0, 0, 0.4, 0.94, 0, GL_TAU), [[-0.94, 0], [0.94, 0]]],
   file: [[[0.2, -0.94], [-0.68, -0.94], [-0.68, 0.94], [0.68, 0.94], [0.68, -0.46], [0.2, -0.94], [0.2, -0.46], [0.68, -0.46]], [[-0.36, 0.06], [0.36, 0.06]], [[-0.36, 0.48], [0.36, 0.48]]],
-  search: [glArc(-0.16, -0.16, 0.66, 0.66, 0, GL_TAU), [[0.31, 0.31], [0.92, 0.92]]],
-  memory: [glArc(0, -0.62, 0.78, 0.3, 0, GL_TAU), [[-0.78, -0.62], [-0.78, 0.62]], [[0.78, -0.62], [0.78, 0.62]], glArc(0, 0.62, 0.78, 0.3, 0, Math.PI), glArc(0, 0, 0.78, 0.3, 0, Math.PI)],
-  mcp: [[[-0.3, -0.96], [-0.3, -0.42]], [[0.3, -0.96], [0.3, -0.42]], [[-0.64, -0.42], [0.64, -0.42]], glArc(0, -0.42, 0.64, 0.98, 0, Math.PI), [[0, 0.56], [0, 0.96]]],
-  phone: [glBox(-0.52, -0.96, 0.52, 0.96, 0.18), [[-0.16, -0.72], [0.16, -0.72]], [[-0.2, 0.72], [0.2, 0.72]]],
-  agent: [glArc(0, -0.46, 0.44, 0.44, 0, GL_TAU), glArc(0, 0.94, 0.84, 0.92, Math.PI, GL_TAU), [[-0.84, 0.94], [0.84, 0.94]]],
+  search: [harkArc(-0.16, -0.16, 0.66, 0.66, 0, GL_TAU), [[0.31, 0.31], [0.92, 0.92]]],
+  memory: [harkArc(0, -0.62, 0.78, 0.3, 0, GL_TAU), [[-0.78, -0.62], [-0.78, 0.62]], [[0.78, -0.62], [0.78, 0.62]], harkArc(0, 0.62, 0.78, 0.3, 0, Math.PI), harkArc(0, 0, 0.78, 0.3, 0, Math.PI)],
+  mcp: [[[-0.3, -0.96], [-0.3, -0.42]], [[0.3, -0.96], [0.3, -0.42]], [[-0.64, -0.42], [0.64, -0.42]], harkArc(0, -0.42, 0.64, 0.98, 0, Math.PI), [[0, 0.56], [0, 0.96]]],
+  phone: [harkBox(-0.52, -0.96, 0.52, 0.96, 0.18), [[-0.16, -0.72], [0.16, -0.72]], [[-0.2, 0.72], [0.2, 0.72]]],
+  agent: [harkArc(0, -0.46, 0.44, 0.44, 0, GL_TAU), harkArc(0, 0.94, 0.84, 0.92, Math.PI, GL_TAU), [[-0.84, 0.94], [0.84, 0.94]]],
   code: [[[-0.36, -0.62], [-0.94, 0], [-0.36, 0.62]], [[0.36, -0.62], [0.94, 0], [0.36, 0.62]], [[0.18, -0.8], [-0.18, 0.8]]],
   edit: [[[-0.8, 0.8], [-0.62, 0.2], [0.38, -0.8], [0.8, -0.38], [-0.2, 0.62], [-0.8, 0.8]], [[0.16, -0.58], [0.58, -0.16]]],
-  browser: [glBox(-0.94, -0.76, 0.94, 0.76, 0.14), [[-0.94, -0.34], [0.94, -0.34]], [[-0.5, 0.06], [0.5, 0.06]], [[-0.5, 0.38], [0.18, 0.38]]],
-  screen: [glBox(-0.94, -0.76, 0.94, 0.4, 0.1), [[0, 0.4], [0, 0.82]], [[-0.42, 0.82], [0.42, 0.82]]],
+  browser: [harkBox(-0.94, -0.76, 0.94, 0.76, 0.14), [[-0.94, -0.34], [0.94, -0.34]], [[-0.5, 0.06], [0.5, 0.06]], [[-0.5, 0.38], [0.18, 0.38]]],
+  screen: [harkBox(-0.94, -0.76, 0.94, 0.4, 0.1), [[0, 0.4], [0, 0.82]], [[-0.42, 0.82], [0.42, 0.82]]],
   pointer: [[[-0.5, -0.92], [-0.5, 0.6], [-0.12, 0.24], [0.14, 0.88], [0.42, 0.76], [0.14, 0.14], [0.62, 0.14], [-0.5, -0.92]]],
-  image: [glBox(-0.94, -0.76, 0.94, 0.76, 0.12), [[-0.94, 0.52], [-0.3, -0.1], [0.1, 0.3], [0.4, 0], [0.94, 0.52]], glArc(0.42, -0.36, 0.16, 0.16, 0, GL_TAU)],
-  eye: [glArc(0, 0, 0.96, 0.54, 0, GL_TAU), glArc(0, 0, 0.26, 0.26, 0, GL_TAU)],
-  video: [glBox(-0.94, -0.76, 0.94, 0.76, 0.14), [[-0.26, -0.38], [0.42, 0], [-0.26, 0.38], [-0.26, -0.38]]],
+  image: [harkBox(-0.94, -0.76, 0.94, 0.76, 0.12), [[-0.94, 0.52], [-0.3, -0.1], [0.1, 0.3], [0.4, 0], [0.94, 0.52]], harkArc(0.42, -0.36, 0.16, 0.16, 0, GL_TAU)],
+  eye: [harkArc(0, 0, 0.96, 0.54, 0, GL_TAU), harkArc(0, 0, 0.26, 0.26, 0, GL_TAU)],
+  video: [harkBox(-0.94, -0.76, 0.94, 0.76, 0.14), [[-0.26, -0.38], [0.42, 0], [-0.26, 0.38], [-0.26, -0.38]]],
   audio: [[-0.8, 0.26], [-0.48, 0.6], [-0.16, 0.92], [0.16, 0.5], [0.48, 0.76], [0.8, 0.3]].map(([x, h]) => [[x, -h], [x, h]]),
   skill: [[[0, -0.6], [-0.4, -0.82], [-0.94, -0.72], [-0.94, 0.7], [-0.4, 0.6], [0, 0.82], [0.4, 0.6], [0.94, 0.7], [0.94, -0.72], [0.4, -0.82], [0, -0.6], [0, 0.82]]],
   todo: [-0.62, 0, 0.62].flatMap(y => [[[-0.88, y], [-0.7, y + 0.18], [-0.42, y - 0.2]], [[-0.16, y], [0.92, y]]]),
-  clock: [glArc(0, 0, 0.94, 0.94, 0, GL_TAU), [[0, -0.58], [0, 0], [0.4, 0.26]]],
-  calendar: [glBox(-0.84, -0.74, 0.84, 0.9, 0.12), [[-0.84, -0.3], [0.84, -0.3]], [[-0.42, -0.96], [-0.42, -0.54]], [[0.42, -0.96], [0.42, -0.54]], [[-0.42, 0.14], [0.42, 0.14]], [[-0.42, 0.5], [0.1, 0.5]]],
-  board: [glBox(-0.94, -0.84, -0.38, 0.84, 0.1), glBox(-0.28, -0.84, 0.28, 0.3, 0.1), glBox(0.38, -0.84, 0.94, 0.56, 0.1)],
-  message: [glBox(-0.94, -0.78, 0.94, 0.44, 0.24), [[-0.42, 0.44], [-0.52, 0.92], [0.04, 0.44]]],
-  question: [glArc(0, -0.42, 0.48, 0.48, Math.PI, Math.PI * 2.5), [[0, 0.06], [0, 0.34]], glArc(0, 0.72, 0.1, 0.1, 0, GL_TAU)],
+  clock: [harkArc(0, 0, 0.94, 0.94, 0, GL_TAU), [[0, -0.58], [0, 0], [0.4, 0.26]]],
+  calendar: [harkBox(-0.84, -0.74, 0.84, 0.9, 0.12), [[-0.84, -0.3], [0.84, -0.3]], [[-0.42, -0.96], [-0.42, -0.54]], [[0.42, -0.96], [0.42, -0.54]], [[-0.42, 0.14], [0.42, 0.14]], [[-0.42, 0.5], [0.1, 0.5]]],
+  board: [harkBox(-0.94, -0.84, -0.38, 0.84, 0.1), harkBox(-0.28, -0.84, 0.28, 0.3, 0.1), harkBox(0.38, -0.84, 0.94, 0.56, 0.1)],
+  message: [harkBox(-0.94, -0.78, 0.94, 0.44, 0.24), [[-0.42, 0.44], [-0.52, 0.92], [0.04, 0.44]]],
+  question: [harkArc(0, -0.42, 0.48, 0.48, Math.PI, Math.PI * 2.5), [[0, 0.06], [0, 0.34]], harkArc(0, 0.72, 0.1, 0.1, 0, GL_TAU)],
   folder: [[[-0.94, -0.64], [-0.34, -0.64], [-0.14, -0.38], [0.94, -0.38], [0.94, 0.76], [-0.94, 0.76], [-0.94, -0.64]]],
   home: [[[-0.94, -0.04], [0, -0.9], [0.94, -0.04]], [[-0.66, -0.24], [-0.66, 0.86], [0.66, 0.86], [0.66, -0.24]], [[-0.2, 0.86], [-0.2, 0.28], [0.2, 0.28], [0.2, 0.86]]],
-  tool: [glGear(), glArc(0, 0, 0.3, 0.3, 0, GL_TAU)]
+  tool: [harkGear(), harkArc(0, 0, 0.3, 0.3, 0, GL_TAU)]
 }
 
 // First match wins, so the more specific names come first.
@@ -320,7 +320,7 @@ const GL_TOOL_SYMBOLS = [
   ['file', /file|(^|_)read/]
 ]
 
-function glSymbolFor(name) {
+function harkSymbolFor(name) {
   const n = String(name || '').toLowerCase()
   const match = GL_TOOL_SYMBOLS.find(([, pattern]) => pattern.test(n))
 
@@ -328,11 +328,11 @@ function glSymbolFor(name) {
 }
 
 // Easing for the messenger's hop. All take 0..1 and clamp outside it.
-const glSmooth = x => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x))
-const glSpring = x => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.exp(-6 * x) * Math.cos(7 * x))
+const harkSmooth = x => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x))
+const harkSpring = x => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.exp(-6 * x) * Math.cos(7 * x))
 
 
-function glBack(x) {
+function harkBack(x) {
   if (x <= 0 || x >= 1) {
     return x <= 0 ? 0 : 1
   }
@@ -343,7 +343,7 @@ function glBack(x) {
 }
 
 // `n` points spaced evenly along a symbol's lines.
-function glSample(kind, n) {
+function harkSample(kind, n) {
   const segments = []
   let total = 0
   for (const path of GL_SYMBOLS[kind]) {
@@ -379,7 +379,7 @@ function glSample(kind, n) {
 // roundabout, and flings the ball out to the next circle, where it opens and leaves a sparse echo
 // behind. The circles turn slowly, each rim bounces when the messenger lands, and a tool the safety
 // layers refused turns red where it lands.
-function glCreateOrb() {
+function harkCreateOrb() {
   const NODES = 6
   const BLOBS = 6
   const NODE_AT = 0.345
@@ -417,7 +417,7 @@ function glCreateOrb() {
   function layout(small) {
     plan = small ? { carry: 30, echo: 12, rim: 6, core: 60 } : { carry: 132, echo: 44, rim: 22, core: 520 }
     const count = plan.carry + (plan.echo + plan.rim) * NODES + plan.core
-    carryCells = glSample('ring', plan.carry)
+    carryCells = harkSample('ring', plan.carry)
     dots = []
     for (let i = 0; i < count; i += 1) {
       const y = 1 - (2 * (i + 0.5)) / count
@@ -479,7 +479,7 @@ function glCreateOrb() {
   const ringAngle = b => ringTurn + (order[b] / BLOBS) * GL_TAU
   const wrap = a => Math.atan2(Math.sin(a), Math.cos(a))
   // How far the messenger has sunk into its shape, `raw` 0..1 through the trip.
-  const carried = raw => glSmooth((raw - 0.24) / 0.09) * (1 - glSmooth((raw - 0.66) / 0.07))
+  const carried = raw => harkSmooth((raw - 0.24) / 0.09) * (1 - harkSmooth((raw - 0.66) / 0.07))
 
   // The ball's path to the circle at (nx, ny): it meets its shape on the ring, swings round with it,
   // widening, and leaves on the curve at that circle's angle.
@@ -487,9 +487,9 @@ function glCreateOrb() {
     const exit = Math.atan2(ny, nx)
     const from = ringTurn + seat
     const x = Math.min(1, Math.max(0, (raw - 0.3) / 0.46))
-    const a = from + (sweep + wrap(exit - from - sweep)) * glSmooth(x ** 1.25)
-    const ride = CORE_AT * (1 + 0.28 * glSmooth((raw - 0.42) / 0.3))
-    const r = ride + (NODE_AT - ride) * glSpring((raw - 0.71) / 0.2)
+    const a = from + (sweep + wrap(exit - from - sweep)) * harkSmooth(x ** 1.25)
+    const ride = CORE_AT * (1 + 0.28 * harkSmooth((raw - 0.42) / 0.3))
+    const r = ride + (NODE_AT - ride) * harkSpring((raw - 0.71) / 0.2)
 
     return [Math.cos(a) * r, Math.sin(a) * r, a, Math.sin(x * Math.PI)]
   }
@@ -499,7 +499,7 @@ function glCreateOrb() {
     const breath = 1 - 0.13 * Math.sin(Math.min(1, Math.max(0, raw / 0.12)) * Math.PI)
     const leftX = f.hx + (f.ox - f.hx) * breath
     const leftY = f.hy + (f.oy - f.hy) * breath
-    const gather = glSmooth((raw - 0.07) / 0.25)
+    const gather = harkSmooth((raw - 0.07) / 0.25)
     const [bx, by, a, speed] = ballAt(raw, nx, ny)
     // The ball tightens just before it is flung, and stretches along its path as it rides.
     const ball = 0.026 * (1 - 0.35 * Math.sin(Math.min(1, Math.max(0, (raw - 0.6) / 0.08)) * Math.PI))
@@ -508,7 +508,7 @@ function glCreateOrb() {
     const iy = by + cy * ball + Math.cos(a) * pull
     const heldX = leftX + (ix - leftX) * gather
     const heldY = leftY + (iy - leftY) * gather
-    const open = glSpring((raw - 0.83) / 0.17)
+    const open = harkSpring((raw - 0.83) / 0.17)
 
     return [heldX + (tx - bx - cx * ball) * open, heldY + (ty - by - cy * ball) * open]
   }
@@ -519,7 +519,7 @@ function glCreateOrb() {
       seen = 0
       slots = []
       active = 0
-      carryCells = glSample('ring', plan.carry)
+      carryCells = harkSample('ring', plan.carry)
       send(hx, hy)
     }
     // Tools can fire faster than the messenger travels: it finishes its trip, then takes the latest.
@@ -530,12 +530,12 @@ function glCreateOrb() {
     for (let n = seen; n < s.tools; n += 1) {
       const name = String(names[names.length - (s.tools - n)] || '')
       const old = slots[n % NODES]
-      slots[n % NODES] = { kind: glSymbolFor(name.replace('!', '')), blocked: name.startsWith('!'), was: old ? old.kind : 'ring', order: n, ready: t + LANDS }
+      slots[n % NODES] = { kind: harkSymbolFor(name.replace('!', '')), blocked: name.startsWith('!'), was: old ? old.kind : 'ring', order: n, ready: t + LANDS }
     }
     const last = (s.tools - 1) % NODES
     const [hx, hy] = seen ? nodeAt(active) : [0, 0]
     active = last
-    carryCells = glSample(slots[last].kind, plan.carry)
+    carryCells = harkSample(slots[last].kind, plan.carry)
     seen = s.tools
     send(hx, hy)
   }
@@ -652,7 +652,7 @@ function glCreateOrb() {
     // The carrying shape swells as the ball sinks in, then slides back to its place once it's gone.
     const shapes = blobs(swapping, u)
     const [ballX, ballY] = ballAt(Math.min(trip, 0.7), targetX, targetY)
-    const holding = glSmooth((trip - 0.24) / 0.09) * (1 - glSmooth((trip - 0.7) / 0.28))
+    const holding = harkSmooth((trip - 0.24) / 0.09) * (1 - harkSmooth((trip - 0.7) / 0.28))
     const full = carried(trip)
     const shape = shapes[rider]
     shapes[rider] = { x: shape.x + (ballX - shape.x) * holding, y: shape.y + (ballY - shape.y) * holding, r: shape.r + (0.045 - shape.r) * Math.max(full, holding * 0.4) }
@@ -668,7 +668,7 @@ function glCreateOrb() {
     const [ax, ay] = seen ? nodeAt(active) : [0, 0]
     const carrySize = seen ? NODE_SIZE : 0.024
     const cells = {}
-    const echoCells = kind => cells[kind] || (cells[kind] = glSample(kind, plan.echo))
+    const echoCells = kind => cells[kind] || (cells[kind] = harkSample(kind, plan.echo))
     g.clearRect(0, 0, w, w)
     g.fillStyle = s.color
 
@@ -686,14 +686,14 @@ function glCreateOrb() {
       let wobble = 0
       // A refused tool lands blue, then turns red with a short shiver.
       const owner = d.role === 'carry' ? slots[active] : d.role === 'core' ? null : slots[d.node]
-      const refused = owner && owner.blocked ? glSmooth((t - owner.ready) / 0.4) : 0
+      const refused = owner && owner.blocked ? harkSmooth((t - owner.ready) / 0.4) : 0
       const shiver = refused > 0 && refused < 1 ? 0.004 * Math.sin(t * 46) : 0
 
       if (d.role === 'core') {
         // Dots lean towards a passing shape and swell and fade gradually, so the shape flows through
         // the disc instead of stepping from dot to dot.
         const [v, pullX, pullY] = field(d.rx, d.ry)
-        d.swell += (glSmooth((v - 0.12) / 0.6) - d.swell) * step(0.14)
+        d.swell += (harkSmooth((v - 0.12) / 0.6) - d.swell) * step(0.14)
         d.qx += (pullX * 0.26 - d.qx) * step(0.14)
         d.qy += (pullY * 0.26 - d.qy) * step(0.14)
         size = 0.5 + d.swell * 1.85
@@ -893,9 +893,9 @@ function createGeminiLiveEngine(env) {
     if (last && last.role === role && !last.final) {
       last.text += clean
       last.final = Boolean(final)
-      last.ts = glNow()
+      last.ts = harkNow()
     } else if (clean.trim()) {
-      state.transcript.push({ id: `t${(seq += 1)}`, role, text: clean, ts: glNow(), final: Boolean(final) })
+      state.transcript.push({ id: `t${(seq += 1)}`, role, text: clean, ts: harkNow(), final: Boolean(final) })
 
       if (state.transcript.length > GL_MAX_TRANSCRIPT) {
         state.transcript.splice(0, state.transcript.length - GL_MAX_TRANSCRIPT)
@@ -914,7 +914,7 @@ function createGeminiLiveEngine(env) {
   }
 
   function addActivity(name, label, status, detail) {
-    const item = { id: `a${(seq += 1)}`, name, label, status, detail: detail || '', ts: glNow() }
+    const item = { id: `a${(seq += 1)}`, name, label, status, detail: detail || '', ts: harkNow() }
     state.activity.push(item)
 
     if (state.activity.length > GL_MAX_ACTIVITY) {
@@ -953,7 +953,7 @@ function createGeminiLiveEngine(env) {
 
   function playPcm(b64) {
     ensureOutput()
-    const bytes = glBytesFromBase64(b64)
+    const bytes = harkBytesFromBase64(b64)
     const samples = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2))
     const buffer = outCtx.createBuffer(1, samples.length, GL_OUTPUT_RATE)
     const channel = buffer.getChannelData(0)
@@ -977,7 +977,7 @@ function createGeminiLiveEngine(env) {
         scheduleNotices(450)
       }
     }
-    lastModelAudioAt = glNow()
+    lastModelAudioAt = harkNow()
 
     if (!state.modelSpeaking) {
       set({ modelSpeaking: true })
@@ -1025,23 +1025,23 @@ function createGeminiLiveEngine(env) {
     micSink.gain.value = 0
     micNode.onaudioprocess = event => {
       const input = event.inputBuffer.getChannelData(0)
-      const level = glRms(input)
+      const level = harkRms(input)
       inLevel = inLevel * 0.6 + level * 0.4
 
       noiseFloor = level < noiseFloor ? noiseFloor * 0.9 + level * 0.1 : noiseFloor * 0.998 + level * 0.002
 
       if (level > Math.max(0.02, noiseFloor * 3)) {
-        lastUserVoiceAt = glNow()
+        lastUserVoiceAt = harkNow()
       }
 
       if (state.muted || !ws || ws.readyState !== 1 || state.phase !== 'live') {
         return
       }
 
-      const pcm = glFloatToPcm16(glResample(input, micCtx.sampleRate, GL_INPUT_RATE))
+      const pcm = harkFloatToPcm16(harkResample(input, micCtx.sampleRate, GL_INPUT_RATE))
       send({
         realtimeInput: {
-          audio: { data: glBase64FromBytes(new Uint8Array(pcm.buffer)), mimeType: `audio/pcm;rate=${GL_INPUT_RATE}` }
+          audio: { data: harkBase64FromBytes(new Uint8Array(pcm.buffer)), mimeType: `audio/pcm;rate=${GL_INPUT_RATE}` }
         }
       })
     }
@@ -1128,7 +1128,7 @@ function createGeminiLiveEngine(env) {
   }
 
   async function loadMcpCatalog(force) {
-    if (!force && mcpCache && glNow() - mcpCache.at < 60000) {
+    if (!force && mcpCache && harkNow() - mcpCache.at < 60000) {
       return mcpCache.servers
     }
 
@@ -1147,7 +1147,7 @@ function createGeminiLiveEngine(env) {
         return {
           server: name,
           status: row ? row.status : 'connected',
-          tools: (section.tools || []).map(t => ({ name: t.name, description: glClip(t.description || '', 160) }))
+          tools: (section.tools || []).map(t => ({ name: t.name, description: harkClip(t.description || '', 160) }))
         }
       })
 
@@ -1158,7 +1158,7 @@ function createGeminiLiveEngine(env) {
       }
     }
 
-    mcpCache = { at: glNow(), servers }
+    mcpCache = { at: harkNow(), servers }
 
     return servers
   }
@@ -1247,7 +1247,7 @@ function createGeminiLiveEngine(env) {
       socket.onerror = () => {
         if (!ready) {
           window.clearTimeout(timeout)
-          reject(new Error('Could not connect to Gemini Live.'))
+          reject(new Error('Could not connect to hark.'))
         }
       }
 
@@ -1255,7 +1255,7 @@ function createGeminiLiveEngine(env) {
         window.clearTimeout(timeout)
 
         if (!ready) {
-          reject(new Error(event.reason ? glCloseInfo(event).message : 'Gemini closed the call during setup.'))
+          reject(new Error(event.reason ? harkCloseInfo(event).message : 'Gemini closed the call during setup.'))
 
           return
         }
@@ -1268,7 +1268,7 @@ function createGeminiLiveEngine(env) {
         log('warn', `socket closed ${event.code} ${event.reason || ''}`)
 
         // 1000 with a reason after goAway is routine; anything else is retried while resumable.
-        const info = glCloseInfo(event)
+        const info = harkCloseInfo(event)
         if (info.quota && recoverFromQuota()) {
           return
         }
@@ -1321,7 +1321,7 @@ function createGeminiLiveEngine(env) {
     return state.transcript
       .filter(t => t.role === 'user' || t.role === 'assistant')
       .slice(-24)
-      .map(t => `${t.role === 'user' ? 'User' : 'You'}: ${glSquash(t.text)}`)
+      .map(t => `${t.role === 'user' ? 'User' : 'You'}: ${harkSquash(t.text)}`)
       .join('\n')
   }
 
@@ -1361,7 +1361,7 @@ function createGeminiLiveEngine(env) {
         }
       }
 
-      fail('Lost the connection to Gemini Live.')
+      fail('Lost the connection to hark.')
     } finally {
       reconnecting = false
     }
@@ -1406,7 +1406,7 @@ function createGeminiLiveEngine(env) {
 
     if (content.inputTranscription && content.inputTranscription.text) {
       sealTranscript('assistant')
-      addTranscript('user', glFixName(content.inputTranscription.text), false)
+      addTranscript('user', harkFixName(content.inputTranscription.text), false)
       nudged = false
       set({ userSpeaking: true })
       listenForApproval()
@@ -1468,7 +1468,7 @@ function createGeminiLiveEngine(env) {
     const working = state.delegation && state.delegation.status === 'working'
 
     // While Hermes is already on it, "I'll check on that" is about the running work, not a new job.
-    if (nudged || tools > 0 || working || endAfterTurn || pendingSwap || !glPromisedAction(spoke)) {
+    if (nudged || tools > 0 || working || endAfterTurn || pendingSwap || !harkPromisedAction(spoke)) {
       return
     }
 
@@ -1502,7 +1502,7 @@ function createGeminiLiveEngine(env) {
 
   function queueNotice(text) {
     if (!pendingNotices.length) {
-      noticesSince = glNow()
+      noticesSince = harkNow()
     }
     pendingNotices.push(text)
     scheduleNotices(0)
@@ -1523,7 +1523,7 @@ function createGeminiLiveEngine(env) {
       return
     }
 
-    const now = glNow()
+    const now = harkNow()
     const modelBusy = turnOpen || playing.size > 0 || now - lastModelAudioAt < 600
     // After 8 s an update stops waiting for the user to go quiet (a noisy room never does); it
     // still never talks over the model.
@@ -1537,7 +1537,7 @@ function createGeminiLiveEngine(env) {
 
     const text = pendingNotices.splice(0, pendingNotices.length).join('\n\n')
     send({ realtimeInput: { text } })
-    addTranscript('system', glClip(glNoticeShown(text), 400), true)
+    addTranscript('system', harkClip(harkNoticeShown(text), 400), true)
   }
 
   // ── tools ────────────────────────────────────────────────────────────────────────────────────
@@ -1558,7 +1558,7 @@ function createGeminiLiveEngine(env) {
     const item = addActivity(name, label, 'running', summariseArgs(name, args))
     // One line per routing decision, on the host's log: a real call can be scored afterwards
     // against bench/cases.json instead of being judged by ear.
-    log('info', `tool ${name} ${glClip(JSON.stringify(args || {}), 200)}`)
+    log('info', `tool ${name} ${harkClip(JSON.stringify(args || {}), 200)}`)
     void env.rest('/log', { method: 'POST', body: { name, args } }).catch(() => {})
     let result
 
@@ -1570,7 +1570,7 @@ function createGeminiLiveEngine(env) {
         if (name === 'run_readonly') {
           // The reviewer judges the command against what was actually said on this call.
           body.context = {
-            transcript: state.transcript.slice(-16).map(t => ({ role: t.role, text: glClip(t.text, 400) }))
+            transcript: state.transcript.slice(-16).map(t => ({ role: t.role, text: harkClip(t.text, 400) }))
           }
         }
         const response = await env.rest('/tool', { method: 'POST', body })
@@ -1582,14 +1582,14 @@ function createGeminiLiveEngine(env) {
         result = { error: `Unknown tool ${name}` }
       }
     } catch (error) {
-      result = { error: glClip((error && error.message) || String(error), 300) }
+      result = { error: harkClip((error && error.message) || String(error), 300) }
     }
 
     if (result && result.refused) {
       orbTools.push(name === 'run_readonly' ? '!terminal' : '!read_file')
       refusedAt = Date.now()
       // A refused command is a safety outcome, not a crash: show which layer said no and why.
-      finishActivity(item, 'error', `Refused (${result.layer === 'review' ? 'safety review' : 'rules'}): ${glClip(result.reason || '', 160)}`)
+      finishActivity(item, 'error', `Refused (${result.layer === 'review' ? 'safety review' : 'rules'}): ${harkClip(result.reason || '', 160)}`)
     } else {
       finishActivity(item, result && result.error ? 'error' : 'done', result && result.error ? String(result.error) : item.detail)
     }
@@ -1615,19 +1615,19 @@ function createGeminiLiveEngine(env) {
 
   function summariseArgs(name, args) {
     if (args.command) {
-      return glClip(args.command, 120)
+      return harkClip(args.command, 120)
     }
     if (args.tool) {
-      return glClip(`${args.tool}${args.goal ? ` · ${args.goal}` : ''}`, 120)
+      return harkClip(`${args.tool}${args.goal ? ` · ${args.goal}` : ''}`, 120)
     }
     if (name === 'ask_hermes') {
-      return glClip(args.request || '', 140)
+      return harkClip(args.request || '', 140)
     }
     if (args.query) {
-      return glClip(args.query, 120)
+      return harkClip(args.query, 120)
     }
     if (args.message) {
-      return glClip(args.message, 120)
+      return harkClip(args.message, 120)
     }
     if (args.persona) {
       return String(args.persona)
@@ -1714,7 +1714,7 @@ function createGeminiLiveEngine(env) {
     return state.transcript
       .filter(t => t.role !== 'system')
       .slice(-10)
-      .map(t => `${t.role === 'user' ? 'User' : 'Voice'}: ${glSquash(t.text)}`)
+      .map(t => `${t.role === 'user' ? 'User' : 'Voice'}: ${harkSquash(t.text)}`)
       .join('\n')
   }
 
@@ -1795,8 +1795,8 @@ function createGeminiLiveEngine(env) {
     if (d.approval && d.approval.id === next.request_id) {
       return
     }
-    const action = glClip(next.command || next.description || 'a protected action', 200)
-    d.approval = { id: next.request_id, action, reason: glClip(next.description || '', 200), after: state.transcript.length }
+    const action = harkClip(next.command || next.description || 'a protected action', 200)
+    d.approval = { id: next.request_id, action, reason: harkClip(next.description || '', 200), after: state.transcript.length }
     emit()
     const gestures = Boolean(env.gestures && env.gestures())
     const ways = [gestures && 'nod to approve or shake their head to deny', voiceApproval && 'say approve or deny', 'use the buttons on screen'].filter(Boolean)
@@ -1822,7 +1822,7 @@ function createGeminiLiveEngine(env) {
       await env.rpc('approval.respond', { session_id: d.sessionId, request_id: asked.id, choice: approved ? 'once' : 'deny' }, 300000)
       queueNotice(`[Hermes update] The user ${approved ? 'approved' : 'denied'} that request. Acknowledge it in a few words.`)
     } catch (error) {
-      addTranscript('system', `Could not send that approval: ${glClip((error && error.message) || String(error), 160)}`, true)
+      addTranscript('system', `Could not send that approval: ${harkClip((error && error.message) || String(error), 160)}`, true)
     }
   }
 
@@ -1896,7 +1896,7 @@ function createGeminiLiveEngine(env) {
         case 'message.delta':
           seen.working = true
           if (typeof payload.text === 'string') {
-            d.partial = glClip((d.partial || '') + payload.text, 6000)
+            d.partial = harkClip((d.partial || '') + payload.text, 6000)
           }
           break
         case 'tool.start':
@@ -1934,19 +1934,19 @@ function createGeminiLiveEngine(env) {
           return
         }
 
-        if ((row && row.status === 'idle' && seen.working) || glNow() - d.startedAt > 20000) {
+        if ((row && row.status === 'idle' && seen.working) || harkNow() - d.startedAt > 20000) {
           const history = await env.rpc('session.history', { session_id: d.sessionId }, 15000)
           const msgs = (history && history.messages) || []
-          const probe = glSquash(d.request).slice(0, 40)
+          const probe = harkSquash(d.request).slice(0, 40)
           let anchor = -1
 
           msgs.forEach((m, i) => {
-            if (m.role === 'user' && glSquash(m.text).includes(probe)) {
+            if (m.role === 'user' && harkSquash(m.text).includes(probe)) {
               anchor = i
             }
           })
 
-          const reply = anchor < 0 ? null : msgs.slice(anchor + 1).filter(m => m.role === 'assistant' && glSquash(m.text)).pop()
+          const reply = anchor < 0 ? null : msgs.slice(anchor + 1).filter(m => m.role === 'assistant' && harkSquash(m.text)).pop()
 
           if (reply && (!row || row.status === 'idle')) {
             finishDelegation(d, { text: reply.text, status: 'complete' })
@@ -1987,18 +1987,18 @@ function createGeminiLiveEngine(env) {
     const status = String(payload.status || 'complete')
     const failed = status === 'error' || status === 'failed' || Boolean(payload.error)
     const interrupted = status === 'interrupted' || status === 'cancelled'
-    const text = glPlain(typeof payload.text === 'string' ? payload.text : d.partial || '')
+    const text = harkPlain(typeof payload.text === 'string' ? payload.text : d.partial || '')
     d.status = failed ? 'failed' : 'done'
-    d.result = glClip(text, GL_RESULT_CLIP)
-    d.finishedAt = glNow()
+    d.result = harkClip(text, GL_RESULT_CLIP)
+    d.finishedAt = harkNow()
     stopTracking()
     emit()
 
-    const what = glClip(d.request, 160)
+    const what = harkClip(d.request, 160)
     const outcome = interrupted
       ? `${state.agentName} stopped before finishing.`
       : failed
-        ? `${state.agentName} hit a problem: ${glClip(payload.error || payload.failure_reason || text || 'unknown error', 400)}`
+        ? `${state.agentName} hit a problem: ${harkClip(payload.error || payload.failure_reason || text || 'unknown error', 400)}`
         : text
           ? `${state.agentName} replied: ${d.result}`
           : `${state.agentName} finished without a written answer.`
@@ -2019,12 +2019,12 @@ function createGeminiLiveEngine(env) {
 
         return {
           thread_id: s.id,
-          title: glClip(s.title || 'Untitled', 80),
+          title: harkClip(s.title || 'Untitled', 80),
           status: s.status,
           on_screen: Boolean(s.current),
           working: Boolean(GL_BUSY_STATUSES[s.status]),
-          last_active_min_ago: Math.max(0, Math.round((glNow() / 1000 - (s.last_active || 0)) / 60)),
-          latest: glClip(s.preview || '', 160)
+          last_active_min_ago: Math.max(0, Math.round((harkNow() / 1000 - (s.last_active || 0)) / 60)),
+          latest: harkClip(s.preview || '', 160)
         }
       })
     }
@@ -2038,7 +2038,7 @@ function createGeminiLiveEngine(env) {
         .map(s => {
           threadIndex.set(s.id, { storedId: s.id, title: s.title, kind: 'stored' })
 
-          return { thread_id: s.id, title: glClip(s.title || s.preview || 'Untitled', 80), messages: s.message_count, latest: glClip(s.preview || '', 140) }
+          return { thread_id: s.id, title: harkClip(s.title || s.preview || 'Untitled', 80), messages: s.message_count, latest: harkClip(s.preview || '', 140) }
         })
     }
 
@@ -2060,12 +2060,12 @@ function createGeminiLiveEngine(env) {
               thread_id: id,
               bot: p.display_name || p.name,
               live: Boolean(liveId),
-              last_active_min_ago: chat.last_active ? Math.max(0, Math.round((glNow() / 1000 - chat.last_active) / 60)) : null,
-              latest: glClip(chat.preview || '', 180)
+              last_active_min_ago: chat.last_active ? Math.max(0, Math.round((harkNow() / 1000 - chat.last_active) / 60)) : null,
+              latest: harkClip(chat.preview || '', 180)
             }
           })
       } catch (error) {
-        out.bots_error = glClip(error && error.message, 160)
+        out.bots_error = harkClip(error && error.message, 160)
       }
     }
 
@@ -2082,7 +2082,7 @@ function createGeminiLiveEngine(env) {
         thread_id: id,
         bot: known.title,
         note: 'This bot chat is not running right now; this is its latest message.',
-        latest: glClip(known.preview || '', 1200)
+        latest: harkClip(known.preview || '', 1200)
       }
     }
 
@@ -2100,7 +2100,7 @@ function createGeminiLiveEngine(env) {
           thread_id: id,
           title: (row && row.title) || known.title || '',
           status: row ? row.status : 'unknown',
-          messages: glCondense((history && history.messages) || [], limit)
+          messages: harkCondense((history && history.messages) || [], limit)
         }
       } catch (error) {
         log('debug', `live history for ${liveId} failed (${error && error.message}); trying the stored transcript`)
@@ -2156,7 +2156,7 @@ function createGeminiLiveEngine(env) {
     },
 
     async use_mcp_tool(args, item) {
-      if (glSecretRequest(`read ${args.arguments || ''} ${args.goal || ''}`)) {
+      if (harkSecretRequest(`read ${args.arguments || ''} ${args.goal || ''}`)) {
         return GL_SECRET_REFUSAL
       }
       const tool = String(args.tool || '').trim()
@@ -2167,12 +2167,12 @@ function createGeminiLiveEngine(env) {
         return { error: `${tool || 'That tool'} is not one of this profile's MCP tools. Call list_mcp_tools first.` }
       }
 
-      const goal = glSquash(args.goal || '')
+      const goal = harkSquash(args.goal || '')
       const input = typeof args.arguments === 'string' ? args.arguments.trim() : ''
       // A one-tool Hermes turn: Hermes' MCP trust gate, credentials and approvals stay in charge.
       const request =
-        `Call the MCP tool \`${tool}\` once${input ? ` with these arguments: ${glClip(input, 1500)}` : ''}.` +
-        (goal ? ` Purpose: ${glClip(goal, 300)}.` : '') +
+        `Call the MCP tool \`${tool}\` once${input ? ` with these arguments: ${harkClip(input, 1500)}` : ''}.` +
+        (goal ? ` Purpose: ${harkClip(goal, 300)}.` : '') +
         ' Use no other tools unless that call needs a required value you can look up. Reply with a short plain summary of its result.'
 
       return CLIENT_TOOLS.ask_hermes({ request, thread_id: args.thread_id, where: args.where }, item)
@@ -2180,7 +2180,7 @@ function createGeminiLiveEngine(env) {
 
     async agents_overview() {
       const roster = await env.rpc('profiles.list', { include_sessions: true }, 15000)
-      const nowS = glNow() / 1000
+      const nowS = harkNow() / 1000
       const ago = ts => (ts ? Math.max(0, Math.round((nowS - ts) / 60)) : null)
       const profiles = ((roster && roster.profiles) || []).slice(0, 24).map(p => {
         const bot = p.canonical_session
@@ -2190,13 +2190,13 @@ function createGeminiLiveEngine(env) {
           profile: p.name,
           name: p.display_name || p.name,
           default: Boolean(p.is_default),
-          description: glClip(p.description || '', 200) || undefined,
+          description: harkClip(p.description || '', 200) || undefined,
           model: p.model || 'not set',
           provider: p.provider || 'not set',
           skills: p.skill_count || 0,
-          bot_chat: bot ? { latest: glClip(bot.preview || '', 160), last_active_min_ago: ago(bot.last_active) } : undefined,
-          last_chat: !bot && p.last_session ? { title: glClip(p.last_session.title || '', 80), last_active_min_ago: ago(p.last_session.last_active) } : undefined,
-          working_on: worker ? glClip(worker.title || worker.source || 'a background job', 100) : undefined
+          bot_chat: bot ? { latest: harkClip(bot.preview || '', 160), last_active_min_ago: ago(bot.last_active) } : undefined,
+          last_chat: !bot && p.last_session ? { title: harkClip(p.last_session.title || '', 80), last_active_min_ago: ago(p.last_session.last_active) } : undefined,
+          working_on: worker ? harkClip(worker.title || worker.source || 'a background job', 100) : undefined
         }
       })
 
@@ -2204,13 +2204,13 @@ function createGeminiLiveEngine(env) {
     },
 
     async ask_hermes(args, item) {
-      const request = glSquash(args.request)
+      const request = harkSquash(args.request)
 
       if (!request) {
         return { error: 'request is empty' }
       }
 
-      if (glSecretRequest(request)) {
+      if (harkSecretRequest(request)) {
         return GL_SECRET_REFUSAL
       }
 
@@ -2219,7 +2219,7 @@ function createGeminiLiveEngine(env) {
         // Never interrupt or pile on: a running job is only changed by a steer the user asked for.
         return {
           status: 'busy',
-          working_on: glClip(previous.request, 160),
+          working_on: harkClip(previous.request, 160),
           note: routeOf('message_thread')
             ? `Nothing was sent and the running job continues. If this changes that job, call message_thread with no thread_id. If it is separate, tell the user ${state.agentName} is busy and offer to do it next.`
             : `Nothing was sent and the running job continues. Tell the user ${state.agentName} is busy and offer to do it next.`
@@ -2241,14 +2241,14 @@ function createGeminiLiveEngine(env) {
       }
 
       const sessionId = await submitToHermes(target.sessionId, request, target.viaComposer, target.fresh)
-      const delegation = { id: `d${(seq += 1)}`, request, sessionId, status: 'working', lastTool: '', partial: '', result: '', startedAt: glNow(), toolCount: 0 }
+      const delegation = { id: `d${(seq += 1)}`, request, sessionId, status: 'working', lastTool: '', partial: '', result: '', startedAt: harkNow(), toolCount: 0 }
       set({ delegation })
 
       if (sessionId) {
         startTracking(delegation)
       }
 
-      item.detail = glClip(request, 140)
+      item.detail = harkClip(request, 140)
 
       return { status: 'started', note: `${state.agentName} is working on it in the background. Its result will arrive as a [Hermes update] message; keep talking with the user meanwhile.` }
     },
@@ -2261,11 +2261,11 @@ function createGeminiLiveEngine(env) {
 
       return {
         status: d.status,
-        request: glClip(d.request, 200),
-        seconds_running: Math.round(((d.finishedAt || glNow()) - d.startedAt) / 1000),
+        request: harkClip(d.request, 200),
+        seconds_running: Math.round(((d.finishedAt || harkNow()) - d.startedAt) / 1000),
         current_tool: d.lastTool || null,
         tools_used: d.toolCount || 0,
-        partial_answer: d.status === 'working' ? glClip(glPlain(d.partial), 600) : undefined,
+        partial_answer: d.status === 'working' ? harkClip(harkPlain(d.partial), 600) : undefined,
         result: d.status !== 'working' ? d.result : undefined
       }
     },
@@ -2289,9 +2289,9 @@ function createGeminiLiveEngine(env) {
     read_thread: readThread,
 
     async message_thread(args) {
-      const message = glSquash(args.message)
+      const message = harkSquash(args.message)
 
-      if (glSecretRequest(message)) {
+      if (harkSecretRequest(message)) {
         return GL_SECRET_REFUSAL
       }
 
@@ -2353,7 +2353,7 @@ function createGeminiLiveEngine(env) {
       for (const child of subagents) {
         const row = {
           subagent_id: child.subagent_id || child.id,
-          goal: glClip(child.goal || child.title || '', 200),
+          goal: harkClip(child.goal || child.title || '', 200),
           status: child.status,
           last_tool: child.last_tool || null
         }
@@ -2362,7 +2362,7 @@ function createGeminiLiveEngine(env) {
           try {
             const tail = await env.rpc('subagent.tail', { session_id: sessionId, subagent_id: row.subagent_id }, 10000)
             if (tail && tail.available) {
-              row.latest_output = glClip(glPlain(String(tail.text || '').slice(-1200)), 600)
+              row.latest_output = harkClip(harkPlain(String(tail.text || '').slice(-1200)), 600)
             }
           } catch {
             // tail is best-effort
@@ -2376,18 +2376,18 @@ function createGeminiLiveEngine(env) {
     },
 
     async steer_subagent(args) {
-      if (glSecretRequest(args.message || args.guidance || args.text)) {
+      if (harkSecretRequest(args.message || args.guidance || args.text)) {
         return GL_SECRET_REFUSAL
       }
       const sessionId = await liveIdFor(args.thread_id)
-      const response = await env.rpc('subagent.steer', { session_id: sessionId, subagent_id: String(args.subagent_id || ''), text: glSquash(args.message) }, 15000)
+      const response = await env.rpc('subagent.steer', { session_id: sessionId, subagent_id: String(args.subagent_id || ''), text: harkSquash(args.message) }, 15000)
 
       return { status: response && response.status }
     },
 
     async end_call() {
       endAfterTurn = true
-      endRequestedAt = glNow()
+      endRequestedAt = harkNow()
       window.setTimeout(() => {
         if (endAfterTurn) {
           void stop('goodbye')
@@ -2400,7 +2400,7 @@ function createGeminiLiveEngine(env) {
     async pause_listening(args) {
       const seconds = Math.max(5, Math.min(Number(args.seconds) || 60, 600))
       setMuted(true)
-      state.pausedUntil = glNow() + seconds * 1000
+      state.pausedUntil = harkNow() + seconds * 1000
       if (pauseTimer) {
         window.clearTimeout(pauseTimer)
       }
@@ -2484,7 +2484,7 @@ function createGeminiLiveEngine(env) {
       error: '',
       muted: false,
       pausedUntil: 0,
-      startedAt: glNow(),
+      startedAt: harkNow(),
       transcript: [],
       activity: [],
       delegation: null,
@@ -2572,7 +2572,7 @@ function createGeminiLiveEngine(env) {
   }
 
   function sendText(text) {
-    const clean = glSquash(text)
+    const clean = harkSquash(text)
 
     if (!clean || state.phase !== 'live') {
       return false

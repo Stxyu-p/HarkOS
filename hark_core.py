@@ -1,8 +1,8 @@
-"""Gemini Live for Hermes: backend core shared by the agent half and the dashboard routes.
+"""hark for Hermes: backend core shared by the agent half and the dashboard routes.
 
 Owns everything that needs the user's Gemini key or Hermes state:
 
-* settings (``plugins.entries.gemini-live.settings``) with defaults;
+* settings (``plugins.entries.hark.settings``) with defaults;
 * the Gemini key, read only through ``agent.secret_scope.get_secret`` (never ``os.environ``);
 * the Live model list and the ephemeral-token mint. The token LOCKS the whole session setup
   (model, voice, system instruction, tools) server-side, so the renderer never sees the key and
@@ -128,14 +128,14 @@ def _home() -> Path:
 
 
 def load_settings() -> dict[str, Any]:
-    """Effective settings: schema defaults overlaid with ``plugins.entries.gemini-live.settings``."""
+    """Effective settings: schema defaults overlaid with ``plugins.entries.hark.settings``."""
     raw: dict[str, Any] = {}
     try:
         from hermes_cli.config import load_config_readonly
         cfg = load_config_readonly() or {}
         raw = (((cfg.get("plugins") or {}).get("entries") or {}).get(PLUGIN_ID) or {}).get("settings") or {}
     except Exception as exc:  # config backend unavailable → defaults, but say so in the log
-        logger.debug("gemini-live: settings unreadable, using defaults (%s)", exc)
+        logger.debug("hark: settings unreadable, using defaults (%s)", exc)
     out = dict(DEFAULT_SETTINGS)
     for key, default in DEFAULT_SETTINGS.items():
         if key in raw and raw[key] is not None and isinstance(raw[key], type(default)):
@@ -186,7 +186,7 @@ def resolve_api_key() -> tuple[str, str]:
         try:
             value = (get_secret(name) or "").strip()
         except Exception as exc:  # UnscopedSecretError outside a profile scope
-            logger.debug("gemini-live: secret %s unreadable (%s)", name, type(exc).__name__)
+            logger.debug("hark: secret %s unreadable (%s)", name, type(exc).__name__)
             value = ""
         if value:
             return value, name
@@ -341,12 +341,12 @@ def _phone_registry() -> Any:
     try:
         from tools.registry import registry
     except Exception as exc:
-        logger.debug("gemini-live: tool registry unavailable (%s)", type(exc).__name__)
+        logger.debug("hark: tool registry unavailable (%s)", type(exc).__name__)
         return None
     try:
         return registry if registry.get_entry("mobile_alarm_create") is not None else None
     except Exception as exc:
-        logger.debug("gemini-live: phone tools unavailable (%s)", type(exc).__name__)
+        logger.debug("hark: phone tools unavailable (%s)", type(exc).__name__)
         return None
 
 
@@ -361,7 +361,7 @@ def phone_grants(settings: dict[str, Any]) -> set[str]:
         raw = registry.dispatch("mobile_devices", {})
         devices = (json.loads(raw) if isinstance(raw, str) else raw).get("devices") or []
     except Exception as exc:
-        logger.debug("gemini-live: could not read paired phones (%s)", type(exc).__name__)
+        logger.debug("hark: could not read paired phones (%s)", type(exc).__name__)
         return set()
     return {str(g) for device in devices if isinstance(device, dict) for g in device.get("grants") or []}
 
@@ -859,7 +859,7 @@ SYSTEM_CHECKS: dict[str, Callable[[], str]] = {
 
 def system_check(check: str) -> dict[str, Any]:
     if not load_settings().get("system_checks", False):
-        return {"error": "System checks are turned off in the Gemini Live settings."}
+        return {"error": "System checks are turned off in the hark settings."}
     fn = SYSTEM_CHECKS.get(str(check or ""))
     if fn is None:
         return {"error": f"Unknown check. Choose one of: {', '.join(sorted(SYSTEM_CHECKS))}."}
@@ -882,11 +882,11 @@ def _transcript_text(context: Optional[dict[str, Any]]) -> str:
 
 
 def _shell():
-    """glive_shell.py beside this file, however this module itself was loaded (package or path)."""
+    """hark_shell.py beside this file, however this module itself was loaded (package or path)."""
     import importlib.util
     import sys
     name = "hermes_gemini_live_shell"
-    path = Path(__file__).with_name("glive_shell.py")
+    path = Path(__file__).with_name("hark_shell.py")
     module = sys.modules.get(name)
     if module is not None and getattr(module, "__file__", None) == str(path):
         return module
@@ -912,7 +912,7 @@ def run_readonly(args: dict[str, Any], context: Optional[dict[str, Any]] = None)
     result = _shell().run_readonly(
         str(args.get("command") or ""), transcript, enabled=bool(settings.get("readonly_shell", False)),
         key=key, model=model, cwd=_workspace_cwd(), request=_google_request, hermes_home=str(_home()))
-    logger.info("gemini-live: run_readonly %r -> %s", str(args.get("command") or "")[:120],
+    logger.info("hark: run_readonly %r -> %s", str(args.get("command") or "")[:120],
                 "refused (" + result.get("layer", "") + ")" if result.get("refused") else "ran")
     return result
 
@@ -937,7 +937,7 @@ def run_server_tool(name: str, args: dict[str, Any], context: Optional[dict[str,
             return handler(args, context if isinstance(context, dict) else None)
         return handler(args)
     except Exception as exc:
-        logger.warning("gemini-live: tool %s failed: %s", name, exc)
+        logger.warning("hark: tool %s failed: %s", name, exc)
         return {"error": f"{name} failed: {type(exc).__name__}"}
 
 

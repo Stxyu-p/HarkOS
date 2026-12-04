@@ -2,7 +2,7 @@
 //
 //   GLIVE_LIVE=1 GLIVE_HOME=/path/to/hermes_home [GLIVE_MODEL=id] node tests/engine.test.mjs
 //
-// The token is minted by the real Python backend (glive_core.create_session) under GLIVE_HOME,
+// The token is minted by the real Python backend (hark_core.create_session) under GLIVE_HOME,
 // using that profile's key. Hermes itself is faked at the gateway boundary; no server is started.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -31,7 +31,7 @@ from agent.secret_scope import build_profile_secret_scope, set_secret_scope
 import os
 home = Path(os.environ["HERMES_HOME"])
 set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
-import glive_core as c
+import hark_core as c
 p = json.loads(sys.stdin.read())
 out = c.create_session(p) if ${JSON.stringify(fn)} == "session" else c.run_server_tool(p["name"], p.get("args") or {})
 print(json.dumps(out))

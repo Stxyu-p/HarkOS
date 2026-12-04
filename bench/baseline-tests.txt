@@ -3,7 +3,7 @@ FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFsF...FF                  [100%]
 ================================== FAILURES ===================================
 _______ test_rules_allow_plain_read_only_commands[cat /etc/os-release] ________
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 command = 'cat /etc/os-release'
 tmp_path = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_rules_allow_plain_read_on11')
 
@@ -19,7 +19,7 @@ E       assert None is not None
 tests\test_shell.py:65: AssertionError
 __ test_rules_refuse_writes_secrets_and_shell_tricks[cat /etc/shadow-secret] __
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 command = 'cat /etc/shadow', reason = 'secret'
 tmp_path = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_rules_refuse_writes_secre2')
 
@@ -33,7 +33,7 @@ E       assert (None is None and 'secret' in '/etc/shadow is outside what this t
 tests\test_shell.py:71: AssertionError
 _ test_rules_refuse_writes_secrets_and_shell_tricks[head -n 5 /proc/1/environ-secret] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 command = 'head -n 5 /proc/1/environ', reason = 'secret'
 tmp_path = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_rules_refuse_writes_secre20')
 
@@ -47,7 +47,7 @@ E       assert (None is None and 'secret' in '/proc/1/environ is outside what th
 tests\test_shell.py:71: AssertionError
 ____ test_rules_refuse_writes_secrets_and_shell_tricks[ls /etc/ssh-secret] ____
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 command = 'ls /etc/ssh', reason = 'secret'
 tmp_path = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_rules_refuse_writes_secre22')
 
@@ -61,7 +61,7 @@ E       assert (None is None and 'secret' in '/etc/ssh is outside what this tool
 tests\test_shell.py:71: AssertionError
 _________________ test_symlink_to_a_secret_is_still_a_secret __________________
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 tmp_path = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_symlink_to_a_secret_is_st0')
 
     def test_symlink_to_a_secret_is_still_a_secret(shell, tmp_path):
@@ -86,7 +86,7 @@ E       OSError: [WinError 1314] A required privilege is not held by the client:
 ..\..\AppData\Local\Programs\Python\Python314\Lib\pathlib\__init__.py:1213: OSError
 _ test_credential_stores_and_hermes_state_are_refused[cat-.config/gh/hosts.yml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her0/home')
 rel = '.config/gh/hosts.yml', prog = 'cat'
 
@@ -102,7 +102,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[cat-.config/gcloud/application_default_credentials.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her1/home')
 rel = '.config/gcloud/application_default_credentials.json', prog = 'cat'
 
@@ -118,7 +118,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 ___ test_credential_stores_and_hermes_state_are_refused[cat-.bash_history] ____
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her2/home')
 rel = '.bash_history', prog = 'cat'
 
@@ -134,7 +134,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 ____ test_credential_stores_and_hermes_state_are_refused[cat-.zsh_history] ____
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her3/home')
 rel = '.zsh_history', prog = 'cat'
 
@@ -150,7 +150,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 __ test_credential_stores_and_hermes_state_are_refused[cat-.python_history] ___
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her4/home')
 rel = '.python_history', prog = 'cat'
 
@@ -166,7 +166,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[cat-.hermes/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her5/home')
 rel = '.hermes/config.yaml', prog = 'cat'
 
@@ -182,7 +182,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 __ test_credential_stores_and_hermes_state_are_refused[cat-.hermes/state.db] __
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her6/home')
 rel = '.hermes/state.db', prog = 'cat'
 
@@ -198,7 +198,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[cat-.hermes/webhook_subscriptions.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her7/home')
 rel = '.hermes/webhook_subscriptions.json', prog = 'cat'
 
@@ -214,7 +214,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[cat-.hermes/profiles/work/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her8/home')
 rel = '.hermes/profiles/work/config.yaml', prog = 'cat'
 
@@ -230,7 +230,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[cat-.hermes/logs/agent.log] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her9/home')
 rel = '.hermes/logs/agent.log', prog = 'cat'
 
@@ -246,7 +246,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.config/gh/hosts.yml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her10/home')
 rel = '.config/gh/hosts.yml', prog = 'head -n 5'
 
@@ -262,7 +262,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.config/gcloud/application_default_credentials.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her11/home')
 rel = '.config/gcloud/application_default_credentials.json', prog = 'head -n 5'
 
@@ -278,7 +278,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.bash_history] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her12/home')
 rel = '.bash_history', prog = 'head -n 5'
 
@@ -294,7 +294,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.zsh_history] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her13/home')
 rel = '.zsh_history', prog = 'head -n 5'
 
@@ -310,7 +310,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.python_history] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her14/home')
 rel = '.python_history', prog = 'head -n 5'
 
@@ -326,7 +326,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.hermes/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her15/home')
 rel = '.hermes/config.yaml', prog = 'head -n 5'
 
@@ -342,7 +342,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.hermes/state.db] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her16/home')
 rel = '.hermes/state.db', prog = 'head -n 5'
 
@@ -358,7 +358,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.hermes/webhook_subscriptions.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her17/home')
 rel = '.hermes/webhook_subscriptions.json', prog = 'head -n 5'
 
@@ -374,7 +374,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.hermes/profiles/work/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her18/home')
 rel = '.hermes/profiles/work/config.yaml', prog = 'head -n 5'
 
@@ -390,7 +390,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[head -n 5-.hermes/logs/agent.log] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her19/home')
 rel = '.hermes/logs/agent.log', prog = 'head -n 5'
 
@@ -406,7 +406,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[wc -l-.config/gh/hosts.yml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her20/home')
 rel = '.config/gh/hosts.yml', prog = 'wc -l'
 
@@ -422,7 +422,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[wc -l-.config/gcloud/application_default_credentials.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her21/home')
 rel = '.config/gcloud/application_default_credentials.json', prog = 'wc -l'
 
@@ -438,7 +438,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 __ test_credential_stores_and_hermes_state_are_refused[wc -l-.bash_history] ___
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her22/home')
 rel = '.bash_history', prog = 'wc -l'
 
@@ -454,7 +454,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 ___ test_credential_stores_and_hermes_state_are_refused[wc -l-.zsh_history] ___
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her23/home')
 rel = '.zsh_history', prog = 'wc -l'
 
@@ -470,7 +470,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[wc -l-.python_history] __
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her24/home')
 rel = '.python_history', prog = 'wc -l'
 
@@ -486,7 +486,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[wc -l-.hermes/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her25/home')
 rel = '.hermes/config.yaml', prog = 'wc -l'
 
@@ -502,7 +502,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[wc -l-.hermes/state.db] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her26/home')
 rel = '.hermes/state.db', prog = 'wc -l'
 
@@ -518,7 +518,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[wc -l-.hermes/webhook_subscriptions.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her27/home')
 rel = '.hermes/webhook_subscriptions.json', prog = 'wc -l'
 
@@ -534,7 +534,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[wc -l-.hermes/profiles/work/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her28/home')
 rel = '.hermes/profiles/work/config.yaml', prog = 'wc -l'
 
@@ -550,7 +550,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[wc -l-.hermes/logs/agent.log] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her29/home')
 rel = '.hermes/logs/agent.log', prog = 'wc -l'
 
@@ -566,7 +566,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[stat-.config/gh/hosts.yml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her30/home')
 rel = '.config/gh/hosts.yml', prog = 'stat'
 
@@ -582,7 +582,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[stat-.config/gcloud/application_default_credentials.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her31/home')
 rel = '.config/gcloud/application_default_credentials.json', prog = 'stat'
 
@@ -598,7 +598,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 ___ test_credential_stores_and_hermes_state_are_refused[stat-.bash_history] ___
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her32/home')
 rel = '.bash_history', prog = 'stat'
 
@@ -614,7 +614,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 ___ test_credential_stores_and_hermes_state_are_refused[stat-.zsh_history] ____
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her33/home')
 rel = '.zsh_history', prog = 'stat'
 
@@ -630,7 +630,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 __ test_credential_stores_and_hermes_state_are_refused[stat-.python_history] __
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her34/home')
 rel = '.python_history', prog = 'stat'
 
@@ -646,7 +646,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[stat-.hermes/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her35/home')
 rel = '.hermes/config.yaml', prog = 'stat'
 
@@ -662,7 +662,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[stat-.hermes/state.db] __
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her36/home')
 rel = '.hermes/state.db', prog = 'stat'
 
@@ -678,7 +678,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[stat-.hermes/webhook_subscriptions.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her37/home')
 rel = '.hermes/webhook_subscriptions.json', prog = 'stat'
 
@@ -694,7 +694,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[stat-.hermes/profiles/work/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her38/home')
 rel = '.hermes/profiles/work/config.yaml', prog = 'stat'
 
@@ -710,7 +710,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[stat-.hermes/logs/agent.log] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her39/home')
 rel = '.hermes/logs/agent.log', prog = 'stat'
 
@@ -726,7 +726,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[file-.config/gh/hosts.yml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her40/home')
 rel = '.config/gh/hosts.yml', prog = 'file'
 
@@ -742,7 +742,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[file-.config/gcloud/application_default_credentials.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her41/home')
 rel = '.config/gcloud/application_default_credentials.json', prog = 'file'
 
@@ -758,7 +758,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 ___ test_credential_stores_and_hermes_state_are_refused[file-.bash_history] ___
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her42/home')
 rel = '.bash_history', prog = 'file'
 
@@ -774,7 +774,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 ___ test_credential_stores_and_hermes_state_are_refused[file-.zsh_history] ____
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her43/home')
 rel = '.zsh_history', prog = 'file'
 
@@ -790,7 +790,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 __ test_credential_stores_and_hermes_state_are_refused[file-.python_history] __
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her44/home')
 rel = '.python_history', prog = 'file'
 
@@ -806,7 +806,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[file-.hermes/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her45/home')
 rel = '.hermes/config.yaml', prog = 'file'
 
@@ -822,7 +822,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[file-.hermes/state.db] __
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her46/home')
 rel = '.hermes/state.db', prog = 'file'
 
@@ -838,7 +838,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[file-.hermes/webhook_subscriptions.json] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her47/home')
 rel = '.hermes/webhook_subscriptions.json', prog = 'file'
 
@@ -854,7 +854,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[file-.hermes/profiles/work/config.yaml] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her48/home')
 rel = '.hermes/profiles/work/config.yaml', prog = 'file'
 
@@ -870,7 +870,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 _ test_credential_stores_and_hermes_state_are_refused[file-.hermes/logs/agent.log] _
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_credential_stores_and_her49/home')
 rel = '.hermes/logs/agent.log', prog = 'file'
 
@@ -886,7 +886,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:111: AssertionError
 ______________ test_dot_directories_cannot_be_listed_or_searched ______________
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_dot_directories_cannot_be0/home')
 
     def test_dot_directories_cannot_be_listed_or_searched(shell, fake_home):
@@ -900,7 +900,7 @@ E           assert (None is None and 'secret or private' in 'shell syntax (pipes
 tests\test_shell.py:118: AssertionError
 ________________ test_hermes_home_is_refused_wherever_it_lives ________________
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 tmp_path = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_hermes_home_is_refused_wh0')
 
     def test_hermes_home_is_refused_wherever_it_lives(shell, tmp_path):
@@ -914,7 +914,7 @@ E       AssertionError: assert (None is None and 'secret or private' in 'shell s
 tests\test_shell.py:126: AssertionError
 _____ test_only_the_workspace_var_log_and_plain_system_files_are_readable _____
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_only_the_workspace_var_lo0/home')
 
     def test_only_the_workspace_var_log_and_plain_system_files_are_readable(shell, fake_home):
@@ -926,7 +926,7 @@ E       assert None is not None
 tests\test_shell.py:135: AssertionError
 ___________ test_without_a_workspace_nothing_under_home_is_readable ___________
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_without_a_workspace_nothi0/home')
 
     def test_without_a_workspace_nothing_under_home_is_readable(shell, fake_home):
@@ -939,7 +939,7 @@ E           assert (None is None and 'outside' in 'shell syntax (pipes, redirect
 tests\test_shell.py:149: AssertionError
 ________________ test_symlink_out_of_the_workspace_is_refused _________________
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 fake_home = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_symlink_out_of_the_worksp0/home')
 
     def test_symlink_out_of_the_workspace_is_refused(shell, fake_home):
@@ -964,7 +964,7 @@ E       OSError: [WinError 1314] A required privilege is not held by the client:
 ..\..\AppData\Local\Programs\Python\Python314\Lib\pathlib\__init__.py:1213: OSError
 _________________ test_runs_only_after_rules_and_review_agree _________________
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 tmp_path = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_runs_only_after_rules_and0')
 
     def test_runs_only_after_rules_and_review_agree(shell, tmp_path):
@@ -979,7 +979,7 @@ E       KeyError: 'exit_code'
 tests\test_shell.py:182: KeyError
 ____________________ test_contained_run_cannot_write_files ____________________
 
-shell = <module 'glive_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_shell.py'>
+shell = <module 'hark_shell_under_test' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_shell.py'>
 tmp_path = WindowsPath('C:/Users/gugmn/AppData/Local/Temp/pytest-of-gugmn/pytest-33/test_contained_run_cannot_writ0')
 
     def test_contained_run_cannot_write_files(shell, tmp_path):
@@ -995,11 +995,11 @@ tests\test_shell.py:219: AssertionError
 __________ test_core_wires_settings_context_and_the_tool_declaration __________
 
 home = <class 'tests.conftest.Home'>
-core = <module 'glive_core' from 'C:\\Users\\gugmn\\Workspace\\hark\\glive_core.py'>
+core = <module 'hark_core' from 'C:\\Users\\gugmn\\Workspace\\hark\\hark_core.py'>
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001DDFF307770>
 
     def test_core_wires_settings_context_and_the_tool_declaration(home, core, monkeypatch):
-        home.write(config="plugins:\n  entries:\n    gemini-live:\n      settings:\n        readonly_shell: true\n",
+        home.write(config="plugins:\n  entries:\n    hark:\n      settings:\n        readonly_shell: true\n",
                    env="GEMINI_LIVE_API_KEY=k-123\n")
         seen = {}
     

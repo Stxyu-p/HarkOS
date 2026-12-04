@@ -1,4 +1,4 @@
-"""Behaviour contracts for the Gemini Live backend core (no network: Google calls are stubbed)."""
+"""Behaviour contracts for the hark backend core (no network: Google calls are stubbed)."""
 
 from __future__ import annotations
 
@@ -131,7 +131,7 @@ def test_system_checks_are_opt_in_and_fixed(home, core):
 
 
 def test_condense_messages_is_speakable():
-    import glive_core as core
+    import hark_core as core
     rows = core.condense_messages([
         {"role": "user", "content": "deploy it"},
         {"role": "assistant", "content": None, "tool_calls": [{"function": {"name": "terminal"}}]},

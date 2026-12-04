@@ -12,7 +12,7 @@ python bench/routing.py --out bench/out/live.json
 python bench/routing.py --mode rest --out bench/out/baseline.json
 
 # measure the configuration the user actually calls with, not hark's defaults
-python bench/routing.py --like gemini-live --mode rest --out bench/out/baseline.json
+python bench/routing.py --like hark --mode rest --out bench/out/baseline.json
 ```
 
 `--like <plugin-id>` copies `plugins.entries.<id>.settings` on top of hark's own settings for the
