@@ -1,0 +1,11 @@
+{
+  "name": "hark",
+  "label": "hark",
+  "description": "Thai-first full-duplex voice for Hermes.",
+  "icon": "Activity",
+  "version": "1.0.0",
+  "tab": { "path": "/hark", "position": "after:chat" },
+  "entry": "dist/index.js",
+  "css": "dist/style.css",
+  "api": "plugin_api.py"
+}
