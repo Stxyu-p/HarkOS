@@ -117,6 +117,27 @@ async def ask_one(core, case: dict, ws_module) -> dict:
 
 
 
+RETRY_HINTS = ("429", "1011", "quota", "resource_exhausted", "rate limit", "exceeded")
+
+
+def retryable(exc: Exception) -> bool:
+    """A per-minute rate limit is not a broken case: wait it out and ask again."""
+    text = f"{type(exc).__name__} {exc}".lower()
+    return any(hint in text for hint in RETRY_HINTS)
+
+
+async def with_retries(make_coro, attempts: int = 6, base: float = 20.0):
+    for attempt in range(1, attempts + 1):
+        try:
+            return await make_coro()
+        except Exception as exc:
+            if not retryable(exc) or attempt == attempts:
+                raise
+            wait = base * attempt
+            print(f"     rate limited ({type(exc).__name__}) — waiting {wait:.0f}s, attempt {attempt}/{attempts}")
+            await asyncio.sleep(wait)
+
+
 def ask_one_rest(core, case: dict, model: str) -> dict:
     """Same setup, different transport: one generateContent call, first functionCall wins.
 
@@ -171,9 +192,10 @@ async def run(cases: list[dict], delay: float, mode: str = "live", model: str = 
     for i, case in enumerate(cases, 1):
         try:
             if mode == "rest":
-                row = await asyncio.to_thread(ask_one_rest, core, case, model or "gemini-3.5-flash")
+                row = await with_retries(
+                    lambda: asyncio.to_thread(ask_one_rest, core, case, model or "gemini-3.5-flash"))
             else:
-                row = await ask_one(core, case, websockets)
+                row = await with_retries(lambda: ask_one(core, case, websockets))
         except Exception as exc:  # a broken case must not kill the run
             row = {"id": case["id"], "category": case["category"], "utterance": case["utterance"],
                    "expected_tool": case["expected_tool"], "expected_args": case.get("expected_args") or {},
@@ -208,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cases", default=str(ROOT / "bench" / "cases.json"))
     ap.add_argument("--out", default="")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--delay", type=float, default=0.4)
+    ap.add_argument("--delay", type=float, default=1.0, help="seconds between cases")
     ap.add_argument("--like", default="", metavar="PLUGIN_ID",
                     help="seed settings from plugins.entries.<PLUGIN_ID> (e.g. gemini-live)")
     ap.add_argument("--mode", default="live", choices=("live", "rest"),

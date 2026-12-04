@@ -43,3 +43,14 @@ def test_server_tool_routes(home):
 
 def test_thread_rejects_bad_ids(home):
     assert _client().get("/api/plugins/gemini-live/thread/..%2F..%2Fx").status_code == 404
+
+
+def test_a_real_calls_tool_choice_is_recorded(home, caplog):
+    """The scorecard for a live call comes from this line, so it must reach the log."""
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        r = _client().post("/api/plugins/gemini-live/log",
+                           json={"name": "recall_memory", "args": {"query": "ฟอนต์"}}).json()
+    assert r["ok"] is True
+    assert any("tool call recall_memory" in rec.getMessage() for rec in caplog.records)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from typing import Any, NoReturn
@@ -69,6 +70,17 @@ async def create_session(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, **await asyncio.to_thread(_core().create_session, body or {})}
     except Exception as exc:
         _raise(exc)
+
+
+@router.post("/log")
+async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
+    """Record one routing decision from a real call, so it can be scored after the fact."""
+    core = _core()
+    name = str((body or {}).get("name") or "")[:60]
+    args = (body or {}).get("args") or {}
+    core.logger.info("%s: tool call %s %s", core.PLUGIN_ID, name,
+                     json.dumps(args, ensure_ascii=False)[:300])
+    return {"ok": True}
 
 
 @router.post("/tool")

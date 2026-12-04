@@ -100,6 +100,9 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     .concat(['agents_overview', 'list_mcp_tools', 'use_mcp_tool'].map(name => ({ name, where: 'client' })))
     .concat(['end_call', 'pause_listening', 'switch_persona', 'change_voice'].map(name => ({ name, where: 'call' })))
   const rest = async (path, opts) => {
+    if (path === '/log') {
+      return { ok: true }
+    }
     restCalls.push({ path, body: opts && opts.body })
     if (path === '/session') {
       return { agent_name: agentName, voice_approval: voiceApproval, token: `tok${restCalls.length}`, ws_url: 'wss://fake', model: 'gemini-3.8-live', voice: opts.body.voice || 'Puck', persona: opts.body.persona || 'hermes', persona_label: opts.body.persona || 'Hermes', project_root: projectRoot, tools }

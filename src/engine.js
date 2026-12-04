@@ -1556,6 +1556,10 @@ function createGeminiLiveEngine(env) {
     const args = call.args || {}
     const label = (TOOL_LABELS[name] || name).replace('Hermes', state.agentName)
     const item = addActivity(name, label, 'running', summariseArgs(name, args))
+    // One line per routing decision, on the host's log: a real call can be scored afterwards
+    // against bench/cases.json instead of being judged by ear.
+    log('info', `tool ${name} ${glClip(JSON.stringify(args || {}), 200)}`)
+    void env.rest('/log', { method: 'POST', body: { name, args } }).catch(() => {})
     let result
 
     try {

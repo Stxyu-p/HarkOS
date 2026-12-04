@@ -18,6 +18,26 @@ python bench/routing.py --like gemini-live --mode rest --out bench/out/baseline.
 `--like <plugin-id>` copies `plugins.entries.<id>.settings` on top of hark's own settings for the
 run, so the numbers describe the setup in use rather than a fresh install.
 
+## What measures the truth, and what does not
+
+`--mode live` sends **text** over the realtime socket. The product path is full-duplex audio, so a
+text turn is not the request the model answers on a real call — its numbers are a smoke test, never
+the score.
+
+The authoritative measurement is a real call:
+
+1. Say the scripted phrases on a call (`--script` ids from `cases.json`, in order).
+2. Every tool the voice picks is written to the log by the plugin backend:
+   `hark: tool call recall_memory {"query": "ฟอนต์"}`.
+3. Score it:
+
+```bash
+python bench/score_call.py --since "2026-12-05 00:40" --script fact-disk,mem-font,stop-now
+```
+
+`--mode rest` stays useful for iterating on the instruction and tool surface quickly (same
+instruction, same declarations, one call per case), and is labelled a proxy wherever quoted.
+
 ## Baseline — 2026-12-04: NOT MEASURED
 
 The key on this machine is out of free quota, so neither transport returns a number:

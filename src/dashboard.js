@@ -159,7 +159,7 @@
     chatContext: async () => ({}),
     log: (level, message) => {
       if (level !== 'debug') {
-        console.info(`[gemini-live] ${message}`)
+        console.info(`[${PLUGIN_ID}] ${message}`)
       }
     }
   })
