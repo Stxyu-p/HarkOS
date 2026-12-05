@@ -107,7 +107,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice": DEFAULT_VOICE,
     "persona": "hermes",
     "custom_instructions": "",
-    "custom_personas": {},
     "google_search": True,
     "thread_control": True,
     "system_checks": False,
@@ -120,8 +119,21 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_approval": False,
     "project_root": "",
     "memory_project": "default",
+    "memory_provider": "auto",
+    # A live persona ships as data, not as a code path: edit or delete it like any other.
+    "custom_personas": {"mika": "You are Mika, a sharp, warm, Thai-first voice on a live call. "
+                                "Speak in short spoken sentences, one or two at a time. Lead with the answer, "
+                                "then the one fact that matters. Be direct and a little playful, never "
+                                "flattering. When something needs doing, call the tool in the same turn and say "
+                                "in a few words that it is running. Never claim a result before a tool confirms it."},
 }
 TURN_DETECTION = ("patient", "balanced", "snappy")
+MEMORY_PROVIDERS = ("auto", "native", "memcore", "off")
+# Everything the UI may change. A key that is not here is not writable from a call screen.
+WRITABLE = ("model", "voice", "persona", "custom_instructions", "custom_personas", "google_search",
+            "thread_control", "system_checks", "readonly_shell", "mcp_tools", "phone_tools",
+            "turn_detection", "share_chat_context", "voice_approval", "project_root",
+            "memory_project", "memory_provider", "readonly_reviewer_model")
 
 
 def _home() -> Path:
@@ -145,6 +157,64 @@ def load_settings() -> dict[str, Any]:
     if out["turn_detection"] not in TURN_DETECTION:
         out["turn_detection"] = "balanced"
     return out
+
+
+def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    """Write a validated patch into ``plugins.entries.<id>.settings`` and return the result.
+
+    Only keys in ``WRITABLE`` are accepted, each must match its default's type, and the whole
+    write goes through Hermes' own config writer, so the profile stays the one source of truth.
+    """
+    if not isinstance(patch, dict) or not patch:
+        raise ValueError("nothing to change")
+    clean: dict[str, Any] = {}
+    for key, value in patch.items():
+        if key not in WRITABLE:
+            raise ValueError(f"{key} is not a setting this screen may change")
+        default = DEFAULT_SETTINGS[key]
+        if value is None or not isinstance(value, type(default)):
+            raise ValueError(f"{key} must be a {type(default).__name__}")
+        if key == "persona" and value not in personas({**load_settings(), **clean}):
+            raise ValueError(f"no persona named {value}")
+        if key == "memory_provider" and value not in MEMORY_PROVIDERS:
+            raise ValueError(f"memory_provider must be one of {', '.join(MEMORY_PROVIDERS)}")
+        if key == "turn_detection" and value not in TURN_DETECTION:
+            raise ValueError(f"turn_detection must be one of {', '.join(TURN_DETECTION)}")
+        clean[key] = value
+
+    from hermes_cli.config import load_config_readonly, save_config
+    cfg = load_config_readonly() or {}
+    entry = cfg.setdefault("plugins", {}).setdefault("entries", {}).setdefault(PLUGIN_ID, {})
+    settings = entry.setdefault("settings", {})
+    settings.update(clean)
+    # An exact write: a deep merge would keep a deleted persona alive and even coerce its value.
+    save_config(cfg, merge_existing=False, strip_defaults=False)
+    return load_settings()
+
+
+def set_persona(name: str, style: str) -> dict[str, Any]:
+    """Add or replace one custom persona, keeping the built-ins untouched."""
+    slug = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").strip().lower()).strip("-")[:40]
+    text = str(style or "").strip()[:2000]
+    if not slug or not text:
+        raise ValueError("a persona needs a name and a style")
+    if slug in PERSONAS:
+        raise ValueError(f"{slug} is a built-in persona")
+    current = dict(load_settings().get("custom_personas") or {})
+    current[slug] = text
+    return save_settings({"custom_personas": current})
+
+
+def delete_persona(name: str) -> dict[str, Any]:
+    slug = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").strip().lower()).strip("-")[:40]
+    current = dict(load_settings().get("custom_personas") or {})
+    if slug not in current:
+        raise ValueError(f"no custom persona named {slug}")
+    current.pop(slug)
+    patch: dict[str, Any] = {"custom_personas": current}
+    if load_settings().get("persona") == slug:
+        patch["persona"] = "hermes"
+    return save_settings(patch)
 
 
 def agent_name() -> str:
@@ -792,12 +862,36 @@ def _builtin_memory(query: str) -> list[str]:
     return hits[:12]
 
 
+def effective_memory_provider() -> str:
+    """What this voice reads and writes: the setting, or the profile's own provider when set to auto."""
+    choice = str(load_settings().get("memory_provider") or "auto").strip().lower()
+    if choice not in MEMORY_PROVIDERS:
+        choice = "auto"
+    if choice == "auto":
+        return (_active_memory_provider_name() or "native").lower()
+    return choice
+
+
+def memory_state() -> dict[str, Any]:
+    settings = load_settings()
+    return {
+        "hermes": _active_memory_provider_name() or "native",
+        "effective": effective_memory_provider(),
+        "choice": settings.get("memory_provider") or "auto",
+        "options": list(MEMORY_PROVIDERS),
+        "project": settings.get("memory_project") or "default",
+        "writable": effective_memory_provider() == "memcore",
+    }
+
+
 def recall_memory(query: str) -> dict[str, Any]:
     query = str(query or "").strip()[:500]
     if not query:
         return {"error": "query is required"}
+    name = effective_memory_provider()
+    if name == "off":
+        return {"note": "Memory is off for this voice."}
     out: dict[str, Any] = {"builtin": _builtin_memory(query)}
-    name = _active_memory_provider_name()
     try:
         from agent.memory_provider import is_core_memory_provider
         external = bool(name) and not is_core_memory_provider(name)
@@ -824,9 +918,9 @@ def remember(text: str, kind: str = "") -> dict[str, Any]:
     text = re.sub(r"\s+", " ", str(text or "")).strip()[:2000]
     if not text:
         return {"error": "text is required"}
-    name = _active_memory_provider_name()
-    if name.lower() != "memcore":
-        return {"error": f"This profile's memory provider is {name or 'builtin'}; nothing was saved."}
+    name = effective_memory_provider()
+    if name != "memcore":
+        return {"error": f"Memory is set to {name}; switch it to memcore to save memories."}
     args = ["remember", text, "--project", str(load_settings().get("memory_project") or "default")]
     kind = str(kind or "").strip().lower()
     if kind in ("fact", "decision", "preference", "note", "lesson"):
@@ -1069,7 +1163,8 @@ def status() -> dict[str, Any]:
     settings = load_settings()
     return {"ok": True, "version": VERSION, "configured": bool(key), "key_source": source,
             "model": settings["model"], "voice": settings["voice"], "persona": settings["persona"],
-            "settings": {k: v for k, v in settings.items() if k != "custom_personas"},
+            "settings": settings,
             "personas": [{"id": k, "label": _persona_label(k, settings)} for k in personas(settings)],
             "agent_name": agent_name(),
-            "voices": list(VOICES), "memory_provider": _active_memory_provider_name() or "builtin"}
+            "voices": list(VOICES), "memory_provider": effective_memory_provider(),
+            "memory": memory_state(), "settings_writable": list(WRITABLE)}

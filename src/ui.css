@@ -139,3 +139,18 @@
 .hark-card__actions { display: flex; gap: 8px; }
 .hark-thread--open { cursor: pointer; border-radius: 6px; }
 .hark-thread--open:hover { background: var(--ui-hover, rgba(127,127,127,.1)); }
+
+.hark-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent, #7aa2f7);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.hark-settings { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.hark-settings__row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.hark-settings__list { display: flex; flex-direction: column; gap: 4px; }
+.hark-settings__persona { display: flex; gap: 10px; align-items: center; font-size: 12px; }
+.hark-input--tight { max-width: 180px; }

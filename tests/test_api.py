@@ -67,3 +67,29 @@ def test_every_event_lands_in_a_json_line(home):
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert rows[-1]["event"] == "tool.end" and rows[-1]["tool"] == "ask_hermes"
     assert rows[-1]["ms"] == 1234 and rows[-1]["job"] == "d3" and rows[-1]["status"] == "ok"
+
+
+def test_settings_are_writable_but_only_the_ones_on_the_list(home):
+    c = _client()
+    r = c.post("/api/plugins/hark/settings", json={"memory_provider": "native"})
+    assert r.status_code == 200 and r.json()["settings"]["memory_provider"] == "native"
+    assert c.post("/api/plugins/hark/settings", json={"api_key": "x"}).status_code == 400
+    assert c.post("/api/plugins/hark/settings", json={"memory_provider": "wat"}).status_code == 400
+    assert c.post("/api/plugins/hark/settings", json={"voice": 7}).status_code == 400
+
+
+def test_a_persona_can_be_added_and_removed_from_the_screen(home):
+    c = _client()
+    r = c.post("/api/plugins/hark/persona", json={"name": "Pilot", "style": "Short, dry, no filler."})
+    assert r.status_code == 200 and "pilot" in r.json()["settings"]["custom_personas"]
+    assert {p["id"] for p in c.get("/api/plugins/hark/status").json()["personas"]} >= {"pilot", "mika"}
+    assert c.post("/api/plugins/hark/persona", json={"name": "hermes", "style": "x"}).status_code == 400
+    assert c.delete("/api/plugins/hark/persona/pilot").status_code == 200
+    assert "pilot" not in c.get("/api/plugins/hark/status").json()["settings"]["custom_personas"]
+
+
+def test_memory_reports_what_it_will_use(home):
+    body = _client().get("/api/plugins/hark/memory").json()
+    assert body["effective"] in {"auto", "native", "memcore", "off"} or body["effective"] == "native"
+    assert set(body["options"]) == {"auto", "native", "memcore", "off"}
+    assert body["project"] == "default"

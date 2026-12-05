@@ -2878,7 +2878,7 @@ function createGeminiLiveEngine(env) {
 const PLUGIN_ID = "hark"
 const ROUTE = `/${PLUGIN_ID}`
 const STYLE_ID = 'hark-plugin-style'
-const CSS = "/* hark \u2014 shared styles for the Desktop half and the dashboard tab. Theme tokens only:\n   Desktop exposes --ui-*, the dashboard --color-*; each rule falls back from one to the other. */\n.hark-page {\n  --gl-accent: var(--ui-accent, var(--color-primary));\n  --gl-text: var(--ui-text-primary, var(--color-foreground));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted));\n  --gl-red: var(--ui-red, var(--color-destructive));\n  --gl-green: var(--ui-green, var(--color-primary));\n  --gl-yellow: var(--ui-yellow, var(--color-primary));\n  display: grid;\n  grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr);\n  gap: 1rem;\n  height: 100%;\n  min-height: 0;\n  padding: 1rem;\n  color: var(--gl-text);\n  font-size: 0.8125rem;\n  box-sizing: border-box;\n}\n@media (max-width: 760px) {\n  .hark-page { grid-template-columns: 1fr; overflow: auto; }\n}\n.hark-bar, .hark-status, .hark-composer-btn--live {\n  --gl-accent: var(--ui-accent, var(--color-primary));\n  --gl-text: var(--ui-text-primary, var(--color-foreground));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted));\n  --gl-red: var(--ui-red, var(--color-destructive));\n}\n.hark-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 0.75rem;\n  padding: 1.25rem 1rem;\n  border: 1px solid var(--gl-line);\n  border-radius: 10px;\n  min-height: 0;\n  overflow: auto;\n}\n.hark-stage__phase { font-size: 1.05rem; font-weight: 600; letter-spacing: 0.01em; }\n.hark-orb { display: block; flex: none; }\n.hark-controls { display: flex; gap: 0.5rem; margin-top: 0.25rem; }\n.hark-pickers { display: grid; grid-template-columns: 1fr; gap: 0.5rem; width: 100%; margin-top: 0.5rem; }\n.hark-field { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; gap: 0.5rem; }\n.hark-field__label { color: var(--gl-dim); font-size: 0.75rem; }\n.hark-select { width: 100%; min-width: 0; }\n.hark-native-select {\n  width: 100%; min-width: 0; padding: 0.3rem 0.4rem; border-radius: 6px;\n  border: 1px solid var(--gl-line); background: transparent; color: var(--gl-text); font: inherit;\n}\n.hark-type { width: 100%; }\n.hark-input {\n  width: 100%; box-sizing: border-box; padding: 0.45rem 0.6rem; border-radius: 6px;\n  border: 1px solid var(--gl-line); background: transparent; color: var(--gl-text); font: inherit; outline: none;\n}\n.hark-input:focus { border-color: var(--gl-accent); }\n.hark-setup {\n  display: flex; flex-direction: column; align-items: center; gap: 0.4rem; text-align: center;\n  padding: 0.75rem; border-radius: 8px; background: var(--gl-soft); width: 100%; box-sizing: border-box;\n}\n.hark-error { color: var(--gl-red); text-align: center; max-width: 24rem; }\n.hark-side {\n  display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--gl-line); border-radius: 10px; overflow: hidden;\n}\n.hark-tabs { display: flex; gap: 0.25rem; padding: 0.4rem; border-bottom: 1px solid var(--gl-line); }\n.hark-tab {\n  border: 0; background: transparent; color: var(--gl-dim); font: inherit; padding: 0.3rem 0.7rem;\n  border-radius: 6px; cursor: pointer;\n}\n.hark-tab:hover { color: var(--gl-text); background: var(--gl-soft); }\n.hark-tab--on { color: var(--gl-text); background: var(--gl-soft); font-weight: 600; }\n.hark-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }\n.hark-empty { padding: 2rem 1rem; color: var(--gl-dim); text-align: center; }\n.hark-line { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: 0.5rem; line-height: 1.45; }\n.hark-line__who { color: var(--gl-dim); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; padding-top: 0.1rem; }\n.hark-line--assistant .hark-line__who { color: var(--gl-accent); }\n.hark-line--system .hark-line__text { color: var(--gl-dim); font-style: italic; }\n.hark-card { border: 1px solid var(--gl-line); border-radius: 8px; padding: 0.6rem 0.7rem; display: flex; flex-direction: column; gap: 0.35rem; }\n.hark-card--working { border-color: color-mix(in srgb, var(--gl-accent) 55%, transparent); }\n.hark-card--failed { border-color: color-mix(in srgb, var(--gl-red) 55%, transparent); }\n.hark-card__head { display: flex; align-items: center; gap: 0.4rem; }\n.hark-card__head > button { margin-left: auto; }\n.hark-card__req { color: var(--gl-text); }\n.hark-card__result { color: var(--gl-dim); white-space: pre-wrap; max-height: 12rem; overflow: auto; }\n.hark-act { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }\n.hark-act--error { color: var(--gl-red); }\n.hark-thread { display: flex; gap: 0.55rem; align-items: flex-start; padding: 0.35rem 0.2rem; border-bottom: 1px solid var(--gl-line); }\n.hark-thread__body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0.15rem; }\n.hark-thread__title { display: flex; gap: 0.5rem; align-items: baseline; justify-content: space-between; min-width: 0; }\n.hark-strong { font-weight: 600; }\n.hark-dim { color: var(--gl-dim); }\n.hark-small { font-size: 0.72rem; }\n.hark-mono { font-variant-numeric: tabular-nums; }\n.hark-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }\n.hark-dot {\n  display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;\n  background: var(--gl-accent); margin-top: 0.3rem;\n  animation: hark-pulse 1.6s ease-in-out infinite;\n}\n.hark-dot--muted { background: var(--gl-dim); animation: none; }\n.hark-dot--idle { background: var(--gl-dim); animation: none; }\n.hark-dot--bot { background: var(--ui-purple, var(--gl-accent)); animation: none; }\n.hark-dot--busy { background: var(--ui-green, var(--gl-accent)); }\n@keyframes hark-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }\n\n/* composer bar (Desktop) */\n.hark-bar {\n  display: flex; align-items: center; gap: 0.55rem; padding: 0.35rem 0.5rem; margin: 0 0 0.35rem;\n  border-radius: 8px; background: color-mix(in srgb, var(--gl-accent) 9%, transparent);\n  border: 1px solid color-mix(in srgb, var(--gl-accent) 28%, transparent); color: var(--gl-text);\n  font-size: 0.75rem; min-width: 0;\n}\n.hark-bar--error {\n  background: color-mix(in srgb, var(--gl-red) 9%, transparent);\n  border-color: color-mix(in srgb, var(--gl-red) 30%, transparent);\n}\n.hark-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-bar__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.05rem; }\n.hark-bar__status { display: flex; gap: 0.35rem; align-items: baseline; }\n.hark-bar__caption { color: var(--gl-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-chip {\n  display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.45rem; border-radius: 999px;\n  background: var(--gl-soft); color: var(--gl-text); white-space: nowrap; max-width: 14rem; overflow: hidden;\n}\n.hark-icon--danger { color: var(--gl-red) !important; }\n.hark-icon--warn { color: var(--ui-yellow, var(--gl-accent)) !important; }\n.hark-composer-btn--live { color: var(--gl-accent) !important; animation: hark-pulse 1.6s ease-in-out infinite; }\n.hark-status {\n  display: inline-flex; align-items: center; gap: 0.3rem; border: 0; background: transparent; cursor: pointer;\n  color: var(--gl-text); font: inherit; font-size: 0.6875rem; padding: 0 0.4rem;\n}\n.hark-status .hark-dot { margin-top: 0; width: 0.4rem; height: 0.4rem; }\n\n.hark-card__approval { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border, rgba(127,127,127,.25)); }\n.hark-card__actions { display: flex; gap: 8px; }\n.hark-thread--open { cursor: pointer; border-radius: 6px; }\n.hark-thread--open:hover { background: var(--ui-hover, rgba(127,127,127,.1)); }\n"
+const CSS = "/* hark \u2014 shared styles for the Desktop half and the dashboard tab. Theme tokens only:\n   Desktop exposes --ui-*, the dashboard --color-*; each rule falls back from one to the other. */\n.hark-page {\n  --gl-accent: var(--ui-accent, var(--color-primary));\n  --gl-text: var(--ui-text-primary, var(--color-foreground));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted));\n  --gl-red: var(--ui-red, var(--color-destructive));\n  --gl-green: var(--ui-green, var(--color-primary));\n  --gl-yellow: var(--ui-yellow, var(--color-primary));\n  display: grid;\n  grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr);\n  gap: 1rem;\n  height: 100%;\n  min-height: 0;\n  padding: 1rem;\n  color: var(--gl-text);\n  font-size: 0.8125rem;\n  box-sizing: border-box;\n}\n@media (max-width: 760px) {\n  .hark-page { grid-template-columns: 1fr; overflow: auto; }\n}\n.hark-bar, .hark-status, .hark-composer-btn--live {\n  --gl-accent: var(--ui-accent, var(--color-primary));\n  --gl-text: var(--ui-text-primary, var(--color-foreground));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted));\n  --gl-red: var(--ui-red, var(--color-destructive));\n}\n.hark-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 0.75rem;\n  padding: 1.25rem 1rem;\n  border: 1px solid var(--gl-line);\n  border-radius: 10px;\n  min-height: 0;\n  overflow: auto;\n}\n.hark-stage__phase { font-size: 1.05rem; font-weight: 600; letter-spacing: 0.01em; }\n.hark-orb { display: block; flex: none; }\n.hark-controls { display: flex; gap: 0.5rem; margin-top: 0.25rem; }\n.hark-pickers { display: grid; grid-template-columns: 1fr; gap: 0.5rem; width: 100%; margin-top: 0.5rem; }\n.hark-field { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; gap: 0.5rem; }\n.hark-field__label { color: var(--gl-dim); font-size: 0.75rem; }\n.hark-select { width: 100%; min-width: 0; }\n.hark-native-select {\n  width: 100%; min-width: 0; padding: 0.3rem 0.4rem; border-radius: 6px;\n  border: 1px solid var(--gl-line); background: transparent; color: var(--gl-text); font: inherit;\n}\n.hark-type { width: 100%; }\n.hark-input {\n  width: 100%; box-sizing: border-box; padding: 0.45rem 0.6rem; border-radius: 6px;\n  border: 1px solid var(--gl-line); background: transparent; color: var(--gl-text); font: inherit; outline: none;\n}\n.hark-input:focus { border-color: var(--gl-accent); }\n.hark-setup {\n  display: flex; flex-direction: column; align-items: center; gap: 0.4rem; text-align: center;\n  padding: 0.75rem; border-radius: 8px; background: var(--gl-soft); width: 100%; box-sizing: border-box;\n}\n.hark-error { color: var(--gl-red); text-align: center; max-width: 24rem; }\n.hark-side {\n  display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--gl-line); border-radius: 10px; overflow: hidden;\n}\n.hark-tabs { display: flex; gap: 0.25rem; padding: 0.4rem; border-bottom: 1px solid var(--gl-line); }\n.hark-tab {\n  border: 0; background: transparent; color: var(--gl-dim); font: inherit; padding: 0.3rem 0.7rem;\n  border-radius: 6px; cursor: pointer;\n}\n.hark-tab:hover { color: var(--gl-text); background: var(--gl-soft); }\n.hark-tab--on { color: var(--gl-text); background: var(--gl-soft); font-weight: 600; }\n.hark-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }\n.hark-empty { padding: 2rem 1rem; color: var(--gl-dim); text-align: center; }\n.hark-line { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: 0.5rem; line-height: 1.45; }\n.hark-line__who { color: var(--gl-dim); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; padding-top: 0.1rem; }\n.hark-line--assistant .hark-line__who { color: var(--gl-accent); }\n.hark-line--system .hark-line__text { color: var(--gl-dim); font-style: italic; }\n.hark-card { border: 1px solid var(--gl-line); border-radius: 8px; padding: 0.6rem 0.7rem; display: flex; flex-direction: column; gap: 0.35rem; }\n.hark-card--working { border-color: color-mix(in srgb, var(--gl-accent) 55%, transparent); }\n.hark-card--failed { border-color: color-mix(in srgb, var(--gl-red) 55%, transparent); }\n.hark-card__head { display: flex; align-items: center; gap: 0.4rem; }\n.hark-card__head > button { margin-left: auto; }\n.hark-card__req { color: var(--gl-text); }\n.hark-card__result { color: var(--gl-dim); white-space: pre-wrap; max-height: 12rem; overflow: auto; }\n.hark-act { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }\n.hark-act--error { color: var(--gl-red); }\n.hark-thread { display: flex; gap: 0.55rem; align-items: flex-start; padding: 0.35rem 0.2rem; border-bottom: 1px solid var(--gl-line); }\n.hark-thread__body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0.15rem; }\n.hark-thread__title { display: flex; gap: 0.5rem; align-items: baseline; justify-content: space-between; min-width: 0; }\n.hark-strong { font-weight: 600; }\n.hark-dim { color: var(--gl-dim); }\n.hark-small { font-size: 0.72rem; }\n.hark-mono { font-variant-numeric: tabular-nums; }\n.hark-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }\n.hark-dot {\n  display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;\n  background: var(--gl-accent); margin-top: 0.3rem;\n  animation: hark-pulse 1.6s ease-in-out infinite;\n}\n.hark-dot--muted { background: var(--gl-dim); animation: none; }\n.hark-dot--idle { background: var(--gl-dim); animation: none; }\n.hark-dot--bot { background: var(--ui-purple, var(--gl-accent)); animation: none; }\n.hark-dot--busy { background: var(--ui-green, var(--gl-accent)); }\n@keyframes hark-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }\n\n/* composer bar (Desktop) */\n.hark-bar {\n  display: flex; align-items: center; gap: 0.55rem; padding: 0.35rem 0.5rem; margin: 0 0 0.35rem;\n  border-radius: 8px; background: color-mix(in srgb, var(--gl-accent) 9%, transparent);\n  border: 1px solid color-mix(in srgb, var(--gl-accent) 28%, transparent); color: var(--gl-text);\n  font-size: 0.75rem; min-width: 0;\n}\n.hark-bar--error {\n  background: color-mix(in srgb, var(--gl-red) 9%, transparent);\n  border-color: color-mix(in srgb, var(--gl-red) 30%, transparent);\n}\n.hark-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-bar__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.05rem; }\n.hark-bar__status { display: flex; gap: 0.35rem; align-items: baseline; }\n.hark-bar__caption { color: var(--gl-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-chip {\n  display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.45rem; border-radius: 999px;\n  background: var(--gl-soft); color: var(--gl-text); white-space: nowrap; max-width: 14rem; overflow: hidden;\n}\n.hark-icon--danger { color: var(--gl-red) !important; }\n.hark-icon--warn { color: var(--ui-yellow, var(--gl-accent)) !important; }\n.hark-composer-btn--live { color: var(--gl-accent) !important; animation: hark-pulse 1.6s ease-in-out infinite; }\n.hark-status {\n  display: inline-flex; align-items: center; gap: 0.3rem; border: 0; background: transparent; cursor: pointer;\n  color: var(--gl-text); font: inherit; font-size: 0.6875rem; padding: 0 0.4rem;\n}\n.hark-status .hark-dot { margin-top: 0; width: 0.4rem; height: 0.4rem; }\n\n.hark-card__approval { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border, rgba(127,127,127,.25)); }\n.hark-card__actions { display: flex; gap: 8px; }\n.hark-thread--open { cursor: pointer; border-radius: 6px; }\n.hark-thread--open:hover { background: var(--ui-hover, rgba(127,127,127,.1)); }\n\n.hark-link {\n  background: none;\n  border: 0;\n  padding: 0;\n  color: var(--accent, #7aa2f7);\n  cursor: pointer;\n  font: inherit;\n  text-align: left;\n}\n.hark-settings { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }\n.hark-settings__row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }\n.hark-settings__list { display: flex; flex-direction: column; gap: 4px; }\n.hark-settings__persona { display: flex; gap: 10px; align-items: center; font-size: 12px; }\n.hark-input--tight { max-width: 180px; }\n"
 
 const $call = atom(null)
 const $status = atom(null)
@@ -3436,6 +3436,117 @@ function Threads({ visible }) {
   })
 }
 
+// Personas and memory are edited from what /status reports: no fixed list lives in this file.
+function SettingsPanel({ status, onChanged }) {
+  const settings = (status && status.settings) || {}
+  const memory = (status && status.memory) || {}
+  const custom = settings.custom_personas || {}
+  const [draft, setDraft] = useState({ name: '', style: '', project: settings.memory_project || 'default' })
+  const [note, setNote] = useState('')
+  const [open, setOpen] = useState(false)
+
+  async function send(path, body, method) {
+    try {
+      await rest(path, { method: method || 'POST', body })
+      setNote('Saved.')
+      onChanged()
+    } catch (error) {
+      setNote((error && error.message) || String(error))
+    }
+  }
+
+  if (!open) {
+    return jsx('button', {
+      className: 'hark-link',
+      type: 'button',
+      onClick: () => setOpen(true),
+      children: `Settings · persona ${settings.persona || 'hermes'} · memory ${memory.effective || 'native'}`
+    })
+  }
+
+  return jsxs('div', {
+    className: 'hark-settings',
+    children: [
+      jsxs('div', {
+        className: 'hark-settings__row',
+        children: [
+          jsx('span', { className: 'hark-field__label', children: 'Memory' }),
+          jsx('select', {
+            className: 'hark-native-select',
+            value: memory.choice || 'auto',
+            onChange: e => void send('/settings', { memory_provider: e.target.value }),
+            children: (memory.options || ['auto', 'native', 'memcore', 'off']).map(o => jsx('option', { key: o, value: o, children: o }))
+          }),
+          jsx('input', {
+            className: 'hark-input hark-input--tight',
+            value: draft.project,
+            onChange: e => setDraft({ ...draft, project: e.target.value })
+          }),
+          jsx('button', {
+            className: 'hark-link',
+            type: 'button',
+            onClick: () => void send('/settings', { memory_project: draft.project || 'default' }),
+            children: 'Save project'
+          })
+        ]
+      }),
+      jsx('div', {
+        className: 'hark-settings__list',
+        children: Object.keys(custom).map(name =>
+          jsxs(
+            'div',
+            {
+              className: 'hark-settings__persona',
+              children: [
+                jsx('span', { children: name }),
+                jsx('button', {
+                  className: 'hark-link',
+                  type: 'button',
+                  onClick: () => setDraft({ ...draft, name, style: custom[name] }),
+                  children: 'Edit'
+                }),
+                jsx('button', {
+                  className: 'hark-link',
+                  type: 'button',
+                  onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE'),
+                  children: 'Delete'
+                })
+              ]
+            },
+            name
+          )
+        )
+      }),
+      jsxs('div', {
+        className: 'hark-settings__row',
+        children: [
+          jsx('input', {
+            className: 'hark-input hark-input--tight',
+            placeholder: 'persona name',
+            value: draft.name,
+            onChange: e => setDraft({ ...draft, name: e.target.value })
+          }),
+          jsx('button', {
+            className: 'hark-link',
+            type: 'button',
+            onClick: () => void send('/persona', { name: draft.name, style: draft.style }),
+            children: 'Save persona'
+          })
+        ]
+      }),
+      jsx('textarea', {
+        className: 'hark-input',
+        rows: 3,
+        placeholder: 'how this persona should speak on a call',
+        value: draft.style,
+        onChange: e => setDraft({ ...draft, style: e.target.value })
+      }),
+      note ? jsx('div', { className: 'hark-dim hark-small', children: note }) : null,
+      jsx('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(false), children: 'Hide' })
+    ]
+  })
+}
+
 function ConsolePage() {
   const call = useValue($call)
   const status = useValue($status)
@@ -3555,7 +3666,7 @@ function ConsolePage() {
                 })
               })
             : null,
-          status && status.memory_provider ? jsx('div', { className: 'hark-dim hark-small', children: `Memory: ${status.memory_provider}` }) : null
+          jsx(SettingsPanel, { status, onChanged: () => void refreshStatus() })
         ]
       }),
       jsxs('section', {

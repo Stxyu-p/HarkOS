@@ -587,6 +587,117 @@ function Threads({ visible }) {
   })
 }
 
+// Personas and memory are edited from what /status reports: no fixed list lives in this file.
+function SettingsPanel({ status, onChanged }) {
+  const settings = (status && status.settings) || {}
+  const memory = (status && status.memory) || {}
+  const custom = settings.custom_personas || {}
+  const [draft, setDraft] = useState({ name: '', style: '', project: settings.memory_project || 'default' })
+  const [note, setNote] = useState('')
+  const [open, setOpen] = useState(false)
+
+  async function send(path, body, method) {
+    try {
+      await rest(path, { method: method || 'POST', body })
+      setNote('Saved.')
+      onChanged()
+    } catch (error) {
+      setNote((error && error.message) || String(error))
+    }
+  }
+
+  if (!open) {
+    return jsx('button', {
+      className: 'hark-link',
+      type: 'button',
+      onClick: () => setOpen(true),
+      children: `Settings · persona ${settings.persona || 'hermes'} · memory ${memory.effective || 'native'}`
+    })
+  }
+
+  return jsxs('div', {
+    className: 'hark-settings',
+    children: [
+      jsxs('div', {
+        className: 'hark-settings__row',
+        children: [
+          jsx('span', { className: 'hark-field__label', children: 'Memory' }),
+          jsx('select', {
+            className: 'hark-native-select',
+            value: memory.choice || 'auto',
+            onChange: e => void send('/settings', { memory_provider: e.target.value }),
+            children: (memory.options || ['auto', 'native', 'memcore', 'off']).map(o => jsx('option', { key: o, value: o, children: o }))
+          }),
+          jsx('input', {
+            className: 'hark-input hark-input--tight',
+            value: draft.project,
+            onChange: e => setDraft({ ...draft, project: e.target.value })
+          }),
+          jsx('button', {
+            className: 'hark-link',
+            type: 'button',
+            onClick: () => void send('/settings', { memory_project: draft.project || 'default' }),
+            children: 'Save project'
+          })
+        ]
+      }),
+      jsx('div', {
+        className: 'hark-settings__list',
+        children: Object.keys(custom).map(name =>
+          jsxs(
+            'div',
+            {
+              className: 'hark-settings__persona',
+              children: [
+                jsx('span', { children: name }),
+                jsx('button', {
+                  className: 'hark-link',
+                  type: 'button',
+                  onClick: () => setDraft({ ...draft, name, style: custom[name] }),
+                  children: 'Edit'
+                }),
+                jsx('button', {
+                  className: 'hark-link',
+                  type: 'button',
+                  onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE'),
+                  children: 'Delete'
+                })
+              ]
+            },
+            name
+          )
+        )
+      }),
+      jsxs('div', {
+        className: 'hark-settings__row',
+        children: [
+          jsx('input', {
+            className: 'hark-input hark-input--tight',
+            placeholder: 'persona name',
+            value: draft.name,
+            onChange: e => setDraft({ ...draft, name: e.target.value })
+          }),
+          jsx('button', {
+            className: 'hark-link',
+            type: 'button',
+            onClick: () => void send('/persona', { name: draft.name, style: draft.style }),
+            children: 'Save persona'
+          })
+        ]
+      }),
+      jsx('textarea', {
+        className: 'hark-input',
+        rows: 3,
+        placeholder: 'how this persona should speak on a call',
+        value: draft.style,
+        onChange: e => setDraft({ ...draft, style: e.target.value })
+      }),
+      note ? jsx('div', { className: 'hark-dim hark-small', children: note }) : null,
+      jsx('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(false), children: 'Hide' })
+    ]
+  })
+}
+
 function ConsolePage() {
   const call = useValue($call)
   const status = useValue($status)
@@ -706,7 +817,7 @@ function ConsolePage() {
                 })
               })
             : null,
-          status && status.memory_provider ? jsx('div', { className: 'hark-dim hark-small', children: `Memory: ${status.memory_provider}` }) : null
+          jsx(SettingsPanel, { status, onChanged: () => void refreshStatus() })
         ]
       }),
       jsxs('section', {

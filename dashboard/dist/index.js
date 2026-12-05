@@ -3210,6 +3210,94 @@
     )
   }
 
+  // Personas and memory are edited here, from what /status reports: nothing in this panel is a
+  // fixed list. A new setting shows up as soon as the backend allows it.
+  function SettingsPanel(props) {
+    const status = props.status || {}
+    const settings = status.settings || {}
+    const memory = status.memory || {}
+    const custom = settings.custom_personas || {}
+    const [draft, setDraft] = useState({ name: '', style: '', project: settings.memory_project || 'default' })
+    const [note, setNote] = useState('')
+    const [open, setOpen] = useState(false)
+
+    async function send(path, body, method) {
+      try {
+        await props.rest(path, { method: method || 'POST', body })
+        setNote('Saved.')
+        props.onChanged()
+      } catch (error) {
+        setNote((error && error.message) || String(error))
+      }
+    }
+
+    if (!open) {
+      return h(
+        'button',
+        { className: 'hark-link', type: 'button', onClick: () => setOpen(true) },
+        `Settings · persona ${settings.persona || 'hermes'} · memory ${memory.effective || status.memory_provider || 'native'}`
+      )
+    }
+
+    return h(
+      'div',
+      { className: 'hark-settings' },
+      h(
+        'div',
+        { className: 'hark-settings__row' },
+        h('span', { className: 'hark-field__label' }, 'Memory'),
+        h(
+          'select',
+          {
+            className: 'hark-native-select',
+            value: memory.choice || 'auto',
+            onChange: e => void send('/settings', { memory_provider: e.target.value })
+          },
+          (memory.options || ['auto', 'native', 'memcore', 'off']).map(o => h('option', { key: o, value: o }, o))
+        ),
+        h('input', {
+          className: 'hark-input hark-input--tight',
+          value: draft.project,
+          onChange: e => setDraft(Object.assign({}, draft, { project: e.target.value }))
+        }),
+        h('button', { className: 'hark-link', type: 'button', onClick: () => void send('/settings', { memory_project: draft.project || 'default' }) }, 'Save project')
+      ),
+      h(
+        'div',
+        { className: 'hark-settings__list' },
+        Object.keys(custom).map(name =>
+          h(
+            'div',
+            { className: 'hark-settings__persona', key: name },
+            h('span', null, name),
+            h('button', { className: 'hark-link', type: 'button', onClick: () => setDraft(Object.assign({}, draft, { name, style: custom[name] })) }, 'Edit'),
+            h('button', { className: 'hark-link', type: 'button', onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE') }, 'Delete')
+          )
+        )
+      ),
+      h(
+        'div',
+        { className: 'hark-settings__row' },
+        h('input', {
+          className: 'hark-input hark-input--tight',
+          placeholder: 'persona name',
+          value: draft.name,
+          onChange: e => setDraft(Object.assign({}, draft, { name: e.target.value }))
+        }),
+        h('button', { className: 'hark-link', type: 'button', onClick: () => void send('/persona', { name: draft.name, style: draft.style }) }, 'Save persona')
+      ),
+      h('textarea', {
+        className: 'hark-input',
+        rows: 3,
+        placeholder: 'how this persona should speak on a call',
+        value: draft.style,
+        onChange: e => setDraft(Object.assign({}, draft, { style: e.target.value }))
+      }),
+      note ? h('div', { className: 'hark-dim hark-small' }, note) : null,
+      h('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(false) }, 'Hide')
+    )
+  }
+
   function GeminiLivePage() {
     const call = useCall()
     const [status, setStatus] = useState(null)
@@ -3217,6 +3305,7 @@
     const [tab, setTab] = useState('transcript')
     const [text, setText] = useState('')
     const [choice, setChoice] = useState({ model: '', voice: '', persona: '' })
+    const reload = () => rest('/status').then(setStatus).catch(() => undefined)
 
     useEffect(() => {
       rest('/status')
@@ -3307,7 +3396,7 @@
               h('input', { className: 'hark-input', onChange: e => setText(e.target.value), placeholder: 'Or type to the voice…', value: text })
             )
           : null,
-        status && status.memory_provider ? h('div', { className: 'hark-dim hark-small' }, `Memory: ${status.memory_provider}`) : null
+        h(SettingsPanel, { status, rest, onChanged: () => void reload() })
       ),
       h(
         'section',

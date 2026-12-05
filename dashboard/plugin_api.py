@@ -121,6 +121,40 @@ async def run_tool(body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": "error" not in result, "result": result}
 
 
+@router.get("/memory")
+async def get_memory() -> dict[str, Any]:
+    return await asyncio.to_thread(_core().memory_state)
+
+
+@router.post("/settings")
+async def post_settings(body: dict[str, Any]) -> dict[str, Any]:
+    """Change any writable setting from the call screen, through Hermes' own config writer."""
+    try:
+        settings = await asyncio.to_thread(_core().save_settings, body or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"ok": True, "settings": settings}
+
+
+@router.post("/persona")
+async def post_persona(body: dict[str, Any]) -> dict[str, Any]:
+    body = body or {}
+    try:
+        settings = await asyncio.to_thread(_core().set_persona, body.get("name"), body.get("style"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"ok": True, "settings": settings}
+
+
+@router.delete("/persona/{name}")
+async def remove_persona(name: str) -> dict[str, Any]:
+    try:
+        settings = await asyncio.to_thread(_core().delete_persona, name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"ok": True, "settings": settings}
+
+
 @router.get("/thread/{session_id}")
 async def read_thread(session_id: str, limit: int = 8) -> dict[str, Any]:
     result = await asyncio.to_thread(_core().read_stored_thread, session_id, limit)
