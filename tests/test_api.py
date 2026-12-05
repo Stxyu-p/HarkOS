@@ -54,3 +54,16 @@ def test_a_real_calls_tool_choice_is_recorded(home, caplog):
                            json={"name": "recall_memory", "args": {"query": "ฟอนต์"}}).json()
     assert r["ok"] is True
     assert any("tool call recall_memory" in rec.getMessage() for rec in caplog.records)
+
+
+def test_every_event_lands_in_a_json_line(home):
+    """A real call is measured from these lines: one JSON object per event, nothing guessed."""
+    import json
+
+    c = _client()
+    c.post("/api/plugins/hark/log", json={"event": "tool.end", "tool": "ask_hermes",
+                                          "status": "ok", "ms": 1234, "job": "d3"})
+    path = home.path / "hark" / "events.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert rows[-1]["event"] == "tool.end" and rows[-1]["tool"] == "ask_hermes"
+    assert rows[-1]["ms"] == 1234 and rows[-1]["job"] == "d3" and rows[-1]["status"] == "ok"

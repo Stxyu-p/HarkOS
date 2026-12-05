@@ -44,6 +44,9 @@
   const GL_MAX_ACTIVITY = 80
   const GL_RESULT_CLIP = 1800
   const GL_RECONNECT_ATTEMPTS = 4
+  // When work is worth narrating: not before the job has run a while, then at most one notice per
+  // window, a few in all. Mutable so a test can shrink the clock instead of waiting it out.
+  const GL_PROGRESS = { minAge: 8000, gap: 15000, max: 4 }
   const GL_TERMINAL_STATUSES = { complete: 1, completed: 1, error: 1, failed: 1, interrupted: 1, cancelled: 1, canceled: 1 }
   const GL_BUSY_STATUSES = { starting: 1, waiting: 1, working: 1, streaming: 1, resuming: 1 }
 
@@ -62,6 +65,15 @@
   const GL_REVEAL =
     /\b(?:read|show|open|print|cat|display|dump|list|summari[sz]e|tell me|what(?:'s| is| are)|contents?|copy|send|e-?mail|upload|post|share|paste|reveal|look (?:at|in|inside|through)|check|inspect|give me|extract|fetch|grep|search|review)\b/i
   const GL_HOW_TO = /\bhow (?:do|to|can|should)\b/i
+
+  // One JSON line per event, so a real call can be measured afterwards. Never blocks a turn.
+  function harkEvent(env, payload) {
+    if (!env || !env.rest) {
+      return
+    }
+
+    void env.rest('/log', { method: 'POST', body: payload }).catch(() => undefined)
+  }
 
   function harkSecretRequest(text) {
     const value = String(text || '')
@@ -905,10 +917,17 @@
       const args = call.args || {}
       const label = (TOOL_LABELS[name] || name).replace('Hermes', state.agentName)
       const item = addActivity(name, label, 'running', summariseArgs(name, args))
-      // One line per routing decision, on the host's log: a real call can be scored afterwards
-      // against bench/cases.json instead of being judged by ear.
+      const startedAt = harkNow()
+      // Every routing decision is recorded, on the host's log and as one JSON line, so a real call
+      // can be measured afterwards against bench/cases.json instead of being judged by ear.
       log('info', `tool ${name} ${harkClip(JSON.stringify(args || {}), 200)}`)
-      void env.rest('/log', { method: 'POST', body: { name, args } }).catch(() => {})
+      harkEvent(env, {
+        event: 'tool.start',
+        tool: name,
+        args,
+        job: (state.delegation && state.delegation.id) || '',
+        session: (state.delegation && state.delegation.sessionId) || ''
+      })
       let result
 
       try {
@@ -949,6 +968,13 @@
         return
       }
 
+      harkEvent(env, {
+        event: 'tool.end',
+        tool: name,
+        status: result && result.refused ? 'refused' : result && result.error ? 'error' : 'ok',
+        ms: harkNow() - startedAt,
+        job: (state.delegation && state.delegation.id) || ''
+      })
       send({ toolResponse: { functionResponses: [{ id: call.id, name, response: limitResult(result) }] } })
     }
 
@@ -1220,8 +1246,27 @@
       }, 600)
     }
 
+    // Work that takes a while should be audible while it happens, not only at the end. The notice
+    // queue already waits for a quiet moment, so this only decides *whether* there is something to say.
+    let progressAt = 0
+    let progressCount = 0
+
+    function noteProgress(d) {
+      const now = harkNow()
+      if (progressCount >= GL_PROGRESS.max || now - d.startedAt < GL_PROGRESS.minAge || now - progressAt < GL_PROGRESS.gap) {
+        return
+      }
+      progressAt = now
+      progressCount += 1
+      queueNotice(`[Hermes update] Progress only, do not repeat it word for word: ${state.agentName} is using `
+        + `${d.lastTool} on “${harkClip(d.request, 90)}”, step ${d.toolCount || 1}. `
+        + 'Tell the user in one short sentence what is happening now, then keep listening.')
+    }
+
     function startTracking(delegation) {
       stopTracking()
+      progressAt = 0
+      progressCount = 0
       const seen = { working: false }
       approvalPoll = setInterval(() => {
         env.rpc('approval.pending', { session_id: delegation.sessionId }, 5000)
@@ -1253,6 +1298,7 @@
             d.lastTool = payload.name || d.lastTool
             d.toolCount = (d.toolCount || 0) + 1
             orbTools.push(d.lastTool)
+            noteProgress(d)
             break
           case 'message.complete':
             finishDelegation(d, payload)
@@ -1329,6 +1375,7 @@
     }
 
     function finishDelegation(d, payload) {
+      harkEvent(env, { event: 'job.end', job: d.id, session: d.sessionId || '', status: (payload && payload.status) || 'complete', ms: harkNow() - d.startedAt })
       if (d.status === 'done' || d.status === 'failed') {
         return
       }
@@ -1591,6 +1638,7 @@
 
         const sessionId = await submitToHermes(target.sessionId, request, target.viaComposer, target.fresh)
         const delegation = { id: nextId('d'), request, sessionId, status: 'working', lastTool: '', partial: '', result: '', startedAt: harkNow(), toolCount: 0 }
+        harkEvent(env, { event: 'job.start', job: delegation.id, session: sessionId || '', args: { request, where: args.where || 'open_chat' } })
         set({ delegation })
 
         if (sessionId) {
@@ -1800,6 +1848,7 @@
       finishDelegation,
       dropApproval,
       visual,
+      noteProgress,
       threadIndex,
       CLIENT_TOOLS,
       mcpBrief: () => mcpBrief
@@ -2664,7 +2713,7 @@
     const tools = harkTools(env, store, link, wire)
     const {
       refreshBrief, stopTracking, dropApproval, answerApproval, gestureAnswered,
-      syncApproval, listenForApproval, runTool, visual, CLIENT_TOOLS, threadIndex, finishDelegation
+      syncApproval, listenForApproval, runTool, visual, noteProgress, CLIENT_TOOLS, threadIndex, finishDelegation
     } = tools
     // Every factory reaches the others through wire, and only through wire.
     wire.send = link.send
@@ -2810,7 +2859,10 @@
       cancelHermes: () => CLIENT_TOOLS.cancel_hermes(),
       answerApproval,
       gestureAnswered,
-      _test: { syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state, queueNotice, flushNotices, finishDelegation }
+      _test: {
+        syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
+        queueNotice, flushNotices, finishDelegation, noteProgress, progress: GL_PROGRESS
+      }
     }
   }
 

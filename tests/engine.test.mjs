@@ -572,6 +572,49 @@ test('a Thai promise is caught, a Thai report is not', () => {
   }
 })
 
+test('a long job is narrated while it runs, at most once per window', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  const { noteProgress, progress, flushNotices } = t.engine._test
+  Object.assign(progress, { minAge: 0, gap: 0, max: 2 })
+  const job = { id: 'd1', request: 'check the disk and report', startedAt: Date.now() - 60000, lastTool: 'terminal', toolCount: 2 }
+  const said = () => s.sent.filter(f => /Progress only/.test(JSON.stringify(f))).length
+
+  noteProgress(job)
+  flushNotices()
+  assert.equal(said(), 1)
+
+  Object.assign(progress, { gap: 60000 })
+  noteProgress(job)
+  flushNotices()
+  assert.equal(said(), 1, 'never twice inside the window')
+
+  Object.assign(progress, { gap: 0 })
+  noteProgress(job)
+  flushNotices()
+  assert.equal(said(), 2)
+
+  noteProgress(job)
+  flushNotices()
+  assert.equal(said(), 2, 'never floods a job')
+  await t.engine.stop()
+})
+
+test('a job that just started is not narrated yet', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  const { noteProgress, progress, flushNotices } = t.engine._test
+  Object.assign(progress, { minAge: 8000, gap: 0, max: 4 })
+  noteProgress({ id: 'd2', request: 'quick one', startedAt: Date.now(), lastTool: 'read_thread', toolCount: 1 })
+  flushNotices()
+  assert.equal(s.sent.filter(f => /Progress only/.test(JSON.stringify(f))).length, 0)
+  await t.engine.stop()
+})
+
 test('the name Hermes survives mishearing in the transcript', async () => {
   installBrowserFakes()
   const t = makeEngine()

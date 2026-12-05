@@ -9,6 +9,7 @@ gets a single-use ephemeral token whose constraints lock the whole voice session
 from __future__ import annotations
 
 import asyncio
+import datetime as _dt
 import importlib.util
 import json
 import sys
@@ -74,12 +75,37 @@ async def create_session(body: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/log")
 async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
-    """Record one routing decision from a real call, so it can be scored after the fact."""
+    """Record one event from a real call, so a call can be measured after the fact.
+
+    ``body`` is ``{event, tool, args, status, ms, job, session}`` in any subset; ``name``/``args``
+    stay for the old shape. Every event lands in ``<profile>/hark/events.jsonl`` (one JSON object
+    per line) and the tool-call line stays in the human log for older readers.
+    """
     core = _core()
-    name = str((body or {}).get("name") or "")[:60]
-    args = (body or {}).get("args") or {}
-    core.logger.info("%s: tool call %s %s", core.PLUGIN_ID, name,
-                     json.dumps(args, ensure_ascii=False)[:300])
+    body = body or {}
+    name = str(body.get("tool") or body.get("name") or "")[:60]
+    args = body.get("args") or {}
+    event = {
+        "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "event": str(body.get("event") or ("tool.call" if name else "log"))[:40],
+        "tool": name,
+        "args": json.dumps(args, ensure_ascii=False)[:400] if args else "",
+        "status": str(body.get("status") or "")[:40],
+        "ms": int(body.get("ms") or 0) or None,
+        "job": str(body.get("job") or "")[:40],
+        "session": str(body.get("session") or "")[:80],
+    }
+    try:
+        path = Path(core._home()) / "hark" / "events.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({k: v for k, v in event.items() if v not in ("", None)},
+                                    ensure_ascii=False) + "\n")
+    except OSError as exc:
+        core.logger.debug("hark: event log unwritable (%s)", exc)
+    if name:
+        core.logger.info("%s: tool call %s %s", core.PLUGIN_ID, name,
+                         json.dumps(args, ensure_ascii=False)[:300])
     return {"ok": True}
 
 

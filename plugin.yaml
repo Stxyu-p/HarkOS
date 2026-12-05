@@ -104,3 +104,8 @@ config_schema:
     default: ""
     label: "Project folder"
     description: "Working directory for sessions the voice starts itself, so project memory and relative paths resolve. Empty means Hermes decides."
+  memory_project:
+    type: str
+    default: "default"
+    label: "Memory project"
+    description: "The memcore project the voice reads and saves memory in, when this profile uses memcore."

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import json
 from pathlib import Path
 
@@ -338,3 +340,36 @@ def test_ask_hermes_picks_a_place_instead_of_asking(home, core):
     setup, _ = core.build_setup(core.load_settings(), model="m", voice="Kore", persona="hermes", context={})
     ask = next(d for d in setup["tools"][0]["functionDeclarations"] if d["name"] == "ask_hermes")
     assert ask["parameters"]["required"] == ["request"]
+
+
+def test_recall_memory_reads_memcore_directly(home, core, monkeypatch):
+    """One hop, not a Hermes turn: the voice asks memcore and gets its memories back."""
+    monkeypatch.setattr(core, "_active_memory_provider_name", lambda: "memcore")
+    monkeypatch.setattr(core, "_memcore_cli", lambda *a: subprocess.CompletedProcess(
+        a, 0, stdout="[mem-abc123abc123] (SHARED, accepted) hark saves memory through memcore" + chr(10) + "    rank=-1.2" + chr(10), stderr=""))
+    out = core.recall_memory("hark")
+    assert out["memcore"] == ["[mem-abc123abc123] (SHARED, accepted) hark saves memory through memcore"]
+    assert "note" not in out
+
+
+def test_remember_saves_through_memcore(home, core, monkeypatch):
+    monkeypatch.setattr(core, "_active_memory_provider_name", lambda: "memcore")
+    seen = {}
+
+    def fake(*args):
+        seen["args"] = args
+        return subprocess.CompletedProcess(args, 0, stdout="saved mem-0123456789ab" + chr(10), stderr="")
+
+    monkeypatch.setattr(core, "_memcore_cli", fake)
+    out = core.remember("พี่โชคชอบฟอนต์ Sarabun", "preference")
+    assert out["status"] == "saved" and out["id"] == "mem-0123456789ab"
+    assert seen["args"][0] == "remember" and "--type" in seen["args"] and "--project" in seen["args"]
+
+
+def test_remember_refuses_a_provider_it_cannot_write(home, core, monkeypatch):
+    monkeypatch.setattr(core, "_active_memory_provider_name", lambda: "honcho")
+    assert "error" in core.remember("anything")
+
+
+def test_remember_is_in_the_catalog(home, core):
+    assert "remember" in {t["declaration"]["name"] for t in core.tool_catalog(core.load_settings())}

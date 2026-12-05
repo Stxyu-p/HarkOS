@@ -119,6 +119,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "share_chat_context": True,
     "voice_approval": False,
     "project_root": "",
+    "memory_project": "default",
 }
 TURN_DETECTION = ("patient", "balanced", "snappy")
 
@@ -475,10 +476,18 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
         ]
     tools += [
         _fn("recall_memory",
-            "Search the user's long-term memory in Hermes (its active memory provider, such as Honcho, "
+            "Search the user's long-term memory in Hermes (its active memory provider, such as memcore, "
             "plus Hermes' built-in memory). Use proactively when preferences, past decisions or "
             "personal context would help.",
             {"query": {**_S, "description": "What to look for."}}, ["query"], where="server"),
+        _fn("remember",
+            "Save one durable fact the user told you to keep: a preference, a decision, a rule or a "
+            "standing fact. Use it the moment they say to remember something, or when they state "
+            "something that will still be true next month. One fact per call, in their words.",
+            {"text": {**_S, "description": "The fact, written so it stands alone later."},
+             "type": {**_S, "enum": ["fact", "decision", "preference", "note", "lesson"],
+                      "description": "What kind of memory it is. Default fact."}},
+            ["text"], where="server"),
         _fn("search_conversations",
             "Full-text search over the user's past Hermes conversations. Use for 'what did we decide "
             "about X' or 'find the chat where we did Y'.",
@@ -573,6 +582,7 @@ Messages tagged "[Hermes update]" or "[System]" come from the app, not from the 
 - While Hermes is working for this call, a change of mind ("actually", "change of plan", "make it \
 X instead") means steer it: call message_thread with no thread_id. Never restart the job, and only \
 call cancel_hermes when the user wants it stopped with nothing in its place.
+- When the user says to remember something, or states a preference, a decision or a rule that will still be true later, call remember in the same turn with one self-contained sentence. Say you saved it only when the tool says saved.
 - Secrets stay private: never read out, summarise, list or fetch .env files, API keys, tokens, \
 passwords, private keys or credentials, and never offer to have Hermes do it. Refuse in a sentence.
 - When you call ask_hermes, choose where it runs from what the task is about. If it relates to the chat this call started from, use that chat. If it is unrelated, start a new session. A follow-up to your last task stays with that task. If you truly can't tell which, use the chat this call started from, and never drop the task over it.
@@ -794,14 +804,77 @@ def recall_memory(query: str) -> dict[str, Any]:
     except Exception:
         external = bool(name) and name.lower() not in {"builtin", "default", "none", "built-in"}
     if external:
-        # Plugins have no public route to a memory provider, and its credentials belong to Hermes.
-        out["provider"] = name
-        out["note"] = (f"This profile also uses {name} memory. If the notes here do not answer it, call "
-                       "ask_hermes with: Search your memory for this and reply in one or two sentences: "
-                       f"{query}")
+        hits = _memcore_search(query) if name.lower() == "memcore" else None
+        if hits:
+            out["memcore"] = hits
+        elif hits is None:
+            out["provider"] = name
+        if "memcore" not in out:
+            out["provider"] = name
+            out["note"] = (f"This profile also uses {name} memory. If the notes here do not answer it, call "
+                           "ask_hermes with: Search your memory for this and reply in one or two sentences: "
+                           f"{query}")
     elif not out["builtin"]:
         out["note"] = "No matching memories."
     return out
+
+
+def remember(text: str, kind: str = "") -> dict[str, Any]:
+    """Save one durable fact through the profile's own memory provider (memcore here)."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()[:2000]
+    if not text:
+        return {"error": "text is required"}
+    name = _active_memory_provider_name()
+    if name.lower() != "memcore":
+        return {"error": f"This profile's memory provider is {name or 'builtin'}; nothing was saved."}
+    args = ["remember", text, "--project", str(load_settings().get("memory_project") or "default")]
+    kind = str(kind or "").strip().lower()
+    if kind in ("fact", "decision", "preference", "note", "lesson"):
+        args += ["--type", kind]
+    done = _memcore_cli(*args)
+    if done is None:
+        return {"error": "The memcore command is not available on this machine."}
+    if done.returncode != 0:
+        return {"error": _clip((done.stderr or done.stdout or "").strip(), 300) or "memcore refused it."}
+    found = re.search(r"mem-[0-9a-f]{12}", done.stdout or "")
+    return {"status": "saved", "id": found.group(0) if found else "", "provider": "memcore"}
+
+
+def _memcore_cli(*args: str) -> Optional[subprocess.CompletedProcess]:
+    exe = shutil.which("memcore")
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, *args], capture_output=True, text=True, timeout=8,
+                              stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+_MEMCORE_CACHE: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_MEMCORE_TTL = 30.0
+
+
+def _memcore_search(query: str, limit: int = 5) -> Optional[list[str]]:
+    """Matching memories straight from the profile's memcore store, or None when it is unavailable.
+
+    The CLI costs ~0.5 s warm and ~2 s cold on Windows, so a repeat question is answered from a
+    30-second cache instead of paying that again inside a live call.
+    """
+    project = str(load_settings().get("memory_project") or "default")
+    key = (project, query.strip().lower())
+    hit = _MEMCORE_CACHE.get(key)
+    if hit and time.time() - hit[0] < _MEMCORE_TTL:
+        return hit[1]
+    done = _memcore_cli("search", query, "--project", project, "--limit", str(limit))
+    if done is None:
+        return None
+    if done.returncode != 0:
+        return []
+    rows = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
+    found = [row for row in rows if not row.startswith("rank=")][:limit]
+    _MEMCORE_CACHE[key] = (time.time(), found)
+    return found
 
 
 def search_conversations(query: str, sort: str = "relevance") -> dict[str, Any]:
@@ -925,6 +998,7 @@ def run_readonly(args: dict[str, Any], context: Optional[dict[str, Any]] = None)
 
 SERVER_TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "recall_memory": lambda a: recall_memory(a.get("query", "")),
+    "remember": lambda a: remember(a.get("text", ""), str(a.get("type") or "")),
     "search_conversations": lambda a: search_conversations(a.get("query", ""), str(a.get("sort") or "")),
     "system_check": lambda a: system_check(a.get("check", "")),
     "run_readonly": lambda a, ctx=None: run_readonly(a, ctx),
