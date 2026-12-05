@@ -12,7 +12,7 @@ export function installBrowserFakes() {
   globalThis.window = globalThis
   let clock = 0
   const start = Date.now()
-  class FakeParam { constructor() { this.value = 1 } }
+  class FakeParam { constructor() { this.value = 1 } setValueAtTime() {} exponentialRampToValueAtTime() {} }
   class FakeNode {
     connect() {}
     disconnect() {}
@@ -45,6 +45,15 @@ export function installBrowserFakes() {
     }
     createMediaStreamSource() { return new FakeNode() }
     createScriptProcessor() { const n = new FakeNode(); FakeCtx.mic = n; return n }
+    createOscillator() {
+      const ctx = this
+      const n = new FakeNode()
+      n.frequency = new FakeParam()
+      n.connect = () => n
+      n.start = () => { ctx.oscillators = (ctx.oscillators || 0) + 1 }
+      n.stop = () => {}
+      return n
+    }
   }
   FakeCtx.instances = []
   globalThis.AudioContext = FakeCtx

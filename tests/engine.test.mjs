@@ -90,7 +90,7 @@ function fakeGateway() {
   return { calls, emit, rpc, state, onEvent: fn => (listeners.add(fn), () => listeners.delete(fn)) }
 }
 
-function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0 } = {}) {
+function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {} } = {}) {
   let failsLeft = sessionFails
   let skipsLeft = sessionSkip
   const { createGeminiLiveEngine } = loadEngine()
@@ -103,8 +103,10 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     .concat(['recall_memory', 'search_conversations', 'run_readonly'].map(name => ({ name, where: 'server' })))
     .concat(['agents_overview', 'list_mcp_tools', 'use_mcp_tool'].map(name => ({ name, where: 'client' })))
     .concat(['end_call', 'pause_listening', 'switch_persona', 'change_voice'].map(name => ({ name, where: 'call' })))
+  const logs = []
   const rest = async (path, opts) => {
     if (path === '/log') {
+      logs.push(opts && opts.body)
       return { ok: true }
     }
     restCalls.push({ path, body: opts && opts.body })
@@ -115,7 +117,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
         failsLeft -= 1
         throw new Error('Session setup failed: the resumption handle is invalid or expired')
       }
-      return { agent_name: agentName, voice_approval: voiceApproval, token: `tok${restCalls.length}`, ws_url: 'wss://fake', model: 'gemini-3.8-live', voice: opts.body.voice || 'Puck', persona: opts.body.persona || 'hermes', persona_label: opts.body.persona || 'Hermes', project_root: projectRoot, tools }
+      return { agent_name: agentName, voice_approval: voiceApproval, token: `tok${restCalls.length}`, ws_url: 'wss://fake', model: 'gemini-3.8-live', voice: opts.body.voice || 'Puck', persona: opts.body.persona || 'hermes', persona_label: opts.body.persona || 'Hermes', project_root: projectRoot, tools, ...sessionExtras }
     }
     if (path === '/tool' && opts.body.name === 'run_readonly') {
       return { ok: true, result: { refused: true, layer: 'review', reason: 'That could print secrets.' } }
@@ -136,7 +138,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     chatContext: async () => ({ chat_title: 'Fix the build', recent: [] })
   })
 
-  return { engine, gateway, restCalls, composer, sockets: () => globalThis.WebSocket.all }
+  return { engine, gateway, restCalls, logs, composer, sockets: () => globalThis.WebSocket.all }
 }
 
 let callSeq = 0
@@ -1048,6 +1050,44 @@ test('cancelling one job leaves the other running', async () => {
   assert.equal(t.engine.snapshot().jobs.filter(j => j.status === 'working').length, 1)
   await t.engine.stop()
 })
+test('a finished turn reports its latency, first audio and tool wait', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  const pcm = Buffer.alloc(4800).toString('base64')
+  s.serve({ serverContent: { inputTranscription: { text: 'run the check' } } })
+  s.serve({ toolCall: { functionCalls: [{ id: 't1', name: 'list_threads', args: {} }] } })
+  await tick(50)
+  s.serve({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm } }] } } })
+  s.serve({ serverContent: { turnComplete: true } })
+  await tick(50)
+  const turn = t.logs.filter(b => b.event === 'turn.end').at(-1)
+  assert.ok(turn, 'turn.end event missing')
+  assert.ok(turn.ms >= 0)
+  assert.equal(typeof turn.first_audio_ms, 'number')
+  assert.ok(turn.tool_wait_ms >= 0)
+  await t.engine.stop()
+})
+
+test('a tool start blips unless the session says quiet', async () => {
+  const FakeCtx = installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  await call(s, 'list_threads', {})
+  assert.ok(FakeCtx.instances.some(c => c.oscillators >= 1), 'no blip for a tool start')
+  await t.engine.stop()
+
+  const before = FakeCtx.instances.reduce((n, c) => n + (c.oscillators || 0), 0)
+  const quiet = makeEngine({ sessionExtras: { tool_earcon: false } })
+  await quiet.engine.start({})
+  await call(quiet.sockets()[0], 'list_threads', {})
+  const after = FakeCtx.instances.reduce((n, c) => n + (c.oscillators || 0), 0)
+  assert.equal(after, before, 'blipped despite tool_earcon false')
+  await quiet.engine.stop()
+})
+
 let failed = 0
 for (const t of tests) {
   try {

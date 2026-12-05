@@ -83,6 +83,16 @@ config_schema:
     default: gemini-3.5-flash-lite
     label: "Safety reviewer model"
     description: "Gemini model (your key) that reviews each read-only command against the call. It can only refuse; if it fails, the command is refused."
+  tool_earcon:
+    type: bool
+    default: true
+    label: "Tool blip"
+    description: "Play a short tone when a tool starts, so waiting feels shorter."
+  adaptive_endpointing:
+    type: bool
+    default: true
+    label: "Noise-adaptive pauses"
+    description: "When the room is noisy, wait longer before assuming the user finished speaking."
   turn_detection:
     type: str
     default: balanced

@@ -120,6 +120,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "project_root": "",
     "memory_project": "default",
     "memory_provider": "auto",
+    "tool_earcon": True,
+    "adaptive_endpointing": True,
     # A live persona ships as data, not as a code path: edit or delete it like any other.
     "custom_personas": {"mika": "You are Mika, a sharp, warm, Thai-first voice on a live call. "
                                 "Speak in short spoken sentences and lead with the answer. Be direct and a "
@@ -134,7 +136,7 @@ MEMORY_PROVIDERS = ("auto", "native", "memcore", "off")
 WRITABLE = ("model", "voice", "persona", "custom_instructions", "custom_personas", "google_search",
             "thread_control", "system_checks", "readonly_shell", "mcp_tools", "phone_tools",
             "turn_detection", "share_chat_context", "voice_approval", "project_root",
-            "memory_project", "memory_provider", "readonly_reviewer_model")
+            "memory_project", "memory_provider", "readonly_reviewer_model", "tool_earcon", "adaptive_endpointing")
 
 
 def _home() -> Path:
@@ -745,6 +747,11 @@ def _activity_detection(mode: str) -> dict[str, Any]:
     return {}
 
 
+# Above this ambient level the room is noisy: widen the end-of-speech window so background
+# sound does not cut the user off (engine reports its measured level with each /session).
+NOISY_ROOM_LEVEL = 0.02
+
+
 _DELEGATION_TOOLS = {"ask_hermes", "check_hermes", "cancel_hermes", "message_thread", "use_mcp_tool"}
 
 
@@ -810,6 +817,14 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
     persona = str(body.get("persona") or settings["persona"]).strip().lower()
     if persona not in personas(settings):
         persona = "hermes"
+    # A noisy room needs a wider end-of-speech window; the engine reports what it hears.
+    try:
+        noise = float(body.get("noise") or 0.0)
+    except (TypeError, ValueError):
+        noise = 0.0
+    mode = str(settings.get("turn_detection") or "balanced")
+    if mode == "balanced" and settings.get("adaptive_endpointing", True) and noise > NOISY_ROOM_LEVEL:
+        settings = {**settings, "turn_detection": "patient"}
     handle = str(body.get("resume_handle") or "").strip()
     if handle and not re.fullmatch(r"[A-Za-z0-9_\-./=+:]{8,2048}", handle):
         handle = ""
@@ -832,6 +847,7 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
             "persona_label": _persona_label(persona, settings), "agent_name": agent_name(),
             "voice_approval": bool(settings.get("voice_approval")), "tools": routes,
             "project_root": str(settings.get("project_root") or ""),
+            "tool_earcon": bool(settings.get("tool_earcon", True)),
             "expires_at": _iso(expires), "resumed": bool(handle)}
 
 

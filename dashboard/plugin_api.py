@@ -92,6 +92,8 @@ async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
         "args": json.dumps(args, ensure_ascii=False)[:400] if args else "",
         "status": str(body.get("status") or "")[:40],
         "ms": int(body.get("ms") or 0) or None,
+        "first_audio_ms": int(body.get("first_audio_ms") or 0) or None,
+        "tool_wait_ms": int(body.get("tool_wait_ms") or 0) or None,
         "job": str(body.get("job") or "")[:40],
         "session": str(body.get("session") or "")[:80],
     }

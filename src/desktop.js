@@ -699,6 +699,19 @@ function SettingsPanel({ status, onChanged }) {
         value: draft.style,
         onChange: e => setDraft({ ...draft, style: e.target.value })
       }),
+      jsxs('div', {
+        className: 'hark-settings__row',
+        children: [
+          jsxs('label', { children: [
+            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolEarcon, onChange: e => void send('/settings', { tool_earcon: e.target.checked }) }),
+            ' Tool blip'
+          ] }),
+          jsxs('label', { children: [
+            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),
+            ' Noise-adaptive pauses'
+          ] })
+        ]
+      }),
       note ? jsx('div', { className: 'hark-dim hark-small', children: note }) : null,
       jsx('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(false), children: 'Hide' })
     ]

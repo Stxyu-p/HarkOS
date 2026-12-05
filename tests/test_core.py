@@ -385,3 +385,32 @@ def test_the_voice_must_delegate_a_question_that_needs_thinking(home, core):
 def test_the_live_persona_allows_a_real_list(home, core):
     style = core.personas()["mika"]["style"]
     assert "one item per sentence" in style
+
+
+def test_a_noisy_room_widens_end_of_speech(home, core, monkeypatch):
+    """Adaptive endpointing: the engine's measured ambient level picks the wider window."""
+    home.write(env="GEMINI_LIVE_API_KEY=sk-test-123\n")
+    calls = _stub_google(core, monkeypatch)
+
+    core.create_session({"noise": 0.05})
+    rtc = calls[-1]["body"]["bidiGenerateContentSetup"]["realtimeInputConfig"]
+    assert rtc["automaticActivityDetection"]["endOfSpeechSensitivity"] == "END_SENSITIVITY_LOW"
+    assert rtc["automaticActivityDetection"]["silenceDurationMs"] == 900
+
+    core.create_session({"noise": 0.005})
+    assert "realtimeInputConfig" not in calls[-1]["body"]["bidiGenerateContentSetup"]
+
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "adaptive_endpointing": False})
+    core.create_session({"noise": 0.05})
+    assert "realtimeInputConfig" not in calls[-1]["body"]["bidiGenerateContentSetup"]
+
+
+def test_tool_earcon_is_a_setting_the_session_reports(home, core, monkeypatch):
+    home.write(env="GEMINI_LIVE_API_KEY=sk-test-123\n")
+    _stub_google(core, monkeypatch)
+
+    assert core.create_session({})["tool_earcon"] is True
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "tool_earcon": False})
+    assert core.create_session({})["tool_earcon"] is False

@@ -68,6 +68,12 @@ def test_every_event_lands_in_a_json_line(home):
     assert rows[-1]["event"] == "tool.end" and rows[-1]["tool"] == "ask_hermes"
     assert rows[-1]["ms"] == 1234 and rows[-1]["job"] == "d3" and rows[-1]["status"] == "ok"
 
+    c.post("/api/plugins/hark/log", json={"event": "turn.end", "ms": 2600,
+                                          "first_audio_ms": 480, "tool_wait_ms": 1100})
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert rows[-1]["event"] == "turn.end" and rows[-1]["first_audio_ms"] == 480
+    assert rows[-1]["tool_wait_ms"] == 1100
+
 
 def test_settings_are_writable_but_only_the_ones_on_the_list(home):
     c = _client()

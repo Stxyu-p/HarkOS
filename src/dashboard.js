@@ -448,6 +448,18 @@
         value: draft.style,
         onChange: e => setDraft(Object.assign({}, draft, { style: e.target.value }))
       }),
+      h(
+        'div',
+        { className: 'hark-settings__row' },
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolEarcon, onChange: e => void send('/settings', { tool_earcon: e.target.checked }) }),
+          ' Tool blip'
+        ),
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),
+          ' Noise-adaptive pauses'
+        )
+      ),
       note ? h('div', { className: 'hark-dim hark-small' }, note) : null,
       h('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(false) }, 'Hide')
     )

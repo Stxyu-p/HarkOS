@@ -159,6 +159,8 @@
       persona,
       custom,
       names: Object.keys(custom),
+      toolEarcon: settings.tool_earcon !== false,
+      adaptiveEndpointing: settings.adaptive_endpointing !== false,
       line: memory
         ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
         : 'Settings · restart the gateway to load this screen'
@@ -956,6 +958,10 @@
       const label = (TOOL_LABELS[name] || name).replace('Hermes', state.agentName)
       const item = addActivity(name, label, 'running', summariseArgs(name, args))
       const startedAt = harkNow()
+      const call_session = sessionInfo && sessionInfo()
+      if ((!call_session || call_session.tool_earcon !== false) && wire.cue) {
+        wire.cue()
+      }
       // Every routing decision is recorded, on the host's log and as one JSON line, so a real call
       // can be measured afterwards against bench/cases.json instead of being judged by ear.
       log('info', `tool ${name} ${harkClip(JSON.stringify(args || {}), 200)}`)
@@ -1013,6 +1019,9 @@
         ms: harkNow() - startedAt,
         job: (state.delegation && state.delegation.id) || ''
       })
+      if (wire.noteToolWait) {
+        wire.noteToolWait(harkNow() - startedAt)
+      }
       send({ toolResponse: { functionResponses: [{ id: call.id, name, response: limitResult(result) }] } })
     }
 
@@ -1998,6 +2007,10 @@
     let ending = false
     let noticesSince = 0
     let turnOpen = false
+    let turnStartedAt = 0
+    let turnFirstAudioMs = null
+    let turnToolWaitMs = 0
+    let turnToolCount = 0
     // Follow-through guard: what the model said this turn, whether it called a tool, and whether
     // it was already nudged since the user last spoke (one nudge per user turn, never a loop).
     let turnSpeech = ''
@@ -2043,6 +2056,7 @@
           persona: overrides.persona || state.persona || undefined,
           resume_handle: overrides.resumeHandle || '',
           no_search: noSearch || undefined,
+          noise: audio.noiseLevel ? audio.noiseLevel() : undefined,
           context
         }
       })
@@ -2276,6 +2290,10 @@
         sealTranscript('assistant')
         addTranscript('user', harkFixName(content.inputTranscription.text), false)
         nudged = false
+        turnStartedAt = harkNow()
+        turnFirstAudioMs = null
+        turnToolWaitMs = 0
+        turnToolCount = 0
         set({ userSpeaking: true })
         wire.listenForApproval()
       }
@@ -2289,6 +2307,9 @@
 
         for (const part of content.modelTurn.parts) {
           if (part.inlineData && part.inlineData.data && String(part.inlineData.mimeType || '').startsWith('audio/pcm')) {
+            if (turnStartedAt && turnFirstAudioMs === null) {
+              turnFirstAudioMs = harkNow() - turnStartedAt
+            }
             playPcm(part.inlineData.data)
           }
         }
@@ -2302,6 +2323,18 @@
       }
 
       if (content.turnComplete) {
+        if (turnStartedAt) {
+          harkEvent(env, {
+            event: 'turn.end',
+            ms: harkNow() - turnStartedAt,
+            first_audio_ms: turnFirstAudioMs === null ? undefined : turnFirstAudioMs,
+            tool_wait_ms: turnToolCount > 0 ? turnToolWaitMs : undefined
+          })
+          turnStartedAt = 0
+          turnFirstAudioMs = null
+          turnToolWaitMs = 0
+          turnToolCount = 0
+        }
         turnOpen = false
         sealTranscript('assistant')
         if (state.userSpeaking) {
@@ -2489,7 +2522,8 @@
       recoverFromQuota,
       carryOver,
       session: () => session,
-      voiceApproval: () => voiceApproval
+      voiceApproval: () => voiceApproval,
+      noteToolWait: ms => { turnToolWaitMs += ms; turnToolCount += 1 }
     }
   }
 
@@ -2515,6 +2549,7 @@
     // Background level the mic settles to (fans, music, a fake test device). "The user is talking"
     // means clearly above it, so steady noise cannot hold updates back.
     let noiseFloor = 0.01
+    let ambientPeak = 0
     let lastModelAudioAt = 0
 
     function ensureOutput() {
@@ -2610,6 +2645,7 @@
         inLevel = inLevel * 0.6 + level * 0.4
 
         noiseFloor = level < noiseFloor ? noiseFloor * 0.9 + level * 0.1 : noiseFloor * 0.998 + level * 0.002
+        ambientPeak = Math.max(level, ambientPeak * 0.95)
 
         if (level > Math.max(0.02, noiseFloor * 3)) {
           lastUserVoiceAt = harkNow()
@@ -2694,6 +2730,30 @@
       return !playing.size || !outCtx || outCtx.currentTime >= playHead
     }
 
+    // Recent loudest mic reading (~1 s window): how noisy the room is right now.
+    function noiseLevel() {
+      return ambientPeak
+    }
+
+    function cue() {
+      if (!outCtx) {
+        return
+      }
+      try {
+        const osc = outCtx.createOscillator()
+        const gain = outCtx.createGain()
+        osc.frequency.value = 880
+        gain.gain.setValueAtTime(0.12, outCtx.currentTime)
+        gain.gain.exponentialRampToValueAtTime(0.0001, outCtx.currentTime + 0.08)
+        osc.connect(gain)
+        gain.connect(outGain)
+        osc.start()
+        osc.stop(outCtx.currentTime + 0.09)
+      } catch {
+        // A silent tool blip beats a broken call.
+      }
+    }
+
     function teardown() {
       stopMic()
       flushPlayback()
@@ -2704,7 +2764,7 @@
       }
     }
 
-    return { begin, playPcm, flushPlayback, levels, clock, idle, teardown, ensureOutput, startMic, stopMic }
+    return { begin, playPcm, flushPlayback, levels, clock, idle, teardown, ensureOutput, startMic, stopMic, noiseLevel, cue }
   }
 
   // ── store: the one place the call's state lives ─────────────────────────────────────────────────
@@ -2859,6 +2919,8 @@
     wire.runTool = call => runTool(call)
     wire.listenForApproval = () => listenForApproval()
     wire.cancelledCalls = tools.cancelledCalls
+    wire.cue = () => audio.cue()
+    wire.noteToolWait = ms => link.noteToolWait(ms)
     wire.fail = message => fail(message)
     wire.stop = reason => stop(reason)
     wire.setMuted = muted => setMuted(muted)
@@ -3443,6 +3505,18 @@
         value: draft.style,
         onChange: e => setDraft(Object.assign({}, draft, { style: e.target.value }))
       }),
+      h(
+        'div',
+        { className: 'hark-settings__row' },
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolEarcon, onChange: e => void send('/settings', { tool_earcon: e.target.checked }) }),
+          ' Tool blip'
+        ),
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),
+          ' Noise-adaptive pauses'
+        )
+      ),
       note ? h('div', { className: 'hark-dim hark-small' }, note) : null,
       h('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(false) }, 'Hide')
     )
