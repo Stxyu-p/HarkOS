@@ -162,3 +162,47 @@
   cursor: not-allowed;
 }
 .hark-settings .hark-input { width: 100%; }
+
+/* Settings are an accordion of small sections: one idea per row, a hint under the label, and the
+   control on the right so the eye scans a single column of labels. */
+.hark-settings { gap: 2px; margin-top: 0; }
+.hark-set { border-bottom: 1px solid var(--gl-line); }
+.hark-set--open {
+  background: color-mix(in srgb, var(--gl-soft) 70%, transparent);
+  border-radius: 8px;
+  border-bottom-color: transparent;
+  padding: 0 8px;
+  margin: 0 -8px;
+}
+.hark-set--open .hark-set__title { color: var(--gl-text); }
+.hark-set:last-of-type { border-bottom: 0; }
+.hark-set__title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 4px;
+  background: none;
+  border: 0;
+  color: var(--gl-text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.hark-set__title:hover { color: var(--gl-accent); }
+.hark-set__title--open { color: var(--gl-text); }
+.hark-set__title:focus-visible { outline: 2px solid var(--gl-accent); outline-offset: 2px; border-radius: 6px; }
+.hark-set__body { display: flex; flex-direction: column; gap: 14px; padding: 2px 4px 14px; }
+.hark-set__chev { color: var(--gl-text); opacity: 0.55; font-size: 12px; line-height: 1; flex: none; }
+.hark-row { display: flex; align-items: flex-start; gap: 10px; min-height: 32px; font-size: 13px; }
+.hark-row > input[type='checkbox'] { margin-top: 2px; width: 16px; height: 16px; accent-color: var(--gl-accent); flex: none; }
+.hark-row--stack { flex-direction: column; align-items: stretch; gap: 4px; }
+.hark-row--select { align-items: center; }
+.hark-row--select .hark-native-select { max-width: 180px; flex: none; margin-left: auto; }
+.hark-row__body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.hark-row__label { line-height: 1.35; }
+.hark-input--num { max-width: 92px; flex: none; }
+.hark-row > .hark-link { margin-left: auto; }

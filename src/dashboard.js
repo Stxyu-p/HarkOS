@@ -382,13 +382,70 @@
     )
   }
 
-  // One screen for what the user can change, from /status alone: no list is written here, and a
-  // backend older than this bundle says so instead of pretending the settings work.
+  // One screen for what the user can change, built from /status alone. Adding a setting means adding
+  // a field to harkSettingsSections in the engine, never touching this file.
+  function SettingRow(props) {
+    const field = props.field
+    const body = h('span', { className: 'hark-row__body' },
+      h('span', { className: 'hark-row__label' }, field.label),
+      field.hint ? h('span', { className: 'hark-dim hark-small' }, field.hint) : null)
+
+    if (field.kind === 'toggle') {
+      return h('label', { className: 'hark-row' },
+        h('input', {
+          type: 'checkbox',
+          disabled: props.disabled,
+          checked: Boolean(field.value),
+          onChange: e => props.onWrite(field.key, e.target.checked)
+        }),
+        body)
+    }
+
+    if (field.kind === 'select') {
+      return h('label', { className: 'hark-row hark-row--select' }, body,
+        h('select', {
+          className: 'hark-native-select',
+          disabled: props.disabled,
+          value: String(field.value),
+          onChange: e => props.onWrite(field.key, e.target.value)
+        }, (field.choices || []).map(choice => h('option', { key: choice.id, value: choice.id }, choice.label))))
+    }
+
+    if (field.kind === 'number') {
+      return h('label', { className: 'hark-row' }, body,
+        h('input', {
+          className: 'hark-input hark-input--num',
+          type: 'number',
+          min: field.min,
+          max: field.max,
+          disabled: props.disabled,
+          defaultValue: field.value,
+          onBlur: e => {
+            const low = Number(field.min) || 1
+            const high = Number(field.max) || 999
+            const value = Math.max(low, Math.min(high, Math.round(Number(e.target.value) || field.value)))
+            e.target.value = value
+            props.onWrite(field.key, value)
+          }
+        }))
+    }
+
+    return h('label', { className: 'hark-row hark-row--stack' }, body,
+      h('input', {
+        className: 'hark-input',
+        type: 'text',
+        disabled: props.disabled,
+        defaultValue: field.value,
+        onBlur: e => props.onWrite(field.key, String(e.target.value || '').trim())
+      }))
+  }
+
   function SettingsPanel(props) {
-    const model = harkSettingsModel(props.status)
-    const [draft, setDraft] = useState({ name: '', style: '', project: model.memory.project })
+    const model = harkSettingsSections(props.status)
+    const personas = harkSettingsModel(props.status)
+    const [openId, setOpenId] = useState('voice')
+    const [draft, setDraft] = useState({ name: '', style: '' })
     const [note, setNote] = useState('')
-    const [open, setOpen] = useState(false)
 
     async function send(path, body, method) {
       try {
@@ -400,134 +457,58 @@
       }
     }
 
-    // /status can be older than the gateway: ask again the moment the panel opens.
-    if (!open) {
-      return h('button', { className: 'hark-link', type: 'button', onClick: () => { setOpen(true); props.onChanged() } }, model.line)
-    }
+    const write = (key, value) => void send('/settings', { [key]: value })
+    const toggle = id => setOpenId(openId === id ? '' : id)
+    const title = (id, label, count) => h('button', {
+      className: openId === id ? 'hark-set__title hark-set__title--open' : 'hark-set__title',
+      type: 'button',
+      onClick: () => toggle(id)
+    },
+      h('span', null, label),
+      h('span', { className: 'hark-set__chev' }, openId === id ? '\u25be' : '\u25b8'))
 
-    return h(
-      'div',
-      { className: 'hark-settings' },
-      model.stale ? h('div', { className: 'hark-error hark-small' }, 'This screen needs the gateway restarted once (Restart gateway, bottom left).') : null,
-      h(
-        'div',
-        { className: 'hark-settings__row' },
-        h('span', { className: 'hark-field__label' }, 'Memory'),
-        h(
-          'select',
-          {
-            className: 'hark-native-select',
-            disabled: !model.ready,
-            value: model.memory.choice,
-            onChange: e => void send('/settings', { memory_provider: e.target.value })
-          },
-          model.memory.options.map(o => h('option', { key: o, value: o }, o === model.memory.effective ? `${o} · in use` : o))
-        ),
-        h('input', {
-          className: 'hark-input hark-input--tight',
-          disabled: !model.ready,
-          value: draft.project,
-          onChange: e => setDraft(Object.assign({}, draft, { project: e.target.value }))
-        }),
-        h('button', {
-          className: 'hark-link',
-          type: 'button',
-          disabled: !model.ready,
-          onClick: () => void send('/settings', { memory_project: draft.project || 'default' })
-        }, 'Save project')
-      ),
-      h(
-        'div',
-        { className: 'hark-settings__list' },
-        model.names.map(name =>
-          h(
-            'div',
-            { className: 'hark-settings__persona', key: name },
-            h('span', null, name === model.persona ? `${name} · in use` : name),
-            h('button', { className: 'hark-link', type: 'button', disabled: !model.ready, onClick: () => setDraft(Object.assign({}, draft, { name, style: model.custom[name] })) }, 'Edit'),
-            h('button', { className: 'hark-link', type: 'button', disabled: !model.ready, onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE') }, 'Delete')
-          )
-        )
-      ),
-      h(
-        'div',
-        { className: 'hark-settings__row' },
-        h('input', {
-          className: 'hark-input hark-input--tight',
-          disabled: !model.ready,
-          placeholder: 'persona name',
-          value: draft.name,
-          onChange: e => setDraft(Object.assign({}, draft, { name: e.target.value }))
-        }),
-        h('button', { className: 'hark-link', type: 'button', disabled: !model.ready, onClick: () => void send('/persona', { name: draft.name, style: draft.style }) }, 'Save persona')
-      ),
-      h('textarea', {
-        className: 'hark-input',
-        rows: 3,
-        disabled: !model.ready,
-        placeholder: 'how this persona should speak on a call',
-        value: draft.style,
-        onChange: e => setDraft(Object.assign({}, draft, { style: e.target.value }))
-      }),
-      h(
-        'div',
-        { className: 'hark-settings__row' },
-        h('label', null,
-          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolEarcon, onChange: e => void send('/settings', { tool_earcon: e.target.checked }) }),
-          ' Tool blip'
-        ),
-        h('label', null,
-          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolQueue, onChange: e => void send('/settings', { tool_queue: e.target.checked }) }),
-          ' Tool queue'
-        ),
-        h('label', null,
-          'Depth ',
-          h('input', {
-            type: 'number', min: 1, max: 32,
-            disabled: !model.ready || !model.toolQueue,
-            defaultValue: model.toolQueueDepth,
-            onBlur: e => {
-              const depth = Math.max(1, Math.min(32, Math.round(Number(e.target.value) || 8)))
-              e.target.value = depth
-              void send('/settings', { tool_queue_depth: depth })
-            }
-          })
-        ),
-        h('label', null,
-          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.callJournal, onChange: e => void send('/settings', { call_journal: e.target.checked }) }),
-          ' Call journal'
-        ),
-        h('label', null,
-          'Journal project ',
-          h('input', {
-            type: 'text', disabled: !model.ready || !model.callJournal, defaultValue: model.journalProject,
-            onBlur: e => {
-              const project = String(e.target.value || '').trim() || 'hark'
-              e.target.value = project
-              void send('/settings', { journal_project: project })
-            }
-          })
-        ),
-        h('label', null,
-          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileTools, onChange: e => void send('/settings', { file_tools: e.target.checked }) }),
-          ' Project file reads'
-        ),
-        h('label', null,
-          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileEdits, onChange: e => void send('/settings', { file_edits: e.target.checked }) }),
-          ' Project file edits'
-        ),
-        h('label', null,
-          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.screenLook, onChange: e => void send('/settings', { screen_look: e.target.checked }) }),
-          ' Let it look at the screen'
-        ),
-        h('label', null,
-          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),
-          ' Noise-adaptive pauses'
-        )
-      ),
-      note ? h('div', { className: 'hark-dim hark-small' }, note) : null,
-      h('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(false) }, 'Hide')
-    )
+    return h('div', { className: 'hark-settings' },
+      model.stale ? h('div', { className: 'hark-error hark-small' }, 'Restart the gateway once to load this screen.') : null,
+      model.sections.map(section => h('div', { className: openId === section.id ? 'hark-set hark-set--open' : 'hark-set', key: section.id },
+        title(section.id, section.title, section.fields.length),
+        openId === section.id
+          ? h('div', { className: 'hark-set__body' },
+              section.fields.map(field => h(SettingRow, {
+                key: field.key, field, disabled: !model.ready, onWrite: write
+              })))
+          : null)),
+      h('div', { className: openId === 'personas' ? 'hark-set hark-set--open' : 'hark-set' },
+        title('personas', 'Your personas', personas.names.length),
+        openId === 'personas'
+          ? h('div', { className: 'hark-set__body' },
+              personas.names.length
+                ? personas.names.map(name => h('div', { className: 'hark-row', key: name },
+                    h('span', { className: 'hark-row__body' }, name === personas.persona ? `${name} · in use` : name),
+                    h('button', {
+                      className: 'hark-link', type: 'button', disabled: !model.ready,
+                      onClick: () => setDraft({ name, style: personas.custom[name] })
+                    }, 'Edit'),
+                    h('button', {
+                      className: 'hark-link', type: 'button', disabled: !model.ready,
+                      onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE')
+                    }, 'Delete')))
+                : h('div', { className: 'hark-dim hark-small' }, 'No custom personas yet.'),
+              h('input', {
+                className: 'hark-input', disabled: !model.ready, placeholder: 'name',
+                value: draft.name, onChange: e => setDraft({ name: e.target.value, style: draft.style })
+              }),
+              h('textarea', {
+                className: 'hark-input', rows: 3, disabled: !model.ready,
+                placeholder: 'how this persona should speak on a call',
+                value: draft.style, onChange: e => setDraft({ name: draft.name, style: e.target.value })
+              }),
+              h('button', {
+                className: 'hark-link', type: 'button',
+                disabled: !model.ready || !draft.name.trim() || !draft.style.trim(),
+                onClick: () => void send('/persona', { name: draft.name, style: draft.style })
+              }, 'Save persona'))
+          : null),
+      note ? h('div', { className: 'hark-dim hark-small' }, note) : null)
   }
 
   function GeminiLivePage() {
@@ -631,8 +612,7 @@
               },
               h('input', { className: 'hark-input', onChange: e => setText(e.target.value), placeholder: 'Or type to the voice…', value: text })
             )
-          : null,
-        h(SettingsPanel, { status, rest, onChanged: () => void reload() })
+          : null
       ),
       h(
         'section',
@@ -643,11 +623,15 @@
           [
             ['transcript', 'Transcript'],
             ['activity', 'Activity'],
-            ['threads', 'Threads']
+            ['threads', 'Threads'],
+            ['settings', 'Settings']
           ].map(([id, label]) => h('button', { className: tab === id ? 'hark-tab hark-tab--on' : 'hark-tab', key: id, onClick: () => setTab(id), type: 'button' }, label))
         ),
         tab === 'transcript' ? h(TranscriptView, { call }) : null,
         tab === 'activity' ? h(ActivityView, { call }) : null,
+        tab === 'settings'
+          ? h('div', { className: 'hark-scroll' }, h(SettingsPanel, { status, rest, onChanged: () => void reload() }))
+          : null,
         h('div', { style: { display: tab === 'threads' ? 'contents' : 'none' } }, h(ThreadsView, { visible: tab === 'threads' }))
       )
     )

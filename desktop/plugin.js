@@ -194,6 +194,81 @@ function harkWriteError(error) {
   return message
 }
 
+function harkSettingsSections(status) {
+  const s = (status && status.settings) || {}
+  const memory = (status && status.memory) || null
+  const on = key => s[key] !== false
+  const num = (key, fallback) => Number(s[key]) || fallback
+
+  return {
+    ready: Boolean(memory),
+    stale: Boolean(status && status.ok && !memory),
+    sections: [
+      {
+        id: 'voice',
+        title: 'Voice and pace',
+        fields: [
+          { key: 'tool_earcon', kind: 'toggle', label: 'Tool blip', hint: 'A short tone when a tool starts.', value: on('tool_earcon') },
+          { key: 'adaptive_endpointing', kind: 'toggle', label: 'Noise-adaptive pauses', hint: 'Wait longer when the room is noisy.', value: on('adaptive_endpointing') },
+          { key: 'google_search', kind: 'toggle', label: 'Quick facts', hint: 'Google Search grounding, without a Hermes turn.', value: on('google_search') },
+          { key: 'voice_approval', kind: 'toggle', label: 'Answer approvals by voice', hint: 'Say approve or deny. Use headphones.', value: on('voice_approval') },
+          {
+            key: 'turn_detection', kind: 'select', label: 'Turn taking', value: s.turn_detection || 'balanced',
+            choices: [{ id: 'patient', label: 'Patient' }, { id: 'balanced', label: 'Balanced' }, { id: 'snappy', label: 'Snappy' }]
+          }
+        ]
+      },
+      {
+        id: 'access',
+        title: 'What the voice may do',
+        fields: [
+          { key: 'thread_control', kind: 'toggle', label: 'Threads and bots', hint: 'List, read, steer and stop them.', value: on('thread_control') },
+          { key: 'mcp_tools', kind: 'toggle', label: 'MCP tools', hint: 'Use the servers connected to this profile.', value: on('mcp_tools') },
+          { key: 'phone_tools', kind: 'toggle', label: 'iPhone tools', hint: 'Alarms, timers and reminders.', value: on('phone_tools') },
+          { key: 'system_checks', kind: 'toggle', label: 'System checks', hint: 'Time, disk, memory, git status.', value: on('system_checks') },
+          { key: 'readonly_shell', kind: 'toggle', label: 'Read-only commands', hint: 'macOS and Linux only.', value: on('readonly_shell') },
+          { key: 'readonly_reviewer_model', kind: 'text', label: 'Safety reviewer', hint: 'Model that reviews read-only commands.', value: s.readonly_reviewer_model || 'gemini-3.5-flash-lite' },
+          { key: 'share_chat_context', kind: 'toggle', label: 'Read the open chat', hint: 'The voice sees the chat on screen.', value: on('share_chat_context') }
+        ]
+      },
+      {
+        id: 'project',
+        title: 'Project folder',
+        fields: [
+          { key: 'project_root', kind: 'text', label: 'Folder', hint: 'The only folder it can read or edit.', value: s.project_root || '' },
+          { key: 'file_tools', kind: 'toggle', label: 'Read files and search', value: on('file_tools') },
+          { key: 'file_edits', kind: 'toggle', label: 'Propose edits', hint: 'Nothing is written without your click.', value: on('file_edits') },
+          { key: 'screen_look', kind: 'toggle', label: 'Look at the screen', hint: 'One screenshot, only when asked.', value: s.screen_look === true }
+        ]
+      },
+      {
+        id: 'memory',
+        title: 'Memory and journal',
+        fields: [
+          {
+            key: 'memory_provider', kind: 'select', label: 'Memory',
+            value: (memory && memory.choice) || s.memory_provider || 'auto',
+            choices: ((memory && memory.options) || ['auto']).map(id => ({ id, label: id === (memory && memory.effective) ? `${id} · in use` : id }))
+          },
+          { key: 'memory_project', kind: 'text', label: 'Memory project', value: s.memory_project || 'default' },
+          { key: 'call_journal', kind: 'toggle', label: 'Call journal', hint: 'Carry work across calls.', value: on('call_journal') },
+          { key: 'journal_project', kind: 'text', label: 'Journal project', hint: 'Kept apart from memory.', value: s.journal_project || 'hark' },
+          { key: 'journal_window_minutes', kind: 'number', label: 'Journal window', hint: 'Minutes of history', min: 1, max: 120, value: num('journal_window_minutes', 10) }
+        ]
+      },
+      {
+        id: 'flow',
+        title: 'Flow',
+        fields: [
+          { key: 'tool_queue', kind: 'toggle', label: 'Queue tool calls', hint: 'One at a time, in order.', value: on('tool_queue') },
+          { key: 'tool_queue_depth', kind: 'number', label: 'Queue depth', min: 1, max: 32, value: num('tool_queue_depth', 8) },
+          { key: 'job_history', kind: 'number', label: 'Jobs kept', min: 1, max: 20, value: num('job_history', 5) }
+        ]
+      }
+    ]
+  }
+}
+
 function harkClip(text, limit) {
   const s = String(text == null ? '' : text)
   return s.length <= limit ? s : `${s.slice(0, limit)} …`
@@ -3337,7 +3412,7 @@ function createGeminiLiveEngine(env) {
 const PLUGIN_ID = "hark"
 const ROUTE = `/${PLUGIN_ID}`
 const STYLE_ID = 'hark-plugin-style'
-const CSS = "/* hark \u2014 shared styles for the Desktop half and the dashboard tab. Theme tokens only:\n   Desktop exposes --ui-*, the dashboard --color-*; each rule falls back from one to the other. */\n.hark-page {\n  --gl-accent: var(--ui-accent, var(--color-primary));\n  --gl-text: var(--ui-text-primary, var(--color-foreground));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted));\n  --gl-red: var(--ui-red, var(--color-destructive));\n  --gl-green: var(--ui-green, var(--color-primary));\n  --gl-yellow: var(--ui-yellow, var(--color-primary));\n  display: grid;\n  grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr);\n  gap: 1rem;\n  height: 100%;\n  min-height: 0;\n  padding: 1rem;\n  color: var(--gl-text);\n  font-size: 0.8125rem;\n  box-sizing: border-box;\n}\n@media (max-width: 760px) {\n  .hark-page { grid-template-columns: 1fr; overflow: auto; }\n}\n.hark-bar, .hark-status, .hark-composer-btn--live {\n  --gl-accent: var(--ui-accent, var(--color-primary));\n  --gl-text: var(--ui-text-primary, var(--color-foreground));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted));\n  --gl-red: var(--ui-red, var(--color-destructive));\n}\n.hark-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 0.75rem;\n  padding: 1.25rem 1rem;\n  border: 1px solid var(--gl-line);\n  border-radius: 10px;\n  min-height: 0;\n  overflow: auto;\n}\n.hark-stage__phase { font-size: 1.05rem; font-weight: 600; letter-spacing: 0.01em; }\n.hark-orb { display: block; flex: none; }\n.hark-controls { display: flex; gap: 0.5rem; margin-top: 0.25rem; }\n.hark-pickers { display: grid; grid-template-columns: 1fr; gap: 0.5rem; width: 100%; margin-top: 0.5rem; }\n.hark-field { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; gap: 0.5rem; }\n.hark-field__label { color: var(--gl-dim); font-size: 0.75rem; }\n.hark-select { width: 100%; min-width: 0; }\n.hark-native-select {\n  width: 100%; min-width: 0; padding: 0.3rem 0.4rem; border-radius: 6px;\n  border: 1px solid var(--gl-line); background: transparent; color: var(--gl-text); font: inherit;\n}\n.hark-type { width: 100%; }\n.hark-input {\n  width: 100%; box-sizing: border-box; padding: 0.45rem 0.6rem; border-radius: 6px;\n  border: 1px solid var(--gl-line); background: transparent; color: var(--gl-text); font: inherit; outline: none;\n}\n.hark-input:focus { border-color: var(--gl-accent); }\n.hark-setup {\n  display: flex; flex-direction: column; align-items: center; gap: 0.4rem; text-align: center;\n  padding: 0.75rem; border-radius: 8px; background: var(--gl-soft); width: 100%; box-sizing: border-box;\n}\n.hark-error { color: var(--gl-red); text-align: center; max-width: 24rem; }\n.hark-side {\n  display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--gl-line); border-radius: 10px; overflow: hidden;\n}\n.hark-tabs { display: flex; gap: 0.25rem; padding: 0.4rem; border-bottom: 1px solid var(--gl-line); }\n.hark-tab {\n  border: 0; background: transparent; color: var(--gl-dim); font: inherit; padding: 0.3rem 0.7rem;\n  border-radius: 6px; cursor: pointer;\n}\n.hark-tab:hover { color: var(--gl-text); background: var(--gl-soft); }\n.hark-tab--on { color: var(--gl-text); background: var(--gl-soft); font-weight: 600; }\n.hark-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }\n.hark-empty { padding: 2rem 1rem; color: var(--gl-dim); text-align: center; }\n.hark-line { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: 0.5rem; line-height: 1.45; }\n.hark-line__who { color: var(--gl-dim); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; padding-top: 0.1rem; }\n.hark-line--assistant .hark-line__who { color: var(--gl-accent); }\n.hark-line--system .hark-line__text { color: var(--gl-dim); font-style: italic; }\n.hark-card { border: 1px solid var(--gl-line); border-radius: 8px; padding: 0.6rem 0.7rem; display: flex; flex-direction: column; gap: 0.35rem; }\n.hark-card--working { border-color: color-mix(in srgb, var(--gl-accent) 55%, transparent); }\n.hark-card--failed { border-color: color-mix(in srgb, var(--gl-red) 55%, transparent); }\n.hark-card__head { display: flex; align-items: center; gap: 0.4rem; }\n.hark-card__head > button { margin-left: auto; }\n.hark-card__req { color: var(--gl-text); }\n.hark-card__result { color: var(--gl-dim); white-space: pre-wrap; max-height: 12rem; overflow: auto; }\n.hark-act { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }\n.hark-act--error { color: var(--gl-red); }\n.hark-thread { display: flex; gap: 0.55rem; align-items: flex-start; padding: 0.35rem 0.2rem; border-bottom: 1px solid var(--gl-line); }\n.hark-thread__body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0.15rem; }\n.hark-thread__title { display: flex; gap: 0.5rem; align-items: baseline; justify-content: space-between; min-width: 0; }\n.hark-strong { font-weight: 600; }\n.hark-dim { color: var(--gl-dim); }\n.hark-small { font-size: 0.72rem; }\n.hark-mono { font-variant-numeric: tabular-nums; }\n.hark-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }\n.hark-dot {\n  display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;\n  background: var(--gl-accent); margin-top: 0.3rem;\n  animation: hark-pulse 1.6s ease-in-out infinite;\n}\n.hark-dot--muted { background: var(--gl-dim); animation: none; }\n.hark-dot--idle { background: var(--gl-dim); animation: none; }\n.hark-dot--bot { background: var(--ui-purple, var(--gl-accent)); animation: none; }\n.hark-dot--busy { background: var(--ui-green, var(--gl-accent)); }\n@keyframes hark-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }\n\n/* composer bar (Desktop) */\n.hark-bar {\n  display: flex; align-items: center; gap: 0.55rem; padding: 0.35rem 0.5rem; margin: 0 0 0.35rem;\n  border-radius: 8px; background: color-mix(in srgb, var(--gl-accent) 9%, transparent);\n  border: 1px solid color-mix(in srgb, var(--gl-accent) 28%, transparent); color: var(--gl-text);\n  font-size: 0.75rem; min-width: 0;\n}\n.hark-bar--error {\n  background: color-mix(in srgb, var(--gl-red) 9%, transparent);\n  border-color: color-mix(in srgb, var(--gl-red) 30%, transparent);\n}\n.hark-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-bar__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.05rem; }\n.hark-bar__status { display: flex; gap: 0.35rem; align-items: baseline; }\n.hark-bar__caption { color: var(--gl-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-chip {\n  display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.45rem; border-radius: 999px;\n  background: var(--gl-soft); color: var(--gl-text); white-space: nowrap; max-width: 14rem; overflow: hidden;\n}\n.hark-icon--danger { color: var(--gl-red) !important; }\n.hark-icon--warn { color: var(--ui-yellow, var(--gl-accent)) !important; }\n.hark-composer-btn--live { color: var(--gl-accent) !important; animation: hark-pulse 1.6s ease-in-out infinite; }\n.hark-status {\n  display: inline-flex; align-items: center; gap: 0.3rem; border: 0; background: transparent; cursor: pointer;\n  color: var(--gl-text); font: inherit; font-size: 0.6875rem; padding: 0 0.4rem;\n}\n.hark-status .hark-dot { margin-top: 0; width: 0.4rem; height: 0.4rem; }\n\n.hark-card__approval { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border, rgba(127,127,127,.25)); }\n.hark-card__actions { display: flex; gap: 8px; }\n.hark-thread--open { cursor: pointer; border-radius: 6px; }\n.hark-thread--open:hover { background: var(--ui-hover, rgba(127,127,127,.1)); }\n\n.hark-link {\n  background: none;\n  border: 0;\n  padding: 0;\n  color: var(--accent, #7aa2f7);\n  cursor: pointer;\n  font: inherit;\n  text-align: left;\n}\n.hark-settings { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }\n.hark-settings__row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }\n.hark-settings__list { display: flex; flex-direction: column; gap: 4px; }\n.hark-settings__persona { display: flex; gap: 10px; align-items: center; font-size: 12px; }\n.hark-input--tight { max-width: 180px; }\n\n.hark-settings .hark-native-select[disabled],\n.hark-settings .hark-input[disabled],\n.hark-settings .hark-link[disabled] {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.hark-settings .hark-input { width: 100%; }\n"
+const CSS = "/* hark \u2014 shared styles for the Desktop half and the dashboard tab. Theme tokens only:\n   Desktop exposes --ui-*, the dashboard --color-*; each rule falls back from one to the other. */\n.hark-page {\n  --gl-accent: var(--ui-accent, var(--color-primary));\n  --gl-text: var(--ui-text-primary, var(--color-foreground));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted));\n  --gl-red: var(--ui-red, var(--color-destructive));\n  --gl-green: var(--ui-green, var(--color-primary));\n  --gl-yellow: var(--ui-yellow, var(--color-primary));\n  display: grid;\n  grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr);\n  gap: 1rem;\n  height: 100%;\n  min-height: 0;\n  padding: 1rem;\n  color: var(--gl-text);\n  font-size: 0.8125rem;\n  box-sizing: border-box;\n}\n@media (max-width: 760px) {\n  .hark-page { grid-template-columns: 1fr; overflow: auto; }\n}\n.hark-bar, .hark-status, .hark-composer-btn--live {\n  --gl-accent: var(--ui-accent, var(--color-primary));\n  --gl-text: var(--ui-text-primary, var(--color-foreground));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted));\n  --gl-red: var(--ui-red, var(--color-destructive));\n}\n.hark-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 0.75rem;\n  padding: 1.25rem 1rem;\n  border: 1px solid var(--gl-line);\n  border-radius: 10px;\n  min-height: 0;\n  overflow: auto;\n}\n.hark-stage__phase { font-size: 1.05rem; font-weight: 600; letter-spacing: 0.01em; }\n.hark-orb { display: block; flex: none; }\n.hark-controls { display: flex; gap: 0.5rem; margin-top: 0.25rem; }\n.hark-pickers { display: grid; grid-template-columns: 1fr; gap: 0.5rem; width: 100%; margin-top: 0.5rem; }\n.hark-field { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; gap: 0.5rem; }\n.hark-field__label { color: var(--gl-dim); font-size: 0.75rem; }\n.hark-select { width: 100%; min-width: 0; }\n.hark-native-select {\n  width: 100%; min-width: 0; padding: 0.3rem 0.4rem; border-radius: 6px;\n  border: 1px solid var(--gl-line); background: transparent; color: var(--gl-text); font: inherit;\n}\n.hark-type { width: 100%; }\n.hark-input {\n  width: 100%; box-sizing: border-box; padding: 0.45rem 0.6rem; border-radius: 6px;\n  border: 1px solid var(--gl-line); background: transparent; color: var(--gl-text); font: inherit; outline: none;\n}\n.hark-input:focus { border-color: var(--gl-accent); }\n.hark-setup {\n  display: flex; flex-direction: column; align-items: center; gap: 0.4rem; text-align: center;\n  padding: 0.75rem; border-radius: 8px; background: var(--gl-soft); width: 100%; box-sizing: border-box;\n}\n.hark-error { color: var(--gl-red); text-align: center; max-width: 24rem; }\n.hark-side {\n  display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--gl-line); border-radius: 10px; overflow: hidden;\n}\n.hark-tabs { display: flex; gap: 0.25rem; padding: 0.4rem; border-bottom: 1px solid var(--gl-line); }\n.hark-tab {\n  border: 0; background: transparent; color: var(--gl-dim); font: inherit; padding: 0.3rem 0.7rem;\n  border-radius: 6px; cursor: pointer;\n}\n.hark-tab:hover { color: var(--gl-text); background: var(--gl-soft); }\n.hark-tab--on { color: var(--gl-text); background: var(--gl-soft); font-weight: 600; }\n.hark-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }\n.hark-empty { padding: 2rem 1rem; color: var(--gl-dim); text-align: center; }\n.hark-line { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: 0.5rem; line-height: 1.45; }\n.hark-line__who { color: var(--gl-dim); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; padding-top: 0.1rem; }\n.hark-line--assistant .hark-line__who { color: var(--gl-accent); }\n.hark-line--system .hark-line__text { color: var(--gl-dim); font-style: italic; }\n.hark-card { border: 1px solid var(--gl-line); border-radius: 8px; padding: 0.6rem 0.7rem; display: flex; flex-direction: column; gap: 0.35rem; }\n.hark-card--working { border-color: color-mix(in srgb, var(--gl-accent) 55%, transparent); }\n.hark-card--failed { border-color: color-mix(in srgb, var(--gl-red) 55%, transparent); }\n.hark-card__head { display: flex; align-items: center; gap: 0.4rem; }\n.hark-card__head > button { margin-left: auto; }\n.hark-card__req { color: var(--gl-text); }\n.hark-card__result { color: var(--gl-dim); white-space: pre-wrap; max-height: 12rem; overflow: auto; }\n.hark-act { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }\n.hark-act--error { color: var(--gl-red); }\n.hark-thread { display: flex; gap: 0.55rem; align-items: flex-start; padding: 0.35rem 0.2rem; border-bottom: 1px solid var(--gl-line); }\n.hark-thread__body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0.15rem; }\n.hark-thread__title { display: flex; gap: 0.5rem; align-items: baseline; justify-content: space-between; min-width: 0; }\n.hark-strong { font-weight: 600; }\n.hark-dim { color: var(--gl-dim); }\n.hark-small { font-size: 0.72rem; }\n.hark-mono { font-variant-numeric: tabular-nums; }\n.hark-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }\n.hark-dot {\n  display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;\n  background: var(--gl-accent); margin-top: 0.3rem;\n  animation: hark-pulse 1.6s ease-in-out infinite;\n}\n.hark-dot--muted { background: var(--gl-dim); animation: none; }\n.hark-dot--idle { background: var(--gl-dim); animation: none; }\n.hark-dot--bot { background: var(--ui-purple, var(--gl-accent)); animation: none; }\n.hark-dot--busy { background: var(--ui-green, var(--gl-accent)); }\n@keyframes hark-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }\n\n/* composer bar (Desktop) */\n.hark-bar {\n  display: flex; align-items: center; gap: 0.55rem; padding: 0.35rem 0.5rem; margin: 0 0 0.35rem;\n  border-radius: 8px; background: color-mix(in srgb, var(--gl-accent) 9%, transparent);\n  border: 1px solid color-mix(in srgb, var(--gl-accent) 28%, transparent); color: var(--gl-text);\n  font-size: 0.75rem; min-width: 0;\n}\n.hark-bar--error {\n  background: color-mix(in srgb, var(--gl-red) 9%, transparent);\n  border-color: color-mix(in srgb, var(--gl-red) 30%, transparent);\n}\n.hark-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-bar__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.05rem; }\n.hark-bar__status { display: flex; gap: 0.35rem; align-items: baseline; }\n.hark-bar__caption { color: var(--gl-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-chip {\n  display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.45rem; border-radius: 999px;\n  background: var(--gl-soft); color: var(--gl-text); white-space: nowrap; max-width: 14rem; overflow: hidden;\n}\n.hark-icon--danger { color: var(--gl-red) !important; }\n.hark-icon--warn { color: var(--ui-yellow, var(--gl-accent)) !important; }\n.hark-composer-btn--live { color: var(--gl-accent) !important; animation: hark-pulse 1.6s ease-in-out infinite; }\n.hark-status {\n  display: inline-flex; align-items: center; gap: 0.3rem; border: 0; background: transparent; cursor: pointer;\n  color: var(--gl-text); font: inherit; font-size: 0.6875rem; padding: 0 0.4rem;\n}\n.hark-status .hark-dot { margin-top: 0; width: 0.4rem; height: 0.4rem; }\n\n.hark-card__approval { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ui-border, rgba(127,127,127,.25)); }\n.hark-card__actions { display: flex; gap: 8px; }\n.hark-thread--open { cursor: pointer; border-radius: 6px; }\n.hark-thread--open:hover { background: var(--ui-hover, rgba(127,127,127,.1)); }\n\n.hark-link {\n  background: none;\n  border: 0;\n  padding: 0;\n  color: var(--accent, #7aa2f7);\n  cursor: pointer;\n  font: inherit;\n  text-align: left;\n}\n.hark-settings { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }\n.hark-settings__row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }\n.hark-settings__list { display: flex; flex-direction: column; gap: 4px; }\n.hark-settings__persona { display: flex; gap: 10px; align-items: center; font-size: 12px; }\n.hark-input--tight { max-width: 180px; }\n\n.hark-settings .hark-native-select[disabled],\n.hark-settings .hark-input[disabled],\n.hark-settings .hark-link[disabled] {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.hark-settings .hark-input { width: 100%; }\n\n/* Settings are an accordion of small sections: one idea per row, a hint under the label, and the\n   control on the right so the eye scans a single column of labels. */\n.hark-settings { gap: 2px; margin-top: 0; }\n.hark-set { border-bottom: 1px solid var(--gl-line); }\n.hark-set--open {\n  background: color-mix(in srgb, var(--gl-soft) 70%, transparent);\n  border-radius: 8px;\n  border-bottom-color: transparent;\n  padding: 0 8px;\n  margin: 0 -8px;\n}\n.hark-set--open .hark-set__title { color: var(--gl-text); }\n.hark-set:last-of-type { border-bottom: 0; }\n.hark-set__title {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 44px;\n  padding: 10px 4px;\n  background: none;\n  border: 0;\n  color: var(--gl-text);\n  font: inherit;\n  font-weight: 600;\n  text-align: left;\n  cursor: pointer;\n}\n.hark-set__title:hover { color: var(--gl-accent); }\n.hark-set__title--open { color: var(--gl-text); }\n.hark-set__title:focus-visible { outline: 2px solid var(--gl-accent); outline-offset: 2px; border-radius: 6px; }\n.hark-set__body { display: flex; flex-direction: column; gap: 14px; padding: 2px 4px 14px; }\n.hark-set__chev { color: var(--gl-text); opacity: 0.55; font-size: 12px; line-height: 1; flex: none; }\n.hark-row { display: flex; align-items: flex-start; gap: 10px; min-height: 32px; font-size: 13px; }\n.hark-row > input[type='checkbox'] { margin-top: 2px; width: 16px; height: 16px; accent-color: var(--gl-accent); flex: none; }\n.hark-row--stack { flex-direction: column; align-items: stretch; gap: 4px; }\n.hark-row--select { align-items: center; }\n.hark-row--select .hark-native-select { max-width: 180px; flex: none; margin-left: auto; }\n.hark-row__body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }\n.hark-row__label { line-height: 1.35; }\n.hark-input--num { max-width: 92px; flex: none; }\n.hark-row > .hark-link { margin-left: auto; }\n"
 
 const $call = atom(null)
 const $status = atom(null)
@@ -3925,13 +4000,88 @@ function Threads({ visible }) {
   })
 }
 
-// One screen for what the user can change, from /status alone: no list is written here, and a
-// backend older than this bundle says so instead of pretending the settings work.
+// One screen for what the user can change, built from /status alone. Adding a setting means adding a
+// field to harkSettingsSections in the engine, never touching this file.
+function SettingRow({ field, disabled, onWrite }) {
+  const body = jsxs('span', {
+    className: 'hark-row__body',
+    children: [
+      jsx('span', { className: 'hark-row__label', children: field.label }),
+      field.hint ? jsx('span', { className: 'hark-dim hark-small', children: field.hint }) : null
+    ]
+  })
+
+  if (field.kind === 'toggle') {
+    return jsxs('label', {
+      className: 'hark-row',
+      children: [
+        jsx('input', { type: 'checkbox', disabled, checked: Boolean(field.value), onChange: e => onWrite(field.key, e.target.checked) }),
+        body
+      ]
+    })
+  }
+
+  if (field.kind === 'select') {
+    return jsxs('label', {
+      className: 'hark-row hark-row--select',
+      children: [
+        body,
+        jsx('select', {
+          className: 'hark-native-select',
+          disabled,
+          value: String(field.value),
+          onChange: e => onWrite(field.key, e.target.value),
+          children: (field.choices || []).map(choice => jsx('option', { value: choice.id, children: choice.label }, choice.id))
+        })
+      ]
+    })
+  }
+
+  if (field.kind === 'number') {
+    return jsxs('label', {
+      className: 'hark-row',
+      children: [
+        body,
+        jsx('input', {
+          className: 'hark-input hark-input--num',
+          type: 'number',
+          min: field.min,
+          max: field.max,
+          disabled,
+          defaultValue: field.value,
+          onBlur: e => {
+            const low = Number(field.min) || 1
+            const high = Number(field.max) || 999
+            const value = Math.max(low, Math.min(high, Math.round(Number(e.target.value) || field.value)))
+            e.target.value = value
+            onWrite(field.key, value)
+          }
+        })
+      ]
+    })
+  }
+
+  return jsxs('label', {
+    className: 'hark-row hark-row--stack',
+    children: [
+      body,
+      jsx('input', {
+        className: 'hark-input',
+        type: 'text',
+        disabled,
+        defaultValue: field.value,
+        onBlur: e => onWrite(field.key, String(e.target.value || '').trim())
+      })
+    ]
+  })
+}
+
 function SettingsPanel({ status, onChanged }) {
-  const model = harkSettingsModel(status)
-  const [draft, setDraft] = useState({ name: '', style: '', project: model.memory.project })
+  const model = harkSettingsSections(status)
+  const personas = harkSettingsModel(status)
+  const [openId, setOpenId] = useState('voice')
+  const [draft, setDraft] = useState({ name: '', style: '' })
   const [note, setNote] = useState('')
-  const [open, setOpen] = useState(false)
 
   async function send(path, body, method) {
     try {
@@ -3943,162 +4093,81 @@ function SettingsPanel({ status, onChanged }) {
     }
   }
 
-  if (!open) {
-    return jsx('button', { className: 'hark-link', type: 'button', onClick: () => { setOpen(true); onChanged() }, children: model.line })
-  }
+  const write = (key, value) => void send('/settings', { [key]: value })
+  const toggle = id => setOpenId(openId === id ? '' : id)
+  const title = (id, label, count) => jsx('button', {
+    className: openId === id ? 'hark-set__title hark-set__title--open' : 'hark-set__title',
+    type: 'button',
+    onClick: () => toggle(id),
+    children: [jsx('span', { children: label }), jsx('span', { className: 'hark-set__chev', children: openId === id ? '\u25be' : '\u25b8' })]
+  })
 
   return jsxs('div', {
     className: 'hark-settings',
     children: [
       model.stale
-        ? jsx('div', { className: 'hark-error hark-small', children: 'This screen needs the gateway restarted once (Restart gateway, bottom left).' })
+        ? jsx('div', { className: 'hark-error hark-small', children: 'Restart the gateway once to load this screen.' })
         : null,
-      jsxs('div', {
-        className: 'hark-settings__row',
+      model.sections.map(section => jsxs('div', {
+        className: openId === section.id ? 'hark-set hark-set--open' : 'hark-set',
         children: [
-          jsx('span', { className: 'hark-field__label', children: 'Memory' }),
-          jsx('select', {
-            className: 'hark-native-select',
-            disabled: !model.ready,
-            value: model.memory.choice,
-            onChange: e => void send('/settings', { memory_provider: e.target.value }),
-            children: model.memory.options.map(o =>
-              jsx('option', { key: o, value: o, children: o === model.memory.effective ? `${o} · in use` : o })
-            )
-          }),
-          jsx('input', {
-            className: 'hark-input hark-input--tight',
-            disabled: !model.ready,
-            value: draft.project,
-            onChange: e => setDraft({ ...draft, project: e.target.value })
-          }),
-          jsx('button', {
-            className: 'hark-link',
-            type: 'button',
-            disabled: !model.ready,
-            onClick: () => void send('/settings', { memory_project: draft.project || 'default' }),
-            children: 'Save project'
-          })
+          title(section.id, section.title, section.fields.length),
+          openId === section.id
+            ? jsx('div', {
+                className: 'hark-set__body',
+                children: section.fields.map(field =>
+                  jsx(SettingRow, { field, disabled: !model.ready, onWrite: write }, field.key))
+              })
+            : null
+        ]
+      }, section.id)),
+      jsxs('div', {
+        className: openId === 'personas' ? 'hark-set hark-set--open' : 'hark-set',
+        children: [
+          title('personas', 'Your personas', personas.names.length),
+          openId === 'personas'
+            ? jsxs('div', {
+                className: 'hark-set__body',
+                children: [
+                  personas.names.length
+                    ? personas.names.map(name => jsxs('div', {
+                        className: 'hark-row',
+                        children: [
+                          jsx('span', { className: 'hark-row__body', children: name === personas.persona ? `${name} · in use` : name }),
+                          jsx('button', { className: 'hark-link', type: 'button', disabled: !model.ready, onClick: () => setDraft({ name, style: personas.custom[name] }), children: 'Edit' }),
+                          jsx('button', {
+                            className: 'hark-link', type: 'button', disabled: !model.ready,
+                            onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE'),
+                            children: 'Delete'
+                          })
+                        ]
+                      }, name))
+                    : jsx('div', { className: 'hark-dim hark-small', children: 'No custom personas yet.' }),
+                  jsx('input', {
+                    className: 'hark-input', disabled: !model.ready, placeholder: 'name',
+                    value: draft.name, onChange: e => setDraft({ ...draft, name: e.target.value })
+                  }),
+                  jsx('textarea', {
+                    className: 'hark-input', rows: 3, disabled: !model.ready,
+                    placeholder: 'how this persona should speak on a call',
+                    value: draft.style, onChange: e => setDraft({ ...draft, style: e.target.value })
+                  }),
+                  jsx('button', {
+                    className: 'hark-link', type: 'button',
+                    disabled: !model.ready || !draft.name.trim() || !draft.style.trim(),
+                    onClick: () => void send('/persona', { name: draft.name, style: draft.style }),
+                    children: 'Save persona'
+                  })
+                ]
+              })
+            : null
         ]
       }),
-      jsx('div', {
-        className: 'hark-settings__list',
-        children: model.names.map(name =>
-          jsxs(
-            'div',
-            {
-              className: 'hark-settings__persona',
-              children: [
-                jsx('span', { children: name === model.persona ? `${name} · in use` : name }),
-                jsx('button', {
-                  className: 'hark-link',
-                  type: 'button',
-                  disabled: !model.ready,
-                  onClick: () => setDraft({ ...draft, name, style: model.custom[name] }),
-                  children: 'Edit'
-                }),
-                jsx('button', {
-                  className: 'hark-link',
-                  type: 'button',
-                  disabled: !model.ready,
-                  onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE'),
-                  children: 'Delete'
-                })
-              ]
-            },
-            name
-          )
-        )
-      }),
-      jsxs('div', {
-        className: 'hark-settings__row',
-        children: [
-          jsx('input', {
-            className: 'hark-input hark-input--tight',
-            disabled: !model.ready,
-            placeholder: 'persona name',
-            value: draft.name,
-            onChange: e => setDraft({ ...draft, name: e.target.value })
-          }),
-          jsx('button', {
-            className: 'hark-link',
-            type: 'button',
-            disabled: !model.ready,
-            onClick: () => void send('/persona', { name: draft.name, style: draft.style }),
-            children: 'Save persona'
-          })
-        ]
-      }),
-      jsx('textarea', {
-        className: 'hark-input',
-        rows: 3,
-        disabled: !model.ready,
-        placeholder: 'how this persona should speak on a call',
-        value: draft.style,
-        onChange: e => setDraft({ ...draft, style: e.target.value })
-      }),
-      jsxs('div', {
-        className: 'hark-settings__row',
-        children: [
-          jsxs('label', { children: [
-            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolEarcon, onChange: e => void send('/settings', { tool_earcon: e.target.checked }) }),
-            ' Tool blip'
-          ] }),
-          jsxs('label', { children: [
-            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolQueue, onChange: e => void send('/settings', { tool_queue: e.target.checked }) }),
-            ' Tool queue'
-          ] }),
-          jsxs('label', { children: [
-            'Depth ',
-            jsx('input', {
-              type: 'number', min: 1, max: 32,
-              disabled: !model.ready || !model.toolQueue,
-              defaultValue: model.toolQueueDepth,
-              onBlur: e => {
-                const depth = Math.max(1, Math.min(32, Math.round(Number(e.target.value) || 8)))
-                e.target.value = depth
-                void send('/settings', { tool_queue_depth: depth })
-              }
-            })
-          ] }),
-          jsxs('label', { children: [
-            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.callJournal, onChange: e => void send('/settings', { call_journal: e.target.checked }) }),
-            ' Call journal'
-          ] }),
-          jsxs('label', { children: [
-            'Journal project ',
-            jsx('input', {
-              type: 'text', disabled: !model.ready || !model.callJournal, defaultValue: model.journalProject,
-              onBlur: e => {
-                const project = String(e.target.value || '').trim() || 'hark'
-                e.target.value = project
-                void send('/settings', { journal_project: project })
-              }
-            })
-          ] }),
-          jsxs('label', { children: [
-            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileTools, onChange: e => void send('/settings', { file_tools: e.target.checked }) }),
-            ' Project file reads'
-          ] }),
-          jsxs('label', { children: [
-            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileEdits, onChange: e => void send('/settings', { file_edits: e.target.checked }) }),
-            ' Project file edits'
-          ] }),
-          jsxs('label', { children: [
-            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.screenLook, onChange: e => void send('/settings', { screen_look: e.target.checked }) }),
-            ' Let it look at the screen'
-          ] }),
-          jsxs('label', { children: [
-            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),
-            ' Noise-adaptive pauses'
-          ] })
-        ]
-      }),
-      note ? jsx('div', { className: 'hark-dim hark-small', children: note }) : null,
-      jsx('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(false), children: 'Hide' })
+      note ? jsx('div', { className: 'hark-dim hark-small', children: note }) : null
     ]
   })
 }
+
 
 function ConsolePage() {
   const call = useValue($call)
@@ -4231,8 +4300,7 @@ function ConsolePage() {
                   value: text
                 })
               })
-            : null,
-          jsx(SettingsPanel, { status, onChanged: () => void refreshStatus() })
+            : null
         ]
       }),
       jsxs('section', {
@@ -4243,13 +4311,15 @@ function ConsolePage() {
             children: [
               ['transcript', 'Transcript'],
               ['activity', 'Activity'],
-              ['threads', 'Threads']
+              ['threads', 'Threads'],
+              ['settings', 'Settings']
             ].map(([id, label]) =>
               jsx('button', { className: tab === id ? 'hark-tab hark-tab--on' : 'hark-tab', onClick: () => setTab(id), type: 'button', children: label }, id)
             )
           }),
           tab === 'transcript' ? jsx(Transcript, { call }) : null,
           tab === 'activity' ? jsx(Activity, { call }) : null,
+          tab === 'settings' ? jsx('div', { className: 'hark-scroll', children: jsx(SettingsPanel, { status, onChanged: () => void refreshStatus() }) }) : null,
           jsx('div', { style: { display: tab === 'threads' ? 'contents' : 'none' }, children: jsx(Threads, { visible: tab === 'threads' }) })
         ]
       })

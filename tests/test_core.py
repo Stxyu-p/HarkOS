@@ -585,6 +585,20 @@ def test_look_returns_an_image_when_it_can(home, core, monkeypatch):
     assert got["image"] == _b64.b64encode(png).decode()
 
 
+def test_every_writable_setting_has_a_field_on_the_screen(home, core):
+    """The settings screen is data: a new key in WRITABLE without a field here is a silent gap."""
+    import re as _re
+    from pathlib import Path as _Path
+    engine = (_Path(core.__file__).parent / "src" / "engine.js").read_text(encoding="utf-8")
+    block = engine[engine.index("function harkSettingsSections"):engine.index("function harkClip")]
+    shown = set(_re.findall(r"key: '([a-z_]+)'", block))
+    # These are chosen on the stage itself or in the persona editor, not in the sections.
+    elsewhere = {"model", "voice", "persona", "custom_instructions", "custom_personas"}
+    missing = set(core.WRITABLE) - shown - elsewhere
+    assert not missing, f"settings with no field on the screen: {sorted(missing)}"
+    assert not shown - set(core.WRITABLE), f"fields for keys the backend would refuse: {sorted(shown - set(core.WRITABLE))}"
+
+
 def test_undo_puts_the_file_back(home, core, monkeypatch):
     root = _project(home, {"a.md": "hello\nworld\n"})
     monkeypatch.setattr(core, "load_settings",

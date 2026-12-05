@@ -10,3 +10,4 @@ video/
 .devdeps/
 bench/out/
 .superpowers/
+.preview/

@@ -168,6 +168,81 @@ function harkWriteError(error) {
   return message
 }
 
+function harkSettingsSections(status) {
+  const s = (status && status.settings) || {}
+  const memory = (status && status.memory) || null
+  const on = key => s[key] !== false
+  const num = (key, fallback) => Number(s[key]) || fallback
+
+  return {
+    ready: Boolean(memory),
+    stale: Boolean(status && status.ok && !memory),
+    sections: [
+      {
+        id: 'voice',
+        title: 'Voice and pace',
+        fields: [
+          { key: 'tool_earcon', kind: 'toggle', label: 'Tool blip', hint: 'A short tone when a tool starts.', value: on('tool_earcon') },
+          { key: 'adaptive_endpointing', kind: 'toggle', label: 'Noise-adaptive pauses', hint: 'Wait longer when the room is noisy.', value: on('adaptive_endpointing') },
+          { key: 'google_search', kind: 'toggle', label: 'Quick facts', hint: 'Google Search grounding, without a Hermes turn.', value: on('google_search') },
+          { key: 'voice_approval', kind: 'toggle', label: 'Answer approvals by voice', hint: 'Say approve or deny. Use headphones.', value: on('voice_approval') },
+          {
+            key: 'turn_detection', kind: 'select', label: 'Turn taking', value: s.turn_detection || 'balanced',
+            choices: [{ id: 'patient', label: 'Patient' }, { id: 'balanced', label: 'Balanced' }, { id: 'snappy', label: 'Snappy' }]
+          }
+        ]
+      },
+      {
+        id: 'access',
+        title: 'What the voice may do',
+        fields: [
+          { key: 'thread_control', kind: 'toggle', label: 'Threads and bots', hint: 'List, read, steer and stop them.', value: on('thread_control') },
+          { key: 'mcp_tools', kind: 'toggle', label: 'MCP tools', hint: 'Use the servers connected to this profile.', value: on('mcp_tools') },
+          { key: 'phone_tools', kind: 'toggle', label: 'iPhone tools', hint: 'Alarms, timers and reminders.', value: on('phone_tools') },
+          { key: 'system_checks', kind: 'toggle', label: 'System checks', hint: 'Time, disk, memory, git status.', value: on('system_checks') },
+          { key: 'readonly_shell', kind: 'toggle', label: 'Read-only commands', hint: 'macOS and Linux only.', value: on('readonly_shell') },
+          { key: 'readonly_reviewer_model', kind: 'text', label: 'Safety reviewer', hint: 'Model that reviews read-only commands.', value: s.readonly_reviewer_model || 'gemini-3.5-flash-lite' },
+          { key: 'share_chat_context', kind: 'toggle', label: 'Read the open chat', hint: 'The voice sees the chat on screen.', value: on('share_chat_context') }
+        ]
+      },
+      {
+        id: 'project',
+        title: 'Project folder',
+        fields: [
+          { key: 'project_root', kind: 'text', label: 'Folder', hint: 'The only folder it can read or edit.', value: s.project_root || '' },
+          { key: 'file_tools', kind: 'toggle', label: 'Read files and search', value: on('file_tools') },
+          { key: 'file_edits', kind: 'toggle', label: 'Propose edits', hint: 'Nothing is written without your click.', value: on('file_edits') },
+          { key: 'screen_look', kind: 'toggle', label: 'Look at the screen', hint: 'One screenshot, only when asked.', value: s.screen_look === true }
+        ]
+      },
+      {
+        id: 'memory',
+        title: 'Memory and journal',
+        fields: [
+          {
+            key: 'memory_provider', kind: 'select', label: 'Memory',
+            value: (memory && memory.choice) || s.memory_provider || 'auto',
+            choices: ((memory && memory.options) || ['auto']).map(id => ({ id, label: id === (memory && memory.effective) ? `${id} · in use` : id }))
+          },
+          { key: 'memory_project', kind: 'text', label: 'Memory project', value: s.memory_project || 'default' },
+          { key: 'call_journal', kind: 'toggle', label: 'Call journal', hint: 'Carry work across calls.', value: on('call_journal') },
+          { key: 'journal_project', kind: 'text', label: 'Journal project', hint: 'Kept apart from memory.', value: s.journal_project || 'hark' },
+          { key: 'journal_window_minutes', kind: 'number', label: 'Journal window', hint: 'Minutes of history', min: 1, max: 120, value: num('journal_window_minutes', 10) }
+        ]
+      },
+      {
+        id: 'flow',
+        title: 'Flow',
+        fields: [
+          { key: 'tool_queue', kind: 'toggle', label: 'Queue tool calls', hint: 'One at a time, in order.', value: on('tool_queue') },
+          { key: 'tool_queue_depth', kind: 'number', label: 'Queue depth', min: 1, max: 32, value: num('tool_queue_depth', 8) },
+          { key: 'job_history', kind: 'number', label: 'Jobs kept', min: 1, max: 20, value: num('job_history', 5) }
+        ]
+      }
+    ]
+  }
+}
+
 function harkClip(text, limit) {
   const s = String(text == null ? '' : text)
   return s.length <= limit ? s : `${s.slice(0, limit)} …`
