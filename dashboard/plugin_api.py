@@ -63,6 +63,12 @@ async def post_journal_note(body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **await asyncio.to_thread(_core().journal_note, body or {})}
 
 
+@router.get("/look")
+async def get_look() -> dict[str, Any]:
+    """One screenshot, only when screen look is on and the user asked for it."""
+    return await asyncio.to_thread(_core().capture_screen)
+
+
 @router.post("/edit/answer")
 async def post_edit_answer(body: dict[str, Any]) -> dict[str, Any]:
     """The user's answer to the one edit waiting on screen: apply it, or drop it."""

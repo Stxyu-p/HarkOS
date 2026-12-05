@@ -16,6 +16,7 @@ Everything here is profile-scoped at call time (``get_hermes_home()``), never ca
 
 from __future__ import annotations
 
+import base64
 import datetime as _dt
 import hashlib
 import json
@@ -24,6 +25,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -129,6 +132,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "job_history": 5,
     "file_tools": True,
     "file_edits": True,
+    "screen_look": False,
     "adaptive_endpointing": True,
     # A live persona ships as data, not as a code path: edit or delete it like any other.
     "custom_personas": {"mika": "You are Mika, a sharp, warm, Thai-first voice on a live call. "
@@ -146,7 +150,8 @@ WRITABLE = ("model", "voice", "persona", "custom_instructions", "custom_personas
             "turn_detection", "share_chat_context", "voice_approval", "project_root",
             "memory_project", "memory_provider", "readonly_reviewer_model", "tool_earcon",
             "tool_queue", "tool_queue_depth", "call_journal", "journal_project",
-            "journal_window_minutes", "job_history", "file_tools", "file_edits", "adaptive_endpointing")
+            "journal_window_minutes", "job_history", "file_tools", "file_edits", "screen_look",
+            "adaptive_endpointing")
 
 
 def _home() -> Path:
@@ -641,6 +646,13 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
              "old": {**_S, "description": "For replace: the exact existing text, unique in the file."},
              "new": {**_S, "description": "The replacement text, or the line to append."}},
             ["path", "new"], where="server"))
+    if settings.get("screen_look", False):
+        tools.append(_fn(
+            "look",
+            "Take one screenshot of the user's screen and see it yourself. Use it only when the user "
+            "asks what is on screen or points at something they are looking at. Describe what matters "
+            "in a sentence or two; never read the whole screen out.",
+            where="client"))
     if settings.get("mcp_tools", True):
         tools += [
             _fn("list_mcp_tools",
@@ -712,6 +724,7 @@ Messages tagged "[Hermes update]" or "[System]" come from the app, not from the 
 - Your own tool calls run one at a time, in the order you make them: anything you call while another is still running waits its turn. So a check made right after a request sees that request. If a call waits a while, say it is queued, not failed.
 - To answer about code or a file, read it first: grep_project finds where something lives, read_file shows numbered lines. Never guess a file's contents, and never read hidden files or anything holding credentials.
 - To change a file, call edit_line with the exact text to replace (or a line to append). It never writes by itself: tell the user in one sentence what will change and ask them to approve it on screen. Say it is done only when the tool result says applied.
+- When the user asks what is on their screen, call look: it hands you one screenshot. Never look without being asked, and never describe anything you cannot see.
 - While Hermes is working for this call, a change of mind ("actually", "change of plan", "make it \
 X instead") means steer it: call message_thread with no thread_id. Never restart the job, and only \
 call cancel_hermes when the user wants it stopped with nothing in its place.
@@ -1471,6 +1484,55 @@ def answer_edit(approve: bool, edit_id: str = "") -> dict[str, Any]:
         return {"error": f"Could not write it: {exc}"}
     return {"status": "applied", "path": pending["rel"], "line": pending["line"],
             "backup": backup.name}
+
+
+def capture_screen(max_width: int = 1280) -> dict[str, Any]:
+    """One screenshot of the main display, as JPEG base64, only when the user asked for it."""
+    if not load_settings().get("screen_look", False):
+        return {"error": "Looking at the screen is off. The user can turn it on in hark settings."}
+    out = Path(tempfile.mkdtemp(prefix="hark-look-")) / "screen.png"
+    try:
+        if os.name == "nt":
+            _capture_windows(out, max_width)
+        elif sys.platform == "darwin":
+            subprocess.run(["screencapture", "-x", "-t", "jpg", str(out)], check=True, timeout=10,
+                           stdin=subprocess.DEVNULL, capture_output=True)
+        else:
+            shot = shutil.which("grim") or shutil.which("import")
+            if not shot:
+                return {"error": "No screenshot tool on this machine (install grim or imagemagick)."}
+            args = [shot, "-t", "jpg", "100", str(out)] if shot.endswith("import") else [shot, str(out)]
+            subprocess.run(args, check=True, timeout=10, stdin=subprocess.DEVNULL, capture_output=True)
+        if not out.exists():
+            return {"error": "The screenshot did not come back."}
+        data = out.read_bytes()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"error": f"Could not capture the screen: {exc}"}
+    finally:
+        shutil.rmtree(out.parent, ignore_errors=True)
+    return {"image": base64.b64encode(data).decode("ascii"), "mime": "image/png",
+            "bytes": len(data), "max_width": max_width}
+
+
+def _capture_windows(out: Path, max_width: int) -> None:
+    """System.Drawing capture + downscale: no extra Python package needed."""
+    script = f"""
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+$scale = [Math]::Min(1.0, {int(max_width)}.0 / $b.Width)
+$w = [int]($b.Width * $scale); $h = [int]($b.Height * $scale)
+$small = New-Object System.Drawing.Bitmap $w, $h
+$g2 = [System.Drawing.Graphics]::FromImage($small)
+$g2.InterpolationMode = 'HighQualityBicubic'
+$g2.DrawImage($bmp, 0, 0, $w, $h)
+$codec = [System.Drawing.Imaging.ImageFormat]::Png
+$small.Save('{str(out).replace(chr(92), "/")}', $codec)
+"""
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                   check=True, timeout=20, stdin=subprocess.DEVNULL, capture_output=True)
 
 
 SERVER_TOOLS: dict[str, Callable[..., dict[str, Any]]] = {

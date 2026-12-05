@@ -168,6 +168,7 @@
       journalProject: settings.journal_project || 'hark',
       fileTools: settings.file_tools !== false,
       fileEdits: settings.file_edits !== false,
+      screenLook: settings.screen_look === true,
       adaptiveEndpointing: settings.adaptive_endpointing !== false,
       line: memory
         ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
@@ -1164,6 +1165,7 @@
     }
 
     const TOOL_LABELS = {
+      look: 'Looked at the screen',
       ask_hermes: 'Asked Hermes',
       check_hermes: 'Checked progress',
       cancel_hermes: 'Stopped Hermes',
@@ -1752,6 +1754,21 @@
     }
 
     const CLIENT_TOOLS = {
+      async look() {
+        const shot = await env.rest('/look')
+
+        if (!shot || shot.error || !shot.image) {
+          return { error: (shot && shot.error) || 'The screenshot did not come back.' }
+        }
+
+        send({ realtimeInput: { video: { data: shot.image, mimeType: shot.mime || 'image/jpeg' } } })
+        // Let the frame land before the model is told to describe it.
+        await new Promise(resolve => setTimeout(resolve, 250))
+
+        return { status: 'sent',
+          note: 'The screenshot is in front of you now. Say what matters in one or two sentences, not the whole screen.' }
+      },
+
       async list_mcp_tools(args) {
         const servers = await loadMcpCatalog(true)
         const want = String(args.server || '').trim().toLowerCase()
@@ -3786,6 +3803,10 @@
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileEdits, onChange: e => void send('/settings', { file_edits: e.target.checked }) }),
           ' Project file edits'
+        ),
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.screenLook, onChange: e => void send('/settings', { screen_look: e.target.checked }) }),
+          ' Let it look at the screen'
         ),
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),

@@ -517,6 +517,10 @@
           ' Project file edits'
         ),
         h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.screenLook, onChange: e => void send('/settings', { screen_look: e.target.checked }) }),
+          ' Let it look at the screen'
+        ),
+        h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),
           ' Noise-adaptive pauses'
         )

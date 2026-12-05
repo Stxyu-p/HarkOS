@@ -102,7 +102,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
   ].map(name => ({ name, where: 'client' }))
     .concat(['recall_memory', 'search_conversations', 'run_readonly', 'read_file', 'grep_project', 'edit_line']
       .map(name => ({ name, where: 'server' })))
-    .concat(['agents_overview', 'list_mcp_tools', 'use_mcp_tool'].map(name => ({ name, where: 'client' })))
+    .concat(['agents_overview', 'list_mcp_tools', 'use_mcp_tool', 'look'].map(name => ({ name, where: 'client' })))
     .concat(['end_call', 'pause_listening', 'switch_persona', 'change_voice'].map(name => ({ name, where: 'call' })))
   const logs = []
   const journalNotes = []
@@ -122,6 +122,9 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     if (path === '/edit/answer') {
       editAnswers.push(opts && opts.body)
       return { ok: true, status: opts && opts.body && opts.body.approve ? 'applied' : 'denied' }
+    }
+    if (path === '/look') {
+      return { ok: true, image: 'AAAA', mime: 'image/png', bytes: 3 }
     }
     restCalls.push({ path, body: opts && opts.body })
     if (path === '/session') {
@@ -535,6 +538,19 @@ test('check_hermes hands back the thread id for each job', async () => {
   state.jobs.push({ id: 'd2', request: 'y', sessionId: 'live-2', status: 'working', startedAt: 0, toolCount: 0 })
   const many = await CLIENT_TOOLS.check_hermes({})
   assert.deepEqual(many.jobs.map(j => j.thread_id), ['live-1', 'live-2'])
+  await t.engine.stop()
+})
+
+test('look sends one screenshot into the call', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  const { CLIENT_TOOLS } = t.engine._test
+  const out = await CLIENT_TOOLS.look({})
+  assert.equal(out.status, 'sent')
+  assert.ok(s.sent.some(f => f.realtimeInput && f.realtimeInput.video && f.realtimeInput.video.mimeType === 'image/png'),
+    'the frame goes into the live session')
   await t.engine.stop()
 })
 

@@ -566,6 +566,25 @@ def test_an_edit_refuses_what_it_cannot_pin_down(home, core, monkeypatch):
     assert "outside the project" in core.edit_project_file({"path": "../a.md", "new": "x"})["error"]
 
 
+def test_look_is_off_until_the_user_turns_it_on(home, core, monkeypatch):
+    monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS})
+    assert "is off" in core.capture_screen()["error"]
+    names = {t["declaration"]["name"] for t in core.tool_catalog(core.DEFAULT_SETTINGS)}
+    assert "look" not in names
+    names = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "screen_look": True})}
+    assert "look" in names
+
+
+def test_look_returns_an_image_when_it_can(home, core, monkeypatch):
+    import base64 as _b64
+    monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS, "screen_look": True})
+    png = b"PNGprobe-bytes"
+    monkeypatch.setattr(core, "_capture_windows", lambda out, width: out.write_bytes(png))
+    got = core.capture_screen()
+    assert got["mime"] == "image/png" and got["bytes"] == len(png)
+    assert got["image"] == _b64.b64encode(png).decode()
+
+
 def test_denying_an_edit_leaves_the_file_alone(home, core, monkeypatch):
     root = _project(home, {"a.md": "hello\n"})
     monkeypatch.setattr(core, "load_settings",
