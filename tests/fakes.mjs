@@ -68,6 +68,6 @@ export function installBrowserFakes() {
 export function loadEngine() {
   const source = readFileSync(join(here, '..', 'src', 'engine.js'), 'utf8')
 
-  return new Function(`${source}\nreturn { createGeminiLiveEngine, harkCreateOrb, harkNoticeShown, harkSample, harkSymbolFor, harkCondense, harkPlain, harkPromisedAction, harkPhaseLabel, harkSettingsModel, harkWriteError }`)()
+  return new Function(`${source}\nreturn { createGeminiLiveEngine, harkCreateOrb, harkNoticeShown, harkSample, harkSymbolFor, harkCondense, harkPlain, harkPromisedAction, harkPhaseLabel, harkTaskQueue, harkSettingsModel, harkWriteError }`)()
 }
 

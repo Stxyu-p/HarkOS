@@ -189,6 +189,21 @@ def test_voice_tries_before_it_says_no(home, core):
     assert "only if the update says so" in text
 
 
+def test_voice_structures_requests_and_clarifies_material_ambiguity(home, core):
+    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
+    assert "goal, actions, context and constraints, and success condition" in text
+    assert "ask one concise question before delegating" in text
+    assert "If the ambiguity would change what you do" in text
+    assert "Do not ask about details that do not change the work" in text
+
+
+def test_voice_preserves_user_words_and_does_not_invent_scope(home, core):
+    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
+    assert "Preserve the user's intent and constraints" in text
+    assert "do not add steps, targets or permissions they did not give" in text
+    assert "Put unresolved assumptions in the request" in text
+
+
 class _FakePhone:
     def __init__(self, grants=("alarms.manage", "reminders.read", "reminders.write"), result=None):
         self.grants, self.result, self.calls = list(grants), result or {"status": "succeeded"}, []

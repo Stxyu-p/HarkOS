@@ -430,10 +430,45 @@ function Transcript({ call }) {
 function Activity({ call }) {
   const d = call && call.delegation
   const items = call ? call.activity.slice().reverse() : []
+  const taskQueue = harkTaskQueue(call)
+  const taskStatus = { working: 'Working', queued: 'Queued', done: 'Done', failed: 'Failed' }
 
   return jsxs('div', {
     className: 'hark-scroll',
     children: [
+      jsxs('section', {
+        className: 'hark-task-queue',
+        'aria-label': 'Task queue',
+        children: [
+          jsxs('div', {
+            className: 'hark-task-queue__head',
+            children: [
+              jsx('span', { className: 'hark-strong', children: 'Task queue' }),
+              jsx('span', { className: 'hark-dim', children: `${taskQueue.length} ${taskQueue.length === 1 ? 'item' : 'items'}` })
+            ]
+          }),
+          taskQueue.length
+            ? taskQueue.slice().reverse().map(row => jsxs('div', {
+                className: `hark-task${row.status === 'failed' ? ' hark-task--failed' : ''}`,
+                children: [
+                  jsx(Codicon, {
+                    name: row.status === 'working' ? 'loading' : row.status === 'queued' ? 'clock' : row.status === 'done' ? 'pass' : 'error',
+                    size: '0.85rem',
+                    spinning: row.status === 'working'
+                  }),
+                  jsxs('div', {
+                    className: 'hark-task__body',
+                    children: [
+                      jsx('span', { className: 'hark-strong', children: row.title }),
+                      row.detail ? jsx('span', { className: 'hark-dim', children: row.detail }) : null
+                    ]
+                  }),
+                  jsx('span', { className: `hark-task__status hark-task__status--${row.status}`, children: taskStatus[row.status] })
+                ]
+              }, row.id))
+            : jsx('div', { className: 'hark-empty', children: 'Tasks you ask Hark to do will appear here.' })
+        ]
+      }),
       call && call.editApproval
         ? jsxs('div', {
             className: 'hark-card hark-card--working',

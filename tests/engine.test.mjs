@@ -364,6 +364,24 @@ test('agents_overview: names, models and providers, never credentials', async ()
   await t.engine.stop()
 })
 
+test('task queue shows requested work, current tool calls, and completed history with clear statuses', () => {
+  const { harkTaskQueue } = loadEngine()
+  const rows = harkTaskQueue({
+    jobs: [
+      { id: 'j1', request: 'Research web search options', status: 'working', lastTool: 'web_search' },
+      { id: 'j2', request: 'Summarize trade-offs', status: 'done', result: 'Three options found' }
+    ],
+    activity: [{ id: 'a1', label: 'Read a file', status: 'done', detail: 'README.md' }],
+    toolQueue: { running: true, waiting: ['check_hermes'] }
+  })
+  assert.deepEqual(rows.map(row => [row.title, row.status]), [
+    ['Research web search options', 'working'],
+    ['Summarize trade-offs', 'done'],
+    ['Read a file', 'done'],
+    ['check_hermes', 'queued']
+  ])
+})
+
 test('run_readonly sends the call transcript to the reviewer and shows a refusal as a safety outcome', async () => {
   installBrowserFakes()
   const t = makeEngine()

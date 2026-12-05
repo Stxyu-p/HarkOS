@@ -522,6 +522,41 @@
 
 
   // The one wording for the call's phase, shared by both shells so they cannot drift.
+  function harkTaskQueue(call) {
+    if (!call) {
+      return []
+    }
+
+    const rows = []
+    const jobs = call.jobs || []
+    const activities = call.activity || []
+
+    jobs.forEach(job => {
+      rows.push({
+        id: `job:${job.id}`,
+        title: job.request || 'Hermes task',
+        detail: job.status === 'working' && job.lastTool ? `Using ${job.lastTool}` : job.result || '',
+        status: job.status === 'working' ? 'working' : job.status === 'failed' ? 'failed' : 'done'
+      })
+    })
+
+    activities.forEach(item => rows.push({
+      id: `activity:${item.id}`,
+      title: item.label || item.name || 'Tool call',
+      detail: item.detail || '',
+      status: item.status === 'running' ? 'working' : item.status === 'error' ? 'failed' : 'done'
+    }))
+
+    ;((call.toolQueue && call.toolQueue.waiting) || []).forEach((name, index) => rows.push({
+      id: `queued:${index}:${name}`,
+      title: name,
+      detail: 'Waiting to run',
+      status: 'queued'
+    }))
+
+    return rows
+  }
+
   function harkPhaseLabel(call) {
     if (!call) {
       return 'Ready'

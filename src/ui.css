@@ -79,6 +79,15 @@
 .hark-line__who { color: var(--gl-dim); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; padding-top: 0.1rem; }
 .hark-line--assistant .hark-line__who { color: var(--gl-accent); }
 .hark-line--system .hark-line__text { color: var(--gl-dim); font-style: italic; }
+.hark-task-queue { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.55rem; border: 1px solid var(--gl-line); border-radius: 8px; background: color-mix(in srgb, var(--gl-soft) 35%, transparent); }
+.hark-task-queue__head { display: flex; align-items: center; justify-content: space-between; padding: 0 0.15rem 0.25rem; }
+.hark-task { display: flex; align-items: flex-start; gap: 0.45rem; padding: 0.4rem; border-radius: 6px; background: var(--ui-bg-secondary, var(--color-card)); }
+.hark-task__body { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.hark-task__status { flex: none; font-size: 0.7rem; font-weight: 600; }
+.hark-task__status--working { color: var(--gl-accent); }
+.hark-task__status--queued { color: var(--gl-yellow); }
+.hark-task__status--done { color: var(--gl-green); }
+.hark-task__status--failed, .hark-task--failed { color: var(--gl-red); }
 .hark-card { border: 1px solid var(--gl-line); border-radius: 8px; padding: 0.6rem 0.7rem; display: flex; flex-direction: column; gap: 0.35rem; }
 .hark-card--working { border-color: color-mix(in srgb, var(--gl-accent) 55%, transparent); }
 .hark-card--failed { border-color: color-mix(in srgb, var(--gl-red) 55%, transparent); }
