@@ -15,7 +15,7 @@ The voice takes the name of the profile you start the call from: its display nam
 
 | Area | Tools | Notes |
 |---|---|---|
-| Delegate | `ask_hermes`, `check_hermes`, `cancel_hermes` | Hands a self-contained request to your real Hermes agent (all its tools, skills and approvals). Progress is live; the result is spoken when you go quiet. A running job is never interrupted or piled onto: a change of mind steers it, and anything else waits. |
+| Delegate | `ask_hermes`, `check_hermes`, `cancel_hermes` | Hands a self-contained request to your real Hermes agent (all its tools, skills and approvals). Progress is live; the result is spoken when you go quiet. Several jobs can run at once on different chats; a second request for a chat that is already working is refused (steer it instead). |
 | Threads & bots | `list_threads`, `read_thread`, `message_thread`, `stop_thread` | Running threads, recent chats and Bot Mode chats. `message_thread` steers a running turn, or starts one on an idle thread. With no thread it steers the job running for this call. Changes other threads only when you ask. |
 | Subagents | `list_subagents`, `steer_subagent` | Goal, status and latest output of each subagent; steer one without stopping it. |
 | Your setup | `agents_overview` | Every profile/bot: name, description, **model and provider** (e.g. `openai-codex` = ChatGPT subscription login), skill count, latest bot-chat activity. Never keys or credentials. |
@@ -39,7 +39,7 @@ Several jobs can run at once, each on its own chat: a second request for a chat 
 
 ## Approvals on a call
 
-When a job needs permission, the voice tells you what it wants to do and Approve and Deny buttons appear on the call. Hermes' approval system still decides what needs asking, and the voice model has no way to answer. Turn on `voice_approval` to answer hands-free by saying "approve" or "deny": the plugin matches your whole utterance on the microphone transcript, ignores it while the voice is speaking, and approves once only. Use headphones with it.
+When a job needs permission, the voice tells you what it wants to do and Approve and Deny buttons appear on the call. Hermes' approval system still decides what needs asking, and the voice model has no way to answer. The buttons work in Desktop and in the web tab alike: the plugin polls for a pending approval and answers it through the gateway, so neither surface needs a host prompt of its own. Turn on `voice_approval` to answer hands-free by saying "approve" or "deny": the plugin matches your whole utterance on the microphone transcript, ignores it while the voice is speaking, and approves once only. Use headphones with it.
 
 With the AirPods Approvals plugin installed, you can also nod to approve or shake your head to deny. The voice asks the question, AirPods Approvals stays quiet and only listens for the gesture, and the voice confirms the answer. Hermes still gets each answer once, from whichever way you gave it.
 

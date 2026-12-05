@@ -57,6 +57,8 @@ function fakeGateway() {
         return { session_id: state.created === 1 ? 'live-1' : `new-${state.created}` }
       case 'session.active_list':
         return { sessions: state.sessions }
+      case 'approval.pending':
+        return { approvals: state.approvals || [] }
       case 'session.list':
         return { sessions: [{ id: 'stored-1', title: 'Fix the build' }, { id: 'stored-2', title: 'Old chat', preview: 'hello', message_count: 4 }] }
       case 'profiles.list':
@@ -909,6 +911,25 @@ test('the stage says how many jobs are running', () => {
   assert.equal(harkPhaseLabel({ phase: 'live', jobs: [job, job] }), '2 jobs running')
   assert.equal(harkPhaseLabel({ phase: 'live', jobs: [job], delegation: { status: 'working' }, agentName: 'Hermes' }), 'Hermes is working')
   assert.equal(harkPhaseLabel({ phase: 'ending', jobs: [job] }), 'Ending…')
+})
+
+test('an approval arrives by polling, so a surface with no host prompt still works', async () => {
+  installBrowserFakes()
+  const gateway = fakeGateway()
+  const t = makeEngine({ gateway, voiceApproval: true })
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  await call(s, 'ask_hermes', { request: 'clean the docker images', where: 'new' })
+  const job = t.engine.snapshot().jobs.at(-1)
+
+  // The gateway holds an approval; nothing is pushed to this client (the dashboard's case).
+  gateway.state.approvals = [{ request_id: 'a9', command: 'docker rm web', description: 'stop the container' }]
+  await new Promise(r => setTimeout(r, 2600))
+
+  const seen = t.engine.snapshot().jobs.find(j => j.id === job.id)
+  assert.equal(seen.approval.id, 'a9')
+  assert.equal(t.gateway.calls.filter(c => c.method === 'approval.pending').length > 0, true)
+  await t.engine.stop()
 })
 
 test('harkPlain strips markdown for speech', () => {

@@ -33,9 +33,9 @@
     return SDK.fetchJSON(`${PLUGIN_API}${path}`, init)
   }
 
-  // Minimal JSON-RPC client for the dashboard's own gateway socket (/api/ws). Server→client
-  // requests are not advertised, so a turn that needs an approval fails fast instead of
-  // waiting on a prompt this tab cannot show.
+  // Minimal JSON-RPC client for the dashboard's own gateway socket (/api/ws). Approvals here are
+  // not host prompts: the engine polls approval.pending and calls approval.respond, so this tab
+  // needs no server→client request channel of its own.
   function createRpc() {
     let socket = null
     let opening = null
