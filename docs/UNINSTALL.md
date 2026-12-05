@@ -56,7 +56,7 @@ If the key was created only for this, delete it at https://aistudio.google.com/a
 ```bash
 cd ~/.hermes/hermes-agent
 git status                       # only the patch's files should show; stop and ask otherwise
-git apply -R <this repo>/upstream/desktop-voice-engines.patch   # the patch is uncommitted, so remove it first
+git apply -R <this repo>/desktop/host/voice-engines.patch   # the patch is uncommitted, so remove it first
 git switch -                     # back to where you were, including a detached HEAD
 git branch -D local/gemini-voice-picker
 cd apps/desktop && npm run pack  # rebuilds the original Hermes.app

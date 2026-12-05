@@ -1,7 +1,5 @@
 # hark for Hermes
 
-![hark for Hermes](docs/assets/banner.png)
-
 Full-duplex voice calls with your Hermes agent, powered by the Gemini Live API. Talk naturally,
 interrupt any time, and let the voice hand real work to Hermes while you keep talking. It can watch
 and steer your other threads, bot chats and subagents, recall your memory, check the server, and
@@ -146,7 +144,7 @@ voice, instructions and tools are locked server-side.
 ## A hark entry in the built-in voice pickers
 
 **Desktop.** The plugin SDK had no way to add an engine to the composer's voice picker, so this
-project includes a small companion change to Hermes Desktop (`upstream/desktop-voice-engines.patch`):
+project includes a small companion change to Hermes Desktop (`desktop/host/voice-engines.patch`):
 a `composer.voiceEngines` contribution area. Plugin engines are listed after the core rows; choosing
 one is remembered per connection and profile and routes the start-voice button to the plugin. No
 backend change, and nothing changes for users without such a plugin. The plugin detects the area and
@@ -186,7 +184,7 @@ src/desktop.js        Desktop shell        src/dashboard.js  dashboard shell    
 scripts/build.py      inlines the engine/CSS into desktop/plugin.js and dashboard/dist/ (--check for CI)
 scripts/test.py       the one gate: bundles fresh + Python suite + engine suite, one verdict
 scripts/deploy.py     link this checkout into ~/.hermes/plugins, enable it, run the doctor
-upstream/             the companion Desktop patch and its PR notes
+desktop/host/         the companion Desktop patch for the voice pickers
 ```
 
 ```bash

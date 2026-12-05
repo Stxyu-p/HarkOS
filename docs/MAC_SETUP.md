@@ -67,7 +67,7 @@ voice.
 
 ## 6. Optional: "hark" inside the built-in voice picker
 
-This needs the companion Desktop patch (`upstream/desktop-voice-engines.patch`) and a rebuild.
+This needs the companion Desktop patch (`desktop/host/voice-engines.patch`) and a rebuild.
 **Ask the user first.** It modifies their Hermes checkout, and `hermes update` will need the change
 stashed or committed on a branch.
 
@@ -75,7 +75,7 @@ stashed or committed on a branch.
 cd ~/.hermes/hermes-agent
 git status                                  # must be clean, otherwise stop and ask
 git switch -c local/gemini-voice-picker
-git apply --check <this repo>/upstream/desktop-voice-engines.patch && git apply <this repo>/upstream/desktop-voice-engines.patch
+git apply --check <this repo>/desktop/host/voice-engines.patch && git apply <this repo>/desktop/host/voice-engines.patch
 cd apps/desktop && npm run pack             # rebuilds release/mac-arm64/Hermes.app
 ```
 

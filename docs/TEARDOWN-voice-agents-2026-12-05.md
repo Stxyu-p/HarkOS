@@ -126,6 +126,8 @@ one source reports the EVI API being wound down — treat as unverified and do n
 
 ## 6. Plan
 
+**Status 2026-12-05: Phase 1 landed** (`71f8b0c` — `turn.end` telemetry, tool earcon, noise-adaptive endpointing; gate 3/3, python 42 passed/105 skipped, node 55 passed). No real-call numbers yet: the bench baseline is still empty (key out of quota, verified 2026-12-05).
+
 **Phase 1 — see the machine (S).** Items 1–3. Acceptance: one real call produces a `turn.end`
 event per turn with `first_audio_ms` and `tool_wait_ms`; a tool start is audible; endpointing
 follows the measured noise floor. No behaviour change otherwise.
