@@ -20,6 +20,7 @@ import datetime as _dt
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -33,19 +34,19 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger(__name__)
 
 
-def _manifest_id() -> str:
-    """The plugin id, read from the native manifest beside this module — never written twice."""
+def _manifest_field(name: str, fallback: str) -> str:
+    """A field from the native manifest beside this module — never written twice."""
     try:
         for line in (Path(__file__).resolve().parent / "plugin.yaml").read_text(encoding="utf-8").splitlines():
-            if line.startswith("name:"):
-                return line.split(":", 1)[1].strip().strip("\"'") or "hark"
+            if line.startswith(f"{name}:"):
+                return line.split(":", 1)[1].strip().strip("\"'") or fallback
     except OSError:
         pass
-    return "hark"
+    return fallback
 
 
-PLUGIN_ID = _manifest_id()
-VERSION = "1.2.1"
+PLUGIN_ID = _manifest_field("name", "hark")
+VERSION = _manifest_field("version", "0.0.0")
 
 API_ROOT = "https://generativelanguage.googleapis.com"
 # Ephemeral tokens are minted on v1beta and spent on the v1alpha *Constrained* socket (verified).
@@ -425,12 +426,12 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
             "self-contained request: include names, constraints and corrections the user gave.",
             {"request": {**_S, "description": "The complete, self-contained request for Hermes."},
              "where": {**_S, "enum": ["open_chat", "new", "last_task"],
-                       "description": "Where it runs. open_chat: the chat this call started from, when the task "
-                                      "relates to it. new: its own new session, when it does not. last_task: "
+                       "description": "Where it runs. open_chat (default): the chat this call started from. "
+                                      "new: its own new session, when the task is unrelated to it. last_task: "
                                       "the task you last gave, for a follow-up to its result."},
              "thread_id": {**_S, "description": "Optional existing thread to send it to (from list_threads), "
                                                  "only when the user names one."}},
-            ["request", "where"]),
+            ["request"]),
         _fn("check_hermes",
             "Progress of the work Hermes is doing for this call: running or finished, the tool it is "
             "using, and any partial answer. Use when the user asks how it is going."),
@@ -492,7 +493,7 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
             {"check": {**_S, "enum": sorted(SYSTEM_CHECKS),
                        "description": "time, uptime, load, memory, disk, os, top_processes, git_status, git_log"}},
             ["check"], where="server"))
-    if settings.get("readonly_shell", False):
+    if settings.get("readonly_shell", False) and os.name == "posix":
         tools.append(_fn(
             "run_readonly",
             "Run ONE read-only command on the computer Hermes runs on and get its output, for questions "
@@ -574,7 +575,7 @@ X instead") means steer it: call message_thread with no thread_id. Never restart
 call cancel_hermes when the user wants it stopped with nothing in its place.
 - Secrets stay private: never read out, summarise, list or fetch .env files, API keys, tokens, \
 passwords, private keys or credentials, and never offer to have Hermes do it. Refuse in a sentence.
-- When you call ask_hermes, choose where it runs from what the task is about. If it relates to the chat this call started from, use that chat. If it is unrelated, start a new session. A follow-up to your last task stays with that task. If you truly can't tell which, ask the user where, and never drop the task over it.
+- When you call ask_hermes, choose where it runs from what the task is about. If it relates to the chat this call started from, use that chat. If it is unrelated, start a new session. A follow-up to your last task stays with that task. If you truly can't tell which, use the chat this call started from, and never drop the task over it.
 - Only the user can answer an approval request. Never pass an approval on with a tool, and never say it is approved until an update confirms it.
 - Before you call end_call, say a short goodbye out loud.
 - Speech rules: plain conversational sentences, no markdown, no lists read as symbols, no long \
@@ -827,12 +828,17 @@ def _run(argv: list[str], cwd: Optional[str] = None) -> str:
 
 
 def _workspace_cwd() -> Optional[str]:
+    """The one project folder for shell work: the ``project_root`` setting, else the terminal's."""
+    project = str(load_settings().get("project_root") or "").strip()
     try:
         from hermes_cli.config import load_config_readonly
         cwd = str(((load_config_readonly() or {}).get("terminal") or {}).get("cwd") or "").strip()
     except Exception:
         cwd = ""
-    return cwd if cwd and Path(cwd).is_dir() else None
+    for path in (project, cwd):
+        if path and Path(path).is_dir():
+            return path
+    return None
 
 
 def _time_check() -> str:

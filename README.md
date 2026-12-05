@@ -33,7 +33,7 @@ without calling the tool, it is nudged once to follow through.
 
 ## Where work runs
 
-The voice decides where each task runs. Work related to the chat you started the call from goes in that chat, and unrelated work starts a new session. A follow-up stays with the last task, and a change of mind while it runs steers it. If it can't tell, it asks you.
+The voice decides where each task runs. Work related to the chat you started the call from goes in that chat, and unrelated work starts a new session. A follow-up stays with the last task, and a change of mind while it runs steers it. If it can't tell, it uses the chat the call started from.
 
 ## Approvals on a call
 

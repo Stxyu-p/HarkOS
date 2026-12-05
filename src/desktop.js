@@ -47,39 +47,6 @@ function active(call) {
   return Boolean(call) && (call.phase === 'connecting' || call.phase === 'live' || call.phase === 'reconnecting')
 }
 
-function phaseLabel(call) {
-  if (!call) {
-    return 'Ready'
-  }
-
-  switch (call.phase) {
-    case 'connecting':
-      return 'Connecting…'
-    case 'reconnecting':
-      return 'Reconnecting…'
-    case 'error':
-      return 'Call failed'
-    case 'ending':
-      return 'Ending…'
-    case 'live':
-      if (call.muted) {
-        return call.pausedUntil ? 'Paused' : 'Muted'
-      }
-      if (call.modelSpeaking) {
-        return 'Speaking'
-      }
-      if (call.delegation && call.delegation.approval) {
-        return `${call.agentName} needs you`
-      }
-      if (call.delegation && call.delegation.status === 'working') {
-        return `${call.agentName} is working`
-      }
-      return call.userSpeaking ? 'Hearing you' : 'Listening'
-    default:
-      return 'Ready'
-  }
-}
-
 function elapsed(since) {
   const s = Math.max(0, Math.floor((Date.now() - since) / 1000))
 
@@ -353,7 +320,7 @@ function CallBar() {
           jsxs('div', {
             className: 'hark-bar__status',
             children: [
-              jsx('span', { className: 'hark-strong', children: phaseLabel(call) }),
+              jsx('span', { className: 'hark-strong', children: harkPhaseLabel(call) }),
               jsx('span', { className: 'hark-dim', children: '·' }),
               jsx(Ticker, { since: call.startedAt }),
               call.personaLabel ? jsx('span', { className: 'hark-dim', children: `· ${call.personaLabel}` }) : null
@@ -656,7 +623,7 @@ function ConsolePage() {
         className: 'hark-stage',
         children: [
           jsx(Orb, { size: 208 }),
-          jsx('div', { className: 'hark-stage__phase', children: phaseLabel(call) }),
+          jsx('div', { className: 'hark-stage__phase', children: harkPhaseLabel(call) }),
           jsx('div', {
             className: 'hark-dim',
             children: live ? jsxs('span', { children: [`${call.model} · ${call.voice} · ${call.personaLabel} · `, jsx(Ticker, { since: call.startedAt })] }) : 'Full-duplex voice with your Hermes agent'

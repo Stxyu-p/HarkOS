@@ -30,11 +30,15 @@ def plugin_id() -> str:
     return _manifest_field("name")
 
 
-def code_version() -> str:
-    for line in (ROOT / "hark_core.py").read_text(encoding="utf-8").splitlines():
-        if line.startswith("VERSION ="):
-            return line.split("=", 1)[1].strip().strip("\"'")
-    raise SystemExit("hark_core.py has no VERSION")
+def dashboard_manifest() -> str:
+    """dashboard/manifest.json, with the name, label, tab path and version taken from plugin.yaml."""
+    path = ROOT / "dashboard" / "manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["name"] = plugin_id()
+    data["label"] = plugin_id()
+    data["version"] = _manifest_field("version")
+    data.setdefault("tab", {})["path"] = f"/{plugin_id()}"
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 
@@ -62,20 +66,13 @@ def outputs() -> dict[Path, str]:
         ROOT / "desktop" / "plugin.js": desktop,
         ROOT / "dashboard" / "dist" / "index.js": dashboard,
         ROOT / "dashboard" / "dist" / "style.css": css,
+        ROOT / "dashboard" / "manifest.json": dashboard_manifest(),
     }
 
 
 def main() -> int:
     check = "--check" in sys.argv[1:]
     stale = []
-    if _manifest_field("version") != code_version():
-        print(f"plugin.yaml version {_manifest_field('version')} != hark_core VERSION {code_version()}")
-        return 1
-    manifest = json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("name") != plugin_id() or manifest.get("tab", {}).get("path") != f"/{plugin_id()}":
-        print(f"dashboard/manifest.json disagrees with plugin.yaml name: {plugin_id()}")
-        if check:
-            return 1
     for path, content in outputs().items():
         current = path.read_text(encoding="utf-8") if path.exists() else None
         if current == content:

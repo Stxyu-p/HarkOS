@@ -562,6 +562,16 @@ test('promise detection ignores sign-offs', () => {
   }
 })
 
+test('a Thai promise is caught, a Thai report is not', () => {
+  const { harkPromisedAction } = loadEngine()
+  for (const yes of ['เดี๋ยวเช็คให้นะ', 'เดี๋ยวจะไปถามให้เลย', 'กำลังจะเปิดให้ดู', 'จะลองหาข้อมูลให้นะ']) {
+    assert.ok(harkPromisedAction(yes), yes)
+  }
+  for (const no of ['เช็คให้แล้วนะ', 'เดี๋ยวก่อนนะ', 'จะเอาอะไรอีกไหม', 'เปิดให้ดูแล้ว']) {
+    assert.ok(!harkPromisedAction(no), no)
+  }
+})
+
 test('the name Hermes survives mishearing in the transcript', async () => {
   installBrowserFakes()
   const t = makeEngine()

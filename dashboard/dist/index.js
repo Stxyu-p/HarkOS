@@ -117,9 +117,13 @@
 
   // "I'll ask Hermes", "let me check that", "I'm going to look it up": a spoken promise to act.
   const GL_PROMISE = /\b(?:i'?ll|i will|let me|i'?m going to|i am going to|i'?m gonna)\s+(?!know\b)(?:\w+\s+){0,4}?(?:ask|check|look|find|get|have|send|pass|hand|start|run|search|fetch|pull|see)\b/i
+  // The same promise in Thai: เดี๋ยว/กำลังจะ/จะ + an action verb + ให้/ดู/นะ. Thai has no word breaks,
+  // so the marker and the verb are what carry it: "เดี๋ยวเช็คให้นะ" promises, "เช็คให้แล้วนะ" reports.
+  const GL_PROMISE_TH = /(?:^|[^\u0E00-\u0E7F])(?:เดี๋ยว|กำลังจะ|จะไป|จะ)[^\s]{0,12}?(?:เช็ค|ดู|ถาม|หา|เปิด|ลอง|สั่ง|เรียก|อ่าน|สรุป|ทำ|ส่ง)[^\s]{0,8}?(?:ให้|ดู|นะ)/
 
   function harkPromisedAction(text) {
-    return GL_PROMISE.test(String(text || ''))
+    const s = String(text || '')
+    return GL_PROMISE.test(s) || GL_PROMISE_TH.test(s)
   }
 
   function harkClip(text, limit) {
@@ -349,14 +353,37 @@
   const harkSpring = x => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.exp(-6 * x) * Math.cos(7 * x))
 
 
-  function harkBack(x) {
-    if (x <= 0 || x >= 1) {
-      return x <= 0 ? 0 : 1
+  // The one wording for the call's phase, shared by both shells so they cannot drift.
+  function harkPhaseLabel(call) {
+    if (!call) {
+      return 'Ready'
     }
-    const c = 1.2
-    const y = x * 2
-
-    return y < 1 ? (y * y * ((c + 1) * y - c)) / 2 : ((y - 2) * (y - 2) * ((c + 1) * (y - 2) + c) + 2) / 2
+    switch (call.phase) {
+      case 'connecting':
+        return 'Connecting…'
+      case 'reconnecting':
+        return 'Reconnecting…'
+      case 'error':
+        return 'Call failed'
+      case 'ending':
+        return 'Ending…'
+      case 'live':
+        if (call.muted) {
+          return call.pausedUntil ? 'Paused' : 'Muted'
+        }
+        if (call.modelSpeaking) {
+          return 'Speaking'
+        }
+        if (call.delegation && call.delegation.approval) {
+          return `${call.agentName} needs you`
+        }
+        if (call.delegation && call.delegation.status === 'working') {
+          return `${call.agentName} is working`
+        }
+        return call.userSpeaking ? 'Hearing you' : 'Listening'
+      default:
+        return 'Ready'
+    }
   }
 
   // `n` points spaced evenly along a symbol's lines.
@@ -2785,18 +2812,6 @@
     return call
   }
 
-  function phaseLabel(call) {
-    if (call.phase === 'connecting') return 'Connecting…'
-    if (call.phase === 'reconnecting') return 'Reconnecting…'
-    if (call.phase === 'error') return 'Call failed'
-    if (call.phase !== 'live') return 'Ready'
-    if (call.muted) return call.pausedUntil ? 'Paused' : 'Muted'
-    if (call.modelSpeaking) return 'Speaking'
-    if (call.delegation && call.delegation.approval) return `${call.agentName} needs you`
-    if (call.delegation && call.delegation.status === 'working') return `${call.agentName} is working`
-    return call.userSpeaking ? 'Hearing you' : 'Listening'
-  }
-
   function isActive(call) {
     return call.phase === 'connecting' || call.phase === 'live' || call.phase === 'reconnecting'
   }
@@ -3023,7 +3038,7 @@
         'section',
         { className: 'hark-stage' },
         h(Orb, { phase: call.phase, size: 208 }),
-        h('div', { className: 'hark-stage__phase' }, phaseLabel(call)),
+        h('div', { className: 'hark-stage__phase' }, harkPhaseLabel(call)),
         h('div', { className: 'hark-dim' }, live ? h('span', null, `${call.model} · ${call.voice} · ${call.personaLabel} · `, h(Elapsed, { since: call.startedAt })) : 'Full-duplex voice with your Hermes agent'),
         call.phase === 'error' ? h('div', { className: 'hark-error' }, call.error) : null,
         status && status.ok === false ? h('div', { className: 'hark-error' }, status.error || 'The hark backend is not reachable. Is the plugin enabled?') : null,

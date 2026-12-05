@@ -1,10 +1,13 @@
 {
   "name": "hark",
   "label": "hark",
-  "description": "Thai-first full-duplex voice for Hermes.",
+  "description": "hark — full-duplex voice for Hermes: talk while the agent works.",
   "icon": "Activity",
-  "version": "1.0.0",
-  "tab": { "path": "/hark", "position": "after:chat" },
+  "version": "1.2.1",
+  "tab": {
+    "path": "/hark",
+    "position": "after:chat"
+  },
   "entry": "dist/index.js",
   "css": "dist/style.css",
   "api": "plugin_api.py"

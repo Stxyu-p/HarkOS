@@ -1,32 +1,13 @@
 # bench — does hark pick the right tool?
 
-30 Thai utterances, six categories (`fact job monitor memory steer stop`), each with the tool a
-competent routing table would pick. `cases.json` is the spec of good routing; the run measures how
-often the model agrees.
+`cases.json` is the spec: 30 Thai utterances in six categories (`fact job monitor memory steer stop`),
+each with the tool a competent routing table would pick. It is a script to speak on a real call,
+never something to send as text — the product is full-duplex audio, so a text turn asks the model a
+different question than a call does and its numbers mean nothing.
 
-```bash
-# the real target: the realtime endpoint a call uses (needs Live quota)
-python bench/routing.py --out bench/out/live.json
+## The only measurement that counts: a real call
 
-# proxy: same instruction and tool declarations, one generateContent call per case
-python bench/routing.py --mode rest --out bench/out/baseline.json
-
-# measure the configuration the user actually calls with, not hark's defaults
-python bench/routing.py --like hark --mode rest --out bench/out/baseline.json
-```
-
-`--like <plugin-id>` copies `plugins.entries.<id>.settings` on top of hark's own settings for the
-run, so the numbers describe the setup in use rather than a fresh install.
-
-## What measures the truth, and what does not
-
-`--mode live` sends **text** over the realtime socket. The product path is full-duplex audio, so a
-text turn is not the request the model answers on a real call — its numbers are a smoke test, never
-the score.
-
-The authoritative measurement is a real call:
-
-1. Say the scripted phrases on a call (`--script` ids from `cases.json`, in order).
+1. Start a call and say the scripted phrases in order (`--script` ids from `cases.json`).
 2. Every tool the voice picks is written to the log by the plugin backend:
    `hark: tool call recall_memory {"query": "ฟอนต์"}`.
 3. Score it:
@@ -35,26 +16,21 @@ The authoritative measurement is a real call:
 python bench/score_call.py --since "2026-12-05 00:40" --script fact-disk,mem-font,stop-now
 ```
 
-`--mode rest` stays useful for iterating on the instruction and tool surface quickly (same
-instruction, same declarations, one call per case), and is labelled a proxy wherever quoted.
+`score_call.py` compares what was heard, in order, against the script and prints per-case `ok`/`MISS`
+plus an accuracy line.
 
-## Baseline — 2026-12-04: NOT MEASURED
+Rules for a number worth quoting:
 
-The key on this machine is out of free quota, so neither transport returns a number:
+- one call, one script, spoken in the listed order, nothing else in between;
+- a key with Live quota (a free key that answers `429` measures nothing);
+- record the call's start time and the accuracy line in whatever change claims the improvement.
 
-| transport | result |
-|---|---|
-| `--mode live` | WebSocket closes 1011 `You exceeded your current quota` right after `setup` |
-| `--mode rest` (`gemini-3.5-flash`) | 429 `RESOURCE_EXHAUSTED` |
+A tool name matching is not the whole story: the arguments matter too. `score_call.py` prints them so
+they can be checked by eye; until a case pins them in `cases.json`, they are not scored.
 
-A single REST call did succeed earlier the same evening and returned the right tool
-(`ask_hermes` for "ตอนนี้ดิสก์เหลือเท่าไหร่"), so the harness itself works — the quota is the
-blocker, not the code. No policy or tool-surface change may land before this table has a real
-number in it: without a baseline, "better" is an opinion.
+## Baseline
 
-Record here, with the date and the exact command, once quota is back:
-
-```
-baseline (before policy change): accuracy __% · fact __% · job __% · monitor __% · memory __% · steer __% · stop __%
-after policy change:             accuracy __% · ...
-```
+None yet. The key on this machine is out of free quota: the Live socket closes `1011` right after
+`setup`, and `generateContent` answers `429 RESOURCE_EXHAUSTED` for a request carrying the real
+instruction and tool declarations (verified 2026-12-05). Until a real call has been scored, any claim
+about routing accuracy is an opinion.

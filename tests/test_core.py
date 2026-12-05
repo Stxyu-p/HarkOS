@@ -306,3 +306,35 @@ def test_session_without_a_project_root_says_so(home, core, monkeypatch):
     monkeypatch.setattr(core, "resolve_api_key", lambda: ("k", "env"))
     out = core.create_session({})
     assert out["project_root"] == ""
+
+
+def test_project_root_is_the_one_workspace_folder(home, core, tmp_path):
+    project, terminal = tmp_path / "project", tmp_path / "terminal"
+    project.mkdir()
+    terminal.mkdir()
+    home.write(config=f"terminal:\n  cwd: {terminal.as_posix()}\n")
+    assert core._workspace_cwd() == terminal.as_posix()
+    home.write(config=(f"terminal:\n  cwd: {terminal.as_posix()}\n"
+                       f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n"
+                       f"        project_root: {project.as_posix()}\n"))
+    assert core._workspace_cwd() == project.as_posix()
+
+
+def test_run_readonly_is_offered_only_where_the_sandbox_can_run(home, core, monkeypatch):
+    settings = {**core.DEFAULT_SETTINGS, "readonly_shell": True}
+
+    def names():
+        return {t["declaration"]["name"] for t in core.tool_catalog(settings)}
+
+    monkeypatch.setattr(core.os, "name", "nt")
+    assert "run_readonly" not in names()
+    monkeypatch.setattr(core.os, "name", "posix")
+    assert "run_readonly" in names()
+
+
+def test_ask_hermes_picks_a_place_instead_of_asking(home, core):
+    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
+    assert "ask the user where" not in text
+    setup, _ = core.build_setup(core.load_settings(), model="m", voice="Kore", persona="hermes", context={})
+    ask = next(d for d in setup["tools"][0]["functionDeclarations"] if d["name"] == "ask_hermes")
+    assert ask["parameters"]["required"] == ["request"]

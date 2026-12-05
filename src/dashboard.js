@@ -174,18 +174,6 @@
     return call
   }
 
-  function phaseLabel(call) {
-    if (call.phase === 'connecting') return 'Connecting…'
-    if (call.phase === 'reconnecting') return 'Reconnecting…'
-    if (call.phase === 'error') return 'Call failed'
-    if (call.phase !== 'live') return 'Ready'
-    if (call.muted) return call.pausedUntil ? 'Paused' : 'Muted'
-    if (call.modelSpeaking) return 'Speaking'
-    if (call.delegation && call.delegation.approval) return `${call.agentName} needs you`
-    if (call.delegation && call.delegation.status === 'working') return `${call.agentName} is working`
-    return call.userSpeaking ? 'Hearing you' : 'Listening'
-  }
-
   function isActive(call) {
     return call.phase === 'connecting' || call.phase === 'live' || call.phase === 'reconnecting'
   }
@@ -412,7 +400,7 @@
         'section',
         { className: 'hark-stage' },
         h(Orb, { phase: call.phase, size: 208 }),
-        h('div', { className: 'hark-stage__phase' }, phaseLabel(call)),
+        h('div', { className: 'hark-stage__phase' }, harkPhaseLabel(call)),
         h('div', { className: 'hark-dim' }, live ? h('span', null, `${call.model} · ${call.voice} · ${call.personaLabel} · `, h(Elapsed, { since: call.startedAt })) : 'Full-duplex voice with your Hermes agent'),
         call.phase === 'error' ? h('div', { className: 'hark-error' }, call.error) : null,
         status && status.ok === false ? h('div', { className: 'hark-error' }, status.error || 'The hark backend is not reachable. Is the plugin enabled?') : null,
