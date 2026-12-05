@@ -3,7 +3,7 @@
   "label": "hark",
   "description": "hark — full-duplex voice for Hermes: talk while the agent works.",
   "icon": "Activity",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "tab": {
     "path": "/hark",
     "position": "after:chat"

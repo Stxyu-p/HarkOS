@@ -22,6 +22,22 @@ def _client():
     return TestClient(app)
 
 
+def test_too_many_call_starts_in_a_minute_is_429(home):
+    c = _client()
+    for _ in range(20):
+        assert c.post("/api/plugins/hark/session", json={}).status_code == 412
+    assert c.post("/api/plugins/hark/session", json={}).status_code == 429
+
+
+def test_log_accepts_a_batch(home):
+    c = _client()
+    body = {"events": [{"event": "tool.start", "tool": "read_file"}, {"event": "tool.end", "tool": "read_file", "status": "ok"}]}
+    r = c.post("/api/plugins/hark/log", json=body)
+    assert r.status_code == 200 and r.json()["count"] == 2
+    lines = (home.path / "hark" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["event"] for line in lines[-2:]] == ["tool.start", "tool.end"]
+
+
 def test_log_survives_a_broken_payload(home):
     """A malformed event must be recorded or dropped, never a 500 on the call's event loop."""
     c = _client()

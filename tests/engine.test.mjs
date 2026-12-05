@@ -161,7 +161,9 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     chatContext: async () => ({ chat_title: 'Fix the build', recent: [] })
   })
 
-  return { engine, gateway, restCalls, logs, journalNotes, editAnswers, composer, sockets: () => globalThis.WebSocket.all }
+  // With batching, logs holds batches: loggedEvents() is what tests should assert on.
+  return { engine, gateway, restCalls, logs, loggedEvents: () => logs.flatMap(batch => (batch && batch.events) || [batch]),
+           journalNotes, editAnswers, composer, sockets: () => globalThis.WebSocket.all }
 }
 
 let callSeq = 0
@@ -593,14 +595,48 @@ test('a file edit waits on screen, and the click is what applies it', async () =
   await t.engine.stop()
 })
 
+test('events are batched into one POST, in order', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  const calls = []
+  const env = { rest: async (path, opts) => { calls.push({ path, body: opts && opts.body }); return { ok: true } } }
+  const { harkEvent, flushEvents } = t.engine._test
+
+  harkEvent(env, { event: 'turn.end' })
+  harkEvent(env, { event: 'tool.start', tool: 'read_file' })
+  assert.equal(calls.length, 0, 'nothing leaves before the batch closes')
+
+  flushEvents()
+  await tick(5)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].path, '/log')
+  assert.deepEqual(calls[0].body.events.map(e => e.event), ['turn.end', 'tool.start'])
+})
+
+test('a full batch flushes without waiting for the timer', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  const calls = []
+  const env = { rest: async (path, opts) => { calls.push(opts.body); return { ok: true } } }
+  const { harkEvent } = t.engine._test
+
+  for (let i = 0; i < 20; i += 1) {
+    harkEvent(env, { event: 'tool.start', tool: `t${i}` })
+  }
+  await tick(5)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].events.length, 20)
+})
+
 test('a failed tool says why in the event log', async () => {
   installBrowserFakes()
   const t = makeEngine()
   await t.engine.start({})
   const { runTool } = t.engine._test
   await runTool({ id: 'x1', name: 'read_thread', args: { thread_id: 'nope' } })
+  t.engine._test.flushEvents()
   await tick(10)
-  const end = t.logs.filter(row => row && row.event === 'tool.end' && row.tool === 'read_thread').at(-1)
+  const end = t.loggedEvents().filter(row => row.event === 'tool.end' && row.tool === 'read_thread').at(-1)
   assert.equal(end.status, 'error')
   assert.match(end.detail, /No thread called/)
   await t.engine.stop()
@@ -614,8 +650,9 @@ test('a job that finishes twice writes one job.end', async () => {
   state.jobs = [{ id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0 }]
   finishDelegation(state.jobs[0], { text: 'done', status: 'complete' })
   finishDelegation(state.jobs[0], { text: 'done', status: 'complete' })
+  t.engine._test.flushEvents()
   await tick(10)
-  assert.equal(t.logs.filter(row => row && row.event === 'job.end').length, 1)
+  assert.equal(t.loggedEvents().filter(row => row.event === 'job.end').length, 1)
   await t.engine.stop()
 })
 
@@ -649,9 +686,10 @@ test('a job carried over from the last call is let go after the deadline', async
   const job = state.jobs.find(j => j.resumed)
   job.resumedAt = 0
   await pollJob(job)
+  t.engine._test.flushEvents()
   await tick(10)
   assert.equal(job.status, 'failed')
-  assert.ok(t.logs.some(row => row && row.event === 'job.end' && row.job === 'd9'))
+  assert.ok(t.loggedEvents().some(row => row.event === 'job.end' && row.job === 'd9'))
   await t.engine.stop()
 })
 
@@ -1337,7 +1375,8 @@ test('a finished turn reports its latency, first audio and tool wait', async () 
   s.serve({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm } }] } } })
   s.serve({ serverContent: { turnComplete: true } })
   await tick(50)
-  const turn = t.logs.filter(b => b.event === 'turn.end').at(-1)
+  t.engine._test.flushEvents()
+  const turn = t.loggedEvents().filter(b => b.event === 'turn.end').at(-1)
   assert.ok(turn, 'turn.end event missing')
   assert.ok(turn.ms >= 0)
   assert.equal(typeof turn.first_audio_ms, 'number')

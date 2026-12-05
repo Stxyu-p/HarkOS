@@ -13,6 +13,7 @@ import datetime as _dt
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any, NoReturn, Optional
 
@@ -36,6 +37,21 @@ def _core():
 
 
 router = APIRouter()
+
+# A runaway reconnect loop must not mint ephemeral tokens without limit. Generous on purpose:
+# a healthy call mints once, and a dropped one retries a handful of times.
+SESSION_MINTS_PER_MINUTE = 20
+_session_mints: list[float] = []
+
+
+def _session_slot() -> None:
+    now = time.monotonic()
+    while _session_mints and now - _session_mints[0] > 60:
+        _session_mints.pop(0)
+    if len(_session_mints) >= SESSION_MINTS_PER_MINUTE:
+        raise HTTPException(status_code=429,
+                            detail="Too many call starts in a minute. Wait a moment, then try again.")
+    _session_mints.append(now)
 
 
 def _raise(exc: Exception) -> NoReturn:
@@ -92,6 +108,7 @@ async def get_models(all: bool = False) -> dict[str, Any]:
 
 @router.post("/session")
 async def create_session(body: dict[str, Any]) -> dict[str, Any]:
+    _session_slot()
     try:
         return {"ok": True, **await asyncio.to_thread(_core().create_session, body or {})}
     except Exception as exc:
@@ -105,48 +122,56 @@ def _event_ms(value: Any) -> Optional[int]:
         return None
 
 
-def _append_event(core, event: dict[str, Any]) -> None:
+@router.post("/log")
+async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
+    """Record events from a real call, so a call can be measured after the fact.
+
+    ``body`` is either one event ``{event, tool, args, status, ms, job, session}`` (the old shape,
+    ``name``/``args`` still accepted) or a batch ``{"events": [...]}``, which the engine sends every
+    couple of seconds. Everything lands in ``<profile>/hark/events.jsonl``, one JSON object per line.
+    """
+    core = _core()
+    body = body if isinstance(body, dict) else {}
+    batch = body.get("events")
+    rows = batch if isinstance(batch, list) else [body]
+    events = []
+    for row in rows[:200]:
+        row = row if isinstance(row, dict) else {}
+        name = str(row.get("tool") or row.get("name") or "")[:60]
+        args = row.get("args") or {}
+        events.append({
+            "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "event": str(row.get("event") or ("tool.call" if name else "log"))[:40],
+            "tool": name,
+            "args": json.dumps(args, ensure_ascii=False, default=str)[:4000] if args else "",
+            "status": str(row.get("status") or "")[:40],
+            "detail": str(row.get("detail") or "")[:200],
+            "ms": _event_ms(row.get("ms")),
+            "first_audio_ms": _event_ms(row.get("first_audio_ms")),
+            "tool_wait_ms": _event_ms(row.get("tool_wait_ms")),
+            "job": str(row.get("job") or "")[:40],
+            "session": str(row.get("session") or "")[:80],
+        })
+    await asyncio.to_thread(_append_events, core, events)
+    for event in events[:20]:
+        if event["tool"]:
+            core.logger.info("%s: tool call %s %s", core.PLUGIN_ID, event["tool"], event["args"][:300])
+    return {"ok": True, "count": len(events)}
+
+
+def _append_events(core, events: list[dict[str, Any]]) -> None:
+    if not events:
+        return
     try:
         path = Path(core._home()) / "hark" / "events.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({k: v for k, v in event.items() if v not in ("", None)},
-                                    ensure_ascii=False) + "\n")
+            for event in events:
+                handle.write(json.dumps({k: v for k, v in event.items() if v not in ("", None)},
+                                        ensure_ascii=False) + "\n")
         core.trim_event_log(path)
     except OSError as exc:
         core.logger.debug("hark: event log unwritable (%s)", exc)
-
-
-@router.post("/log")
-async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
-    """Record one event from a real call, so a call can be measured after the fact.
-
-    ``body`` is ``{event, tool, args, status, ms, job, session}`` in any subset; ``name``/``args``
-    stay for the old shape. Every event lands in ``<profile>/hark/events.jsonl`` (one JSON object
-    per line) and the tool-call line stays in the human log for older readers.
-    """
-    core = _core()
-    body = body if isinstance(body, dict) else {}
-    name = str(body.get("tool") or body.get("name") or "")[:60]
-    args = body.get("args") or {}
-    event = {
-        "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "event": str(body.get("event") or ("tool.call" if name else "log"))[:40],
-        "tool": name,
-        "args": json.dumps(args, ensure_ascii=False, default=str)[:4000] if args else "",
-        "status": str(body.get("status") or "")[:40],
-        "detail": str(body.get("detail") or "")[:200],
-        "ms": _event_ms(body.get("ms")),
-        "first_audio_ms": _event_ms(body.get("first_audio_ms")),
-        "tool_wait_ms": _event_ms(body.get("tool_wait_ms")),
-        "job": str(body.get("job") or "")[:40],
-        "session": str(body.get("session") or "")[:80],
-    }
-    await asyncio.to_thread(_append_event, core, event)
-    if name:
-        core.logger.info("%s: tool call %s %s", core.PLUGIN_ID, name,
-                         json.dumps(args, ensure_ascii=False)[:300])
-    return {"ok": True}
 
 
 @router.post("/tool")

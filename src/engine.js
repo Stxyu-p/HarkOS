@@ -51,13 +51,46 @@ const GL_REVEAL =
   /\b(?:read|show|open|print|cat|display|dump|list|summari[sz]e|tell me|what(?:'s| is| are)|contents?|copy|send|e-?mail|upload|post|share|paste|reveal|look (?:at|in|inside|through)|check|inspect|give me|extract|fetch|grep|search|review)\b/i
 const GL_HOW_TO = /\bhow (?:do|to|can|should)\b/i
 
-// One JSON line per event, so a real call can be measured afterwards. Never blocks a turn.
+// One JSON line per event, so a real call can be measured afterwards. Events are batched: a live
+// call fires dozens per turn and each POST is a round trip the audio pipeline does not need.
+const GL_EVENT_BATCH = { size: 20, ms: 1500 }
+let eventQueue = []
+let eventEnv = null
+let eventTimer = 0
+
+function flushEvents() {
+  if (eventTimer) {
+    clearTimeout(eventTimer)
+    eventTimer = 0
+  }
+
+  const batch = eventQueue
+  eventQueue = []
+
+  if (!batch.length || !eventEnv || !eventEnv.rest) {
+    return
+  }
+
+  void eventEnv.rest('/log', { method: 'POST', body: { events: batch } }).catch(() => undefined)
+}
+
 function harkEvent(env, payload) {
   if (!env || !env.rest) {
     return
   }
 
-  void env.rest('/log', { method: 'POST', body: payload }).catch(() => undefined)
+  eventEnv = env
+  eventQueue.push(payload)
+
+  if (eventQueue.length >= GL_EVENT_BATCH.size) {
+    flushEvents()
+
+    return
+  }
+
+  if (!eventTimer) {
+    eventTimer = setTimeout(flushEvents, GL_EVENT_BATCH.ms)
+  }
 }
 
 function harkSecretRequest(text) {
@@ -3304,6 +3337,7 @@ function createGeminiLiveEngine(env) {
 
     link.end()
     noteJournal()
+    flushEvents()
     set({ phase: 'ending' })
     stopTracking()
     teardown()
@@ -3377,7 +3411,7 @@ function createGeminiLiveEngine(env) {
     gestureAnswered,
     _test: {
       syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
-      enqueueTool, cancelQueuedTool, pollJob, startTracking,
+      enqueueTool, cancelQueuedTool, pollJob, startTracking, harkEvent, flushEvents,
       queueNotice, flushNotices, finishDelegation, noteProgress, notePartial, progress: GL_PROGRESS
     }
   }
