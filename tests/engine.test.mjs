@@ -104,10 +104,20 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     .concat(['agents_overview', 'list_mcp_tools', 'use_mcp_tool'].map(name => ({ name, where: 'client' })))
     .concat(['end_call', 'pause_listening', 'switch_persona', 'change_voice'].map(name => ({ name, where: 'call' })))
   const logs = []
+  const journalNotes = []
   const rest = async (path, opts) => {
     if (path === '/log') {
       logs.push(opts && opts.body)
       return { ok: true }
+    }
+    if (path === '/journal') {
+      return { ok: true, window_minutes: 10,
+               running: [{ job: 'd9', session: 's-old', request: 'old task', started: '', minutes_ago: 4 }],
+               finished: [] }
+    }
+    if (path === '/journal/note') {
+      journalNotes.push(opts && opts.body)
+      return { ok: true, status: 'saved' }
     }
     restCalls.push({ path, body: opts && opts.body })
     if (path === '/session') {
@@ -138,7 +148,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     chatContext: async () => ({ chat_title: 'Fix the build', recent: [] })
   })
 
-  return { engine, gateway, restCalls, logs, composer, sockets: () => globalThis.WebSocket.all }
+  return { engine, gateway, restCalls, logs, journalNotes, composer, sockets: () => globalThis.WebSocket.all }
 }
 
 let callSeq = 0
@@ -489,6 +499,19 @@ test('with the queue off, calls run at once', async () => {
   gateway.open()
   await tick(30)
   await t.engine.stop()
+})
+
+test('a new call starts with what the last one left behind', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  await tick(10)
+  assert.equal(t.engine.snapshot().journal.running[0].request, 'old task')
+  const { CLIENT_TOOLS } = t.engine._test
+  await CLIENT_TOOLS.ask_hermes({ request: 'check the build' }, {})
+  await t.engine.stop()
+  await tick(20)
+  assert.deepEqual(t.journalNotes.at(-1), { asked: ['check the build'], running: ['check the build'] })
 })
 
 test('goAway resumes on a fresh token carrying the resumption handle', async () => {

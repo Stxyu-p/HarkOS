@@ -429,3 +429,51 @@ def test_tool_queue_is_a_setting_the_session_reports(home, core, monkeypatch):
     assert session["tool_queue"] is False
     assert session["tool_queue_depth"] == 3
     assert "run one at a time" in core._POLICY
+
+
+def _events(home, rows):
+    path = home.path / "hark"
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "events.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+
+
+def test_the_journal_splits_running_from_finished_and_drops_the_old(home, core):
+    import datetime as _d
+    now = _d.datetime.now().astimezone()
+    recent = (now - _d.timedelta(minutes=2)).isoformat(timespec="seconds")
+    old = (now - _d.timedelta(minutes=90)).isoformat(timespec="seconds")
+    _events(home, [
+        {"ts": recent, "event": "job.start", "job": "d1", "session": "s1",
+         "args": json.dumps({"request": "build it"})},
+        {"ts": recent, "event": "job.end", "job": "d1", "status": "complete"},
+        {"ts": recent, "event": "job.start", "job": "d2", "session": "s2",
+         "args": json.dumps({"request": "still going"})},
+        {"ts": old, "event": "job.start", "job": "d3", "session": "s3",
+         "args": json.dumps({"request": "yesterday"})},
+    ])
+    out = core.journal_state()
+    assert [job["job"] for job in out["finished"]] == ["d1"]
+    assert [job["job"] for job in out["running"]] == ["d2"]
+
+
+def test_the_journal_note_goes_to_its_own_project(home, core, monkeypatch):
+    seen = []
+
+    def fake(*args):
+        seen.append(args)
+        return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(core, "_memcore_cli", fake)
+    out = core.journal_note({"asked": ["check the build"], "running": ["build it"]})
+    assert out["status"] == "saved"
+    assert seen and seen[0][0] == "remember"
+    assert seen[0][seen[0].index("--project") + 1] == "hark"
+
+
+def test_the_instructions_carry_the_previous_call(home, core, monkeypatch):
+    monkeypatch.setattr(core, "journal_state", lambda: {
+        "window_minutes": 10, "finished": [],
+        "running": [{"job": "d2", "session": "s2", "request": "still going", "minutes_ago": 3}]})
+    text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
+    assert "still going" in text
+    assert "Never ask for it again" in text

@@ -470,6 +470,9 @@ function Activity({ call }) {
             ]
           })
         : null,
+      call && call.journal && (call.journal.running.length || call.journal.finished.length)
+        ? jsx('div', { className: 'hark-dim', children: `From the last call · ${call.journal.running.length} running · ${call.journal.finished.length} finished` })
+        : null,
       call && call.toolQueue && call.toolQueue.depth
         ? jsx('div', { className: 'hark-dim', children: `${call.toolQueue.depth} tool call${call.toolQueue.depth === 1 ? '' : 's'} queued: ${call.toolQueue.waiting.join(', ')}` })
         : null,
@@ -723,6 +726,21 @@ function SettingsPanel({ status, onChanged }) {
                 const depth = Math.max(1, Math.min(32, Math.round(Number(e.target.value) || 8)))
                 e.target.value = depth
                 void send('/settings', { tool_queue_depth: depth })
+              }
+            })
+          ] }),
+          jsxs('label', { children: [
+            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.callJournal, onChange: e => void send('/settings', { call_journal: e.target.checked }) }),
+            ' Call journal'
+          ] }),
+          jsxs('label', { children: [
+            'Journal project ',
+            jsx('input', {
+              type: 'text', disabled: !model.ready || !model.callJournal, defaultValue: model.journalProject,
+              onBlur: e => {
+                const project = String(e.target.value || '').trim() || 'hark'
+                e.target.value = project
+                void send('/settings', { journal_project: project })
               }
             })
           ] }),

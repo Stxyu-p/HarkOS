@@ -1,5 +1,5 @@
 name: hark
-version: 1.3.0
+version: 1.4.0
 manifest_version: 2
 api_version: 1
 description: "hark — full-duplex voice for Hermes: talk while the agent works."
@@ -103,6 +103,26 @@ config_schema:
     default: true
     label: "Noise-adaptive pauses"
     description: "When the room is noisy, wait longer before assuming the user finished speaking."
+  call_journal:
+    type: bool
+    default: true
+    label: "Call journal"
+    description: "Remember what the last call asked and left running, so the next call starts where that one stopped instead of blank. Nothing is ever rerun automatically."
+  journal_project:
+    type: str
+    default: hark
+    label: "Journal project"
+    description: "Which memcore project holds the call notes. Kept apart from your project memory so the two never mix; recall searches both."
+  journal_window_minutes:
+    type: int
+    default: 10
+    label: "Journal window"
+    description: "How far back (minutes) a call journal looks for running or finished work (1-120)."
+  job_history:
+    type: int
+    default: 5
+    label: "Jobs kept"
+    description: "How many recent jobs the call screen and check_hermes keep in view (1-20)."
   turn_detection:
     type: str
     default: balanced

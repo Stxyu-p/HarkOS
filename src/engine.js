@@ -145,6 +145,8 @@ function harkSettingsModel(status) {
     toolEarcon: settings.tool_earcon !== false,
     toolQueue: settings.tool_queue !== false,
     toolQueueDepth: Number(settings.tool_queue_depth) || 8,
+    callJournal: settings.call_journal !== false,
+    journalProject: settings.journal_project || 'hark',
     adaptiveEndpointing: settings.adaptive_endpointing !== false,
     line: memory
       ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
@@ -941,6 +943,12 @@ function harkTools(env, store, link, wire) {
     const depth = Number(cfg.tool_queue_depth)
 
     return { on: cfg.tool_queue !== false, max: depth > 0 ? Math.floor(depth) : 8 }
+  }
+
+  function jobCap() {
+    const n = Number(((sessionInfo && sessionInfo()) || {}).job_history)
+
+    return n > 0 ? Math.floor(n) : 5
   }
 
   function queueSnapshot() {
@@ -1804,8 +1812,8 @@ function harkTools(env, store, link, wire) {
       const sessionId = await submitToHermes(target.sessionId, request, target.viaComposer, target.fresh)
       const delegation = { id: nextId('d'), request, sessionId, status: 'working', lastTool: '', partial: '', result: '', startedAt: harkNow(), toolCount: 0 }
       harkEvent(env, { event: 'job.start', job: delegation.id, session: sessionId || '', args: { request, where: args.where || 'open_chat' } })
-      // Keep the last five; the stage and the tools read this list.
-      state.jobs = [...(state.jobs || []), delegation].slice(-5)
+      // How many jobs the stage and the tools keep is a setting, not a code decision.
+      state.jobs = [...(state.jobs || []), delegation].slice(-jobCap())
       set({ delegation })
 
       if (sessionId) {
@@ -2857,6 +2865,7 @@ function harkStore(env) {
     activity: [], // { id, name, label, status: 'running'|'done'|'error', detail, ts }
     jobs: [], // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
     toolQueue: { running: false, depth: 0, waiting: [] }, // voice tool calls waiting their turn
+    journal: { running: [], finished: [] }, // what the previous call left behind
     delegation: null // the newest job that is still working, for the stage and the orb
   }
   let seq = 0
@@ -3041,7 +3050,8 @@ function createGeminiLiveEngine(env) {
       await audio.begin()
       const [context] = await Promise.all([
         env.chatContext ? env.chatContext().catch(() => ({})) : {},
-        refreshBrief().catch(error => log('warn', `MCP catalog unavailable: ${(error && error.message) || error}`))
+        refreshBrief().catch(error => log('warn', `MCP catalog unavailable: ${(error && error.message) || error}`)),
+        loadJournal()
       ])
       const carried = before.some(row => row.role === 'user' || row.role === 'assistant')
       await connect({
@@ -3064,12 +3074,36 @@ function createGeminiLiveEngine(env) {
     }
   }
 
+  async function loadJournal() {
+    try {
+      const out = await env.rest('/journal')
+
+      set({ journal: { running: (out && out.running) || [], finished: (out && out.finished) || [] } })
+    } catch (error) {
+      log('warn', `journal unavailable: ${(error && error.message) || error}`)
+    }
+  }
+
+  // One line into the journal project, so the next call knows what this one was about.
+  function noteJournal() {
+    const jobs = state.jobs || []
+    const asked = jobs.map(j => j.request).filter(Boolean).slice(-5)
+    const running = jobs.filter(j => j.status === 'working').map(j => j.request).filter(Boolean).slice(-5)
+
+    if (!asked.length && !running.length) {
+      return
+    }
+
+    void env.rest('/journal/note', { method: 'POST', body: { asked, running } }).catch(() => undefined)
+  }
+
   async function stop() {
     if (state.phase === 'idle') {
       return
     }
 
     link.end()
+    noteJournal()
     set({ phase: 'ending' })
     stopTracking()
     teardown()

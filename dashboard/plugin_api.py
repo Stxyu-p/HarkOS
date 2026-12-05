@@ -52,6 +52,17 @@ async def get_status() -> dict[str, Any]:
     return await asyncio.to_thread(_core().status)
 
 
+@router.get("/journal")
+async def get_journal() -> dict[str, Any]:
+    """What the last call left running or finished, so a new call does not start blank."""
+    return {"ok": True, **await asyncio.to_thread(_core().journal_state)}
+
+
+@router.post("/journal/note")
+async def post_journal_note(body: dict[str, Any]) -> dict[str, Any]:
+    return {"ok": True, **await asyncio.to_thread(_core().journal_note, body or {})}
+
+
 @router.get("/models")
 async def get_models(all: bool = False) -> dict[str, Any]:
     core = _core()
@@ -89,7 +100,7 @@ async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
         "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "event": str(body.get("event") or ("tool.call" if name else "log"))[:40],
         "tool": name,
-        "args": json.dumps(args, ensure_ascii=False)[:400] if args else "",
+        "args": json.dumps(args, ensure_ascii=False)[:4000] if args else "",
         "status": str(body.get("status") or "")[:40],
         "ms": int(body.get("ms") or 0) or None,
         "first_audio_ms": int(body.get("first_audio_ms") or 0) or None,

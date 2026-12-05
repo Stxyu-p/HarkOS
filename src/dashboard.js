@@ -289,6 +289,9 @@
             d.result ? h('div', { className: 'hark-card__result' }, d.result) : null
           )
         : null,
+      props.call.journal && (props.call.journal.running.length || props.call.journal.finished.length)
+        ? h('div', { className: 'hark-dim' }, `From the last call · ${props.call.journal.running.length} running · ${props.call.journal.finished.length} finished`)
+        : null,
       props.call.toolQueue && props.call.toolQueue.depth
         ? h('div', { className: 'hark-dim' }, `${props.call.toolQueue.depth} tool call${props.call.toolQueue.depth === 1 ? '' : 's'} queued: ${props.call.toolQueue.waiting.join(', ')}`)
         : null,
@@ -472,6 +475,21 @@
               const depth = Math.max(1, Math.min(32, Math.round(Number(e.target.value) || 8)))
               e.target.value = depth
               void send('/settings', { tool_queue_depth: depth })
+            }
+          })
+        ),
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.callJournal, onChange: e => void send('/settings', { call_journal: e.target.checked }) }),
+          ' Call journal'
+        ),
+        h('label', null,
+          'Journal project ',
+          h('input', {
+            type: 'text', disabled: !model.ready || !model.callJournal, defaultValue: model.journalProject,
+            onBlur: e => {
+              const project = String(e.target.value || '').trim() || 'hark'
+              e.target.value = project
+              void send('/settings', { journal_project: project })
             }
           })
         ),
