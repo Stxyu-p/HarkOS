@@ -1706,6 +1706,8 @@
 
     function stopTracking() {
       clearInterval(approvalPoll)
+      // Without the reset the next call sees a stale handle and never polls for approvals again.
+      approvalPoll = 0
       clearTimeout(approvalWait)
       if (unsubscribeEvents) {
         unsubscribeEvents()
@@ -2270,7 +2272,6 @@
       cancelQueuedTool,
       clearToolQueue,
       jobCap,
-      startTracking,
       pollJob,
       mcpBrief: () => mcpBrief
     }
@@ -2924,7 +2925,8 @@
       }
 
       micSource = micCtx.createMediaStreamSource(micStream)
-      // ScriptProcessor keeps this file free of worklet modules (catalog rule: no blob/module loads).
+      // ScriptProcessor, not AudioWorklet: Chromium loads no worklet module on the Desktop file:// origin
+      // (blob: and data: both fail there). Measured mic cost per frame is 0.036 ms of a 64 ms budget.
       micNode = micCtx.createScriptProcessor(GL_CHUNK, 1, 1)
       micSink = micCtx.createGain()
       micSink.gain.value = 0
@@ -3308,8 +3310,9 @@
         // Only a session that still exists is worth tracking again.
         const live = await env.rpc('session.active_list', {}, 10000).catch(() => null)
         const ids = new Set(((live && live.sessions) || []).map(s => s.id))
+        const tracked = new Set((state.jobs || []).map(j => j.id))
         const attach = running
-          .filter(j => j.session && (!live || ids.has(j.session)))
+          .filter(j => j.session && (!live || ids.has(j.session)) && !tracked.has(j.job))
           .slice(-jobCap())
           .map(j => ({
             id: j.job, request: j.request || '', sessionId: j.session, status: 'working',

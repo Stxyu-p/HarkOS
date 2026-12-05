@@ -723,6 +723,27 @@ test('a job carried over from the last call is let go after the deadline', async
   await t.engine.stop()
 })
 
+test('a job the journal still reports is not tracked twice on the next call', async () => {
+  installBrowserFakes()
+  const t = makeEngine({
+    journal: { ok: true, window_minutes: 10, finished: [],
+               running: [{ job: 'd9', session: 'live-1', request: 'old task', minutes_ago: 4 }] }
+  })
+  await t.engine.start({})
+  await tick(10)
+  await t.engine.stop()
+  await t.engine.start({})
+  await tick(10)
+  const { state, finishDelegation, flushEvents } = t.engine._test
+  const tracked = state.jobs.filter(j => j.id === 'd9')
+  assert.equal(tracked.length, 1, 'the job is tracked once')
+  tracked.forEach(job => finishDelegation(job, { text: 'done', status: 'complete' }))
+  flushEvents()
+  await tick(10)
+  assert.equal(t.loggedEvents().filter(row => row.event === 'job.end' && row.job === 'd9').length, 1)
+  await t.engine.stop()
+})
+
 test('a call notes what it asked when it ends', async () => {
   installBrowserFakes()
   const t = makeEngine()
@@ -1430,6 +1451,29 @@ test('a tool start blips unless the session says quiet', async () => {
   const after = FakeCtx.instances.reduce((n, c) => n + (c.oscillators || 0), 0)
   assert.equal(after, before, 'blipped despite tool_earcon false')
   await quiet.engine.stop()
+})
+
+test('approval polling comes back on the next call in the same engine', async () => {
+  installBrowserFakes()
+  const gateway = fakeGateway()
+  const t = makeEngine({ gateway, voiceApproval: true })
+
+  await t.engine.start({})
+  await call(t.sockets()[0], 'ask_hermes', { request: 'clean the docker images', where: 'new' })
+  await new Promise(r => setTimeout(r, 2600))
+  assert.ok(t.gateway.calls.some(c => c.method === 'approval.pending'), 'the first call never polled')
+  await t.engine.stop()
+
+  // A stale interval handle used to leave the second call polling for approvals forever.
+  gateway.calls.length = 0
+  await t.engine.start({})
+  await call(t.sockets()[1], 'ask_hermes', { request: 'prune the build cache', where: 'new' })
+  gateway.state.approvals = [{ request_id: 'b2', command: 'rm -rf build', description: 'drop the build output' }]
+  await new Promise(r => setTimeout(r, 2600))
+
+  const job = t.engine.snapshot().jobs.at(-1)
+  assert.equal(job.approval && job.approval.id, 'b2', 'the second call did not poll for approvals')
+  await t.engine.stop()
 })
 
 let failed = 0
