@@ -3585,7 +3585,7 @@ function SettingsPanel({ status, onChanged }) {
   }
 
   if (!open) {
-    return jsx('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(true), children: model.line })
+    return jsx('button', { className: 'hark-link', type: 'button', onClick: () => { setOpen(true); onChanged() }, children: model.line })
   }
 
   return jsxs('div', {

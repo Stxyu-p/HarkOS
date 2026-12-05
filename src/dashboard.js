@@ -379,8 +379,9 @@
       }
     }
 
+    // /status can be older than the gateway: ask again the moment the panel opens.
     if (!open) {
-      return h('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(true) }, model.line)
+      return h('button', { className: 'hark-link', type: 'button', onClick: () => { setOpen(true); props.onChanged() } }, model.line)
     }
 
     return h(
