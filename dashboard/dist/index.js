@@ -166,6 +166,7 @@
       toolQueueDepth: Number(settings.tool_queue_depth) || 8,
       callJournal: settings.call_journal !== false,
       journalProject: settings.journal_project || 'hark',
+      fileTools: settings.file_tools !== false,
       adaptiveEndpointing: settings.adaptive_endpointing !== false,
       line: memory
         ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
@@ -3730,6 +3731,10 @@
               void send('/settings', { journal_project: project })
             }
           })
+        ),
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileTools, onChange: e => void send('/settings', { file_tools: e.target.checked }) }),
+          ' Project file reads'
         ),
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),

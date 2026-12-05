@@ -127,6 +127,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "journal_project": "hark",
     "journal_window_minutes": 10,
     "job_history": 5,
+    "file_tools": True,
     "adaptive_endpointing": True,
     # A live persona ships as data, not as a code path: edit or delete it like any other.
     "custom_personas": {"mika": "You are Mika, a sharp, warm, Thai-first voice on a live call. "
@@ -144,7 +145,7 @@ WRITABLE = ("model", "voice", "persona", "custom_instructions", "custom_personas
             "turn_detection", "share_chat_context", "voice_approval", "project_root",
             "memory_project", "memory_provider", "readonly_reviewer_model", "tool_earcon",
             "tool_queue", "tool_queue_depth", "call_journal", "journal_project",
-            "journal_window_minutes", "job_history", "adaptive_endpointing")
+            "journal_window_minutes", "job_history", "file_tools", "adaptive_endpointing")
 
 
 def _home() -> Path:
@@ -608,6 +609,25 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
             {"command": {**_S, "description": "The single command line, e.g. 'df -h /' or 'docker ps'."},
              "why": {**_S, "description": "In a few words, what the user wants to know."}},
             ["command", "why"], where="server"))
+    if settings.get("file_tools", True):
+        tools += [
+            _fn("read_file",
+                "Read a text file from the project folder, with line numbers. Use it before answering "
+                "about code, and before changing anything in a file. For a big file, grep_project first "
+                "then read the window you need.",
+                {"path": {**_S, "description": "Path relative to the project folder, e.g. src/engine.js."},
+                 "offset": {"type": "INTEGER", "description": "First line to show (default 1)."},
+                 "limit": {"type": "INTEGER", "description": "How many lines (default 400, max 400)."}},
+                ["path"], where="server"),
+            _fn("grep_project",
+                "Search the project folder for a word or pattern and get file:line hits. Use it to find "
+                "where something lives instead of reading whole files.",
+                {"pattern": {**_S, "description": "Text or a regular expression to find."},
+                 "glob": {**_S, "description": "File filter such as *.py (default: every file)."},
+                 "ignore_case": {"type": "BOOLEAN", "description": "Match regardless of case when true."},
+                 "limit": {"type": "INTEGER", "description": "Max hits (default 20, max 50)."}},
+                ["pattern"], where="server"),
+        ]
     if settings.get("mcp_tools", True):
         tools += [
             _fn("list_mcp_tools",
@@ -677,6 +697,7 @@ Change another thread (message_thread, stop_thread, steer_subagent) only when th
 Messages tagged "[Hermes update]" or "[System]" come from the app, not from the user.
 - Several jobs can run at once, each on its own chat. When the user asks how things are going, say what each running job is doing in one line. A change of mind about one of them means steering that one.
 - Your own tool calls run one at a time, in the order you make them: anything you call while another is still running waits its turn. So a check made right after a request sees that request. If a call waits a while, say it is queued, not failed.
+- To answer about code or a file, read it first: grep_project finds where something lives, read_file shows numbered lines. Never guess a file's contents, and never read hidden files or anything holding credentials.
 - While Hermes is working for this call, a change of mind ("actually", "change of plan", "make it \
 X instead") means steer it: call message_thread with no thread_id. Never restart the job, and only \
 call cancel_hermes when the user wants it stopped with nothing in its place.
@@ -1231,12 +1252,136 @@ def run_readonly(args: dict[str, Any], context: Optional[dict[str, Any]] = None)
     return result
 
 
+# ── project files (read-only, scoped to the project folder) ─────────────────────────────────────
+
+_FILE_MAX_BYTES = 200_000
+_FILE_MAX_LINES = 400
+_GREP_MAX_HITS = 50
+_GREP_MAX_FILES = 2000
+_GREP_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".mypy_cache"}
+
+
+def _project_root() -> Optional[Path]:
+    raw = str(load_settings().get("project_root") or "").strip()
+    if not raw:
+        return None
+    try:
+        root = Path(raw).expanduser().resolve()
+    except OSError:
+        return None
+    return root if root.is_dir() else None
+
+
+def _project_file(relative: Any) -> Path:
+    """Resolve a project-relative path, refusing anything that leaves the folder or hides."""
+    root = _project_root()
+    if root is None:
+        raise ValueError("No project folder is set. Add one in hark settings first.")
+    raw = str(relative or "").strip().replace("\\", "/")
+    if not raw:
+        raise ValueError("A file path inside the project is required.")
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raise ValueError("Give the path relative to the project folder.")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        raise ValueError("That path is outside the project folder.")
+    if any(part.startswith(".") for part in parts):
+        raise ValueError("Hidden files and folders are off limits.")
+    target = (root / "/".join(parts)).resolve()
+    if target != root and root not in target.parents:
+        raise ValueError("That path is outside the project folder.")
+    return target
+
+
+def _int_arg(value: Any, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = default
+    return max(low, min(number, high))
+
+
+def read_project_file(args: dict[str, Any]) -> dict[str, Any]:
+    """One window of a text file in the project folder, with line numbers."""
+    try:
+        path = _project_file(args.get("path"))
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if not path.is_file():
+        return {"error": f"No file at {args.get('path')}."}
+    try:
+        size = path.stat().st_size
+        if size > _FILE_MAX_BYTES:
+            return {"error": f"That file is {size // 1024} KB, too big to read here. Find the part you "
+                             "need with grep_project, then read a window of it."}
+        data = path.read_bytes()
+    except OSError as exc:
+        return {"error": f"Could not read it: {exc}"}
+    if b"\x00" in data[:4096]:
+        return {"error": "That is a binary file, not text."}
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    offset = _int_arg(args.get("offset"), 1, 1, max(1, len(lines)))
+    limit = _int_arg(args.get("limit"), _FILE_MAX_LINES, 1, _FILE_MAX_LINES)
+    window = lines[offset - 1:offset - 1 + limit]
+    return {"path": str(args.get("path")), "lines": len(lines), "from": offset,
+            "to": offset + len(window) - 1,
+            "text": "\n".join(f"{offset + i:>5}  {line}" for i, line in enumerate(window))}
+
+
+def grep_project(args: dict[str, Any]) -> dict[str, Any]:
+    """Find where a word or pattern lives in the project folder, as file:line hits."""
+    needle = str(args.get("pattern") or "").strip()
+    if not needle:
+        return {"error": "pattern is required"}
+    root = _project_root()
+    if root is None:
+        return {"error": "No project folder is set. Add one in hark settings first."}
+    glob = str(args.get("glob") or "*").strip() or "*"
+    limit = _int_arg(args.get("limit"), 20, 1, _GREP_MAX_HITS)
+    flags = re.IGNORECASE if args.get("ignore_case") else 0
+    try:
+        pattern = re.compile(needle, flags)
+    except re.error:
+        pattern = re.compile(re.escape(needle), flags)
+    hits: list[dict[str, Any]] = []
+    scanned = 0
+    try:
+        candidates = root.rglob(glob)
+        for path in candidates:
+            if len(hits) >= limit or scanned >= _GREP_MAX_FILES:
+                break
+            rel = path.relative_to(root)
+            if any(part.startswith(".") or part in _GREP_SKIP_DIRS for part in rel.parts):
+                continue
+            if not path.is_file():
+                continue
+            try:
+                if path.stat().st_size > _FILE_MAX_BYTES:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            scanned += 1
+            for number, line in enumerate(text.splitlines(), 1):
+                if pattern.search(line):
+                    hits.append({"file": str(rel).replace("\\", "/"), "line": number,
+                                 "text": line.strip()[:200]})
+                    if len(hits) >= limit:
+                        break
+    except OSError as exc:
+        return {"error": f"Could not search the project folder: {exc}"}
+    return {"pattern": needle, "files_scanned": scanned, "hits": hits,
+            "truncated": len(hits) >= limit}
+
+
 SERVER_TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "recall_memory": lambda a: recall_memory(a.get("query", "")),
     "remember": lambda a: remember(a.get("text", ""), str(a.get("type") or "")),
     "search_conversations": lambda a: search_conversations(a.get("query", ""), str(a.get("sort") or "")),
     "system_check": lambda a: system_check(a.get("check", "")),
     "run_readonly": lambda a, ctx=None: run_readonly(a, ctx),
+    "read_file": read_project_file,
+    "grep_project": grep_project,
 }
 
 

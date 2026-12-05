@@ -492,3 +492,50 @@ def test_the_instructions_carry_the_previous_call(home, core, monkeypatch):
     text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
     assert "still going" in text
     assert "Never ask for it again" in text
+
+
+def _project(home, files):
+    root = home.path / "proj"
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_read_file_is_scoped_and_numbered(home, core, monkeypatch):
+    root = _project(home, {"src/a.py": "one\ntwo\nthree\n", ".env": "TOKEN=x\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    got = core.read_project_file({"path": "src/a.py", "offset": 2, "limit": 1})
+    assert got["from"] == 2 and got["to"] == 2 and got["lines"] == 3
+    assert "2  two" in got["text"]
+
+    assert "outside the project" in core.read_project_file({"path": "../outside.txt"})["error"]
+    assert "relative to the project" in core.read_project_file({"path": "/etc/passwd"})["error"]
+    assert "Hidden" in core.read_project_file({"path": ".env"})["error"]
+
+
+def test_read_file_refuses_without_a_project_folder(home, core, monkeypatch):
+    monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS, "project_root": ""})
+    assert "No project folder" in core.read_project_file({"path": "a.py"})["error"]
+
+
+def test_grep_finds_where_it_lives_and_skips_hidden(home, core, monkeypatch):
+    root = _project(home, {"src/a.py": "def alpha():\n    pass\n", "src/b.py": "alpha = 1\n",
+                           ".git/config": "alpha\n", "notes.md": "Alpha here\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    out = core.grep_project({"pattern": "alpha"})
+    assert {(hit["file"], hit["line"]) for hit in out["hits"]} == {("src/a.py", 1), ("src/b.py", 1)}
+    assert core.grep_project({"pattern": "alpha", "ignore_case": True, "glob": "*.md"})["hits"][0]["file"] == "notes.md"
+    assert core.grep_project({"pattern": "alpha", "limit": 1})["truncated"] is True
+
+
+def test_the_file_tools_can_be_turned_off(home, core, monkeypatch):
+    on = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "file_tools": True})}
+    off = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "file_tools": False})}
+    assert {"read_file", "grep_project"} <= on
+    assert not {"read_file", "grep_project"} & off

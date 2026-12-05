@@ -745,6 +745,10 @@ function SettingsPanel({ status, onChanged }) {
             })
           ] }),
           jsxs('label', { children: [
+            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileTools, onChange: e => void send('/settings', { file_tools: e.target.checked }) }),
+            ' Project file reads'
+          ] }),
+          jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),
             ' Noise-adaptive pauses'
           ] })

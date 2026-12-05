@@ -149,6 +149,7 @@ function harkSettingsModel(status) {
     toolQueueDepth: Number(settings.tool_queue_depth) || 8,
     callJournal: settings.call_journal !== false,
     journalProject: settings.journal_project || 'hark',
+    fileTools: settings.file_tools !== false,
     adaptiveEndpointing: settings.adaptive_endpointing !== false,
     line: memory
       ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
