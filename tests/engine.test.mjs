@@ -602,6 +602,34 @@ test('a long job is narrated while it runs, at most once per window', async () =
   await t.engine.stop()
 })
 
+test('a long answer is previewed while it is still being written, twice at most', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  const { notePartial, progress, flushNotices } = t.engine._test
+  Object.assign(progress, { partialAge: 0, partialGap: 0, partialMax: 2 })
+  const job = { id: 'd9', request: 'summarise the report', startedAt: Date.now() - 60000, partial: 'x'.repeat(240) }
+  const said = () => s.sent.filter(f => /not the final answer/.test(JSON.stringify(f))).length
+
+  notePartial(job)
+  flushNotices()
+  assert.equal(said(), 1)
+
+  notePartial(job)
+  flushNotices()
+  assert.equal(said(), 2)
+
+  notePartial(job)
+  flushNotices()
+  assert.equal(said(), 2, 'a job previews at most twice')
+
+  notePartial({ id: 'd10', request: 'tiny', startedAt: Date.now() - 60000, partial: 'short' })
+  flushNotices()
+  assert.equal(said(), 2, 'a stub answer is not worth saying')
+  await t.engine.stop()
+})
+
 test('a job that just started is not narrated yet', async () => {
   installBrowserFakes()
   const t = makeEngine()

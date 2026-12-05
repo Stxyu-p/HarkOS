@@ -29,7 +29,7 @@ const GL_RESULT_CLIP = 1800
 const GL_RECONNECT_ATTEMPTS = 4
 // When work is worth narrating: not before the job has run a while, then at most one notice per
 // window, a few in all. Mutable so a test can shrink the clock instead of waiting it out.
-const GL_PROGRESS = { minAge: 8000, gap: 15000, max: 4 }
+const GL_PROGRESS = { minAge: 8000, gap: 15000, max: 4, partialAge: 15000, partialGap: 20000, partialMax: 2 }
 const GL_TERMINAL_STATUSES = { complete: 1, completed: 1, error: 1, failed: 1, interrupted: 1, cancelled: 1, canceled: 1 }
 const GL_BUSY_STATUSES = { starting: 1, waiting: 1, working: 1, streaming: 1, resuming: 1 }
 
@@ -1233,6 +1233,8 @@ function harkTools(env, store, link, wire) {
   // queue already waits for a quiet moment, so this only decides *whether* there is something to say.
   let progressAt = 0
   let progressCount = 0
+  let partialAt = 0
+  let partialCount = 0
 
   function noteProgress(d) {
     const now = harkNow()
@@ -1246,10 +1248,27 @@ function harkTools(env, store, link, wire) {
       + 'Tell the user in one short sentence what is happening now, then keep listening.')
   }
 
+  // A long job that is writing an answer can say what it has so far, without pretending it is done.
+  function notePartial(d) {
+    const now = harkNow()
+    const said = String((d && d.partial) || '').trim()
+    if (partialCount >= GL_PROGRESS.partialMax || !said || said.length < 200
+      || now - d.startedAt < GL_PROGRESS.partialAge || now - partialAt < GL_PROGRESS.partialGap) {
+      return
+    }
+    partialAt = now
+    partialCount += 1
+    queueNotice(`[Hermes update] Progress only, not the final answer. So far: “${harkClip(said.slice(-240), 240)}”. `
+      + 'Tell the user in one short sentence what has been found so far. Do not read it out word for word, '
+      + 'and do not say it is finished.')
+  }
+
   function startTracking(delegation) {
     stopTracking()
     progressAt = 0
     progressCount = 0
+    partialAt = 0
+    partialCount = 0
     const seen = { working: false }
     approvalPoll = setInterval(() => {
       env.rpc('approval.pending', { session_id: delegation.sessionId }, 5000)
@@ -1274,6 +1293,7 @@ function harkTools(env, store, link, wire) {
           seen.working = true
           if (typeof payload.text === 'string') {
             d.partial = harkClip((d.partial || '') + payload.text, 6000)
+            notePartial(d)
           }
           break
         case 'tool.start':
@@ -1832,6 +1852,7 @@ function harkTools(env, store, link, wire) {
     dropApproval,
     visual,
     noteProgress,
+    notePartial,
     threadIndex,
     CLIENT_TOOLS,
     mcpBrief: () => mcpBrief
@@ -2696,7 +2717,7 @@ function createGeminiLiveEngine(env) {
   const tools = harkTools(env, store, link, wire)
   const {
     refreshBrief, stopTracking, dropApproval, answerApproval, gestureAnswered,
-    syncApproval, listenForApproval, runTool, visual, noteProgress, CLIENT_TOOLS, threadIndex, finishDelegation
+    syncApproval, listenForApproval, runTool, visual, noteProgress, notePartial, CLIENT_TOOLS, threadIndex, finishDelegation
   } = tools
   // Every factory reaches the others through wire, and only through wire.
   wire.send = link.send
@@ -2844,7 +2865,7 @@ function createGeminiLiveEngine(env) {
     gestureAnswered,
     _test: {
       syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
-      queueNotice, flushNotices, finishDelegation, noteProgress, progress: GL_PROGRESS
+      queueNotice, flushNotices, finishDelegation, noteProgress, notePartial, progress: GL_PROGRESS
     }
   }
 }
