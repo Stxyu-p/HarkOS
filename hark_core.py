@@ -891,7 +891,7 @@ def _shell():
     """hark_shell.py beside this file, however this module itself was loaded (package or path)."""
     import importlib.util
     import sys
-    name = "hermes_gemini_live_shell"
+    name = "hermes_hark_shell"
     path = Path(__file__).with_name("hark_shell.py")
     module = sys.modules.get(name)
     if module is not None and getattr(module, "__file__", None) == str(path):

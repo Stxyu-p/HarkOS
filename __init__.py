@@ -65,14 +65,14 @@ def _models(args) -> int:
 
 
 def _dispatch(args) -> int:
-    sub = getattr(args, "gemini_live_command", None)
+    sub = getattr(args, "hark_command", None)
     if sub == "models":
         return _models(args)
     return _doctor(args)
 
 
 def _setup(parser) -> None:
-    subs = parser.add_subparsers(dest="gemini_live_command")
+    subs = parser.add_subparsers(dest="hark_command")
     subs.add_parser("doctor", help="Check the key, list models and mint a test session token")
     models = subs.add_parser("models", help="List the Gemini Live models your key can use")
     models.add_argument("--all", action="store_true", help="Include transcription/translation models")
