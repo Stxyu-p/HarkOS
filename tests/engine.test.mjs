@@ -554,6 +554,31 @@ test('look sends one screenshot into the call', async () => {
   await t.engine.stop()
 })
 
+test('a file edit is approved by voice, once, by the whole answer', async () => {
+  installBrowserFakes()
+  const t = makeEngine({ voiceApproval: true })
+  await t.engine.start({})
+  await tick(5)
+  const { state, listenForApproval, runTool } = t.engine._test
+  await runTool({ id: 'x1', name: 'edit_line', args: { path: 'a.md', old: 'world', new: 'moon' } })
+  assert.equal(state.editApproval.id, 'e1')
+
+  const say = text => {
+    state.transcript.push({ id: `u-${text}`, role: 'user', text, ts: 0, final: true })
+    listenForApproval()
+  }
+
+  say('approve... no wait')
+  await new Promise(resolve => setTimeout(resolve, 900))
+  assert.ok(state.editApproval, 'a hedged answer does nothing')
+
+  say('approve')
+  await new Promise(resolve => setTimeout(resolve, 900))
+  assert.equal(state.editApproval, null)
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e1', approve: true })
+  await t.engine.stop()
+})
+
 test('a file edit waits on screen, and the click is what applies it', async () => {
   installBrowserFakes()
   const t = makeEngine()

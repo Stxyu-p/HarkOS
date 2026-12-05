@@ -1359,11 +1359,30 @@ function harkTools(env, store, link, wire) {
   // anything heard while it was speaking could be its own words coming back through the speakers.
   function listenForApproval() {
     clearTimeout(approvalWait)
-    const d = state.delegation
-    const asked = d && d.approval
     const index = state.transcript.length - 1
     const line = state.transcript[index]
-    if (!link.voiceApproval() || !asked || state.modelSpeaking || index < asked.after || !line || line.role !== 'user') {
+    if (!link.voiceApproval() || state.modelSpeaking || !line || line.role !== 'user') {
+      return
+    }
+    // A file edit waiting on screen is answered by the same whole-utterance rule.
+    const edit = state.editApproval
+    if (edit) {
+      approvalWait = setTimeout(() => {
+        if (state.editApproval !== edit) {
+          return
+        }
+        if (GL_APPROVE.test(line.text)) {
+          void wire.answerEdit('approve')
+        } else if (GL_DENY.test(line.text)) {
+          void wire.answerEdit('deny')
+        }
+      }, 600)
+
+      return
+    }
+    const d = state.delegation
+    const asked = d && d.approval
+    if (!asked || index < asked.after) {
       return
     }
     approvalWait = setTimeout(() => {
@@ -3052,6 +3071,7 @@ function createGeminiLiveEngine(env) {
   wire.scheduleNotices = delay => link.scheduleNotices(delay)
   wire.mcpBrief = tools.mcpBrief
   wire.runTool = call => runTool(call)
+  wire.answerEdit = choice => answerEdit(choice)
   wire.enqueueTool = call => enqueueTool(call)
   wire.cancelQueuedTool = id => cancelQueuedTool(id)
   wire.listenForApproval = () => listenForApproval()

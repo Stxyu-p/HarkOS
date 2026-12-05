@@ -57,7 +57,8 @@ With the AirPods Approvals plugin installed, you can also nod to approve or shak
 
 File edits have their own gate, because they are the plugin's own tool rather than a Hermes turn:
 `edit_line` shows the old and new text with Approve and Deny on the call, and the voice cannot
-answer it. See [Project files](#project-files).
+answer it. With `voice_approval` on, the same whole-utterance rule answers it hands-free: say
+"approve" or "deny" and nothing else. See [Project files](#project-files).
 
 ## Read-only commands
 
