@@ -63,6 +63,14 @@ async def post_journal_note(body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **await asyncio.to_thread(_core().journal_note, body or {})}
 
 
+@router.post("/edit/answer")
+async def post_edit_answer(body: dict[str, Any]) -> dict[str, Any]:
+    """The user's answer to the one edit waiting on screen: apply it, or drop it."""
+    body = body or {}
+    return {"ok": True, **await asyncio.to_thread(
+        _core().answer_edit, bool(body.get("approve")), str(body.get("id") or ""))}
+
+
 @router.get("/models")
 async def get_models(all: bool = False) -> dict[str, Any]:
     core = _core()

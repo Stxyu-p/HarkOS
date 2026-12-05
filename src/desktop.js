@@ -434,6 +434,30 @@ function Activity({ call }) {
   return jsxs('div', {
     className: 'hark-scroll',
     children: [
+      call && call.editApproval
+        ? jsxs('div', {
+            className: 'hark-card hark-card--working',
+            children: [
+              jsxs('div', {
+                className: 'hark-card__head',
+                children: [
+                  jsx(Codicon, { name: 'edit', size: '0.85rem' }),
+                  jsx('span', { className: 'hark-strong', children: 'Approve this file change' })
+                ]
+              }),
+              jsx('div', { className: 'hark-card__req', children: `${call.editApproval.path} · line ${call.editApproval.line}` }),
+              jsx('div', { className: 'hark-mono', children: `- ${call.editApproval.before || '(nothing)'}` }),
+              jsx('div', { className: 'hark-mono', children: `+ ${call.editApproval.after}` }),
+              jsx('div', {
+                className: 'hark-card__actions',
+                children: [
+                  jsx(Button, { key: 'yes', onClick: () => void getEngine().answerEdit('approve'), size: 'xs', type: 'button', children: 'Approve' }),
+                  jsx(Button, { key: 'no', onClick: () => void getEngine().answerEdit('deny'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
+                ]
+              })
+            ]
+          })
+        : null,
       d
         ? jsxs('div', {
             className: `hark-card hark-card--${d.status}`,
@@ -747,6 +771,10 @@ function SettingsPanel({ status, onChanged }) {
           jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileTools, onChange: e => void send('/settings', { file_tools: e.target.checked }) }),
             ' Project file reads'
+          ] }),
+          jsxs('label', { children: [
+            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileEdits, onChange: e => void send('/settings', { file_edits: e.target.checked }) }),
+            ' Project file edits'
           ] }),
           jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),

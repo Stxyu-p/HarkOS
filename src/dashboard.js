@@ -260,6 +260,21 @@
     return h(
       'div',
       { className: 'hark-scroll' },
+      props.call.editApproval
+        ? h(
+            'div',
+            { className: 'hark-card hark-card--working' },
+            h('div', { className: 'hark-card__head' },
+              h('span', { className: 'hark-strong' }, 'Approve this file change')),
+            h('div', { className: 'hark-card__req' },
+              `${props.call.editApproval.path} · line ${props.call.editApproval.line}`),
+            h('div', { className: 'hark-mono' }, `- ${props.call.editApproval.before || '(nothing)'}`),
+            h('div', { className: 'hark-mono' }, `+ ${props.call.editApproval.after}`),
+            h('div', { className: 'hark-card__actions' },
+              h(Button, { onClick: () => void engine.answerEdit('approve'), size: 'sm' }, 'Approve'),
+              h(Button, { onClick: () => void engine.answerEdit('deny'), size: 'sm', variant: 'secondary' }, 'Deny'))
+          )
+        : null,
       d
         ? h(
             'div',
@@ -496,6 +511,10 @@
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileTools, onChange: e => void send('/settings', { file_tools: e.target.checked }) }),
           ' Project file reads'
+        ),
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileEdits, onChange: e => void send('/settings', { file_edits: e.target.checked }) }),
+          ' Project file edits'
         ),
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),

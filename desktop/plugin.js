@@ -176,6 +176,7 @@ function harkSettingsModel(status) {
     callJournal: settings.call_journal !== false,
     journalProject: settings.journal_project || 'hark',
     fileTools: settings.file_tools !== false,
+    fileEdits: settings.file_edits !== false,
     adaptiveEndpointing: settings.adaptive_endpointing !== false,
     line: memory
       ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
@@ -1098,6 +1099,10 @@ function harkTools(env, store, link, wire) {
       }
     } catch (error) {
       result = { error: harkClip((error && error.message) || String(error), 300) }
+    }
+
+    if (result && result.edit_approval) {
+      set({ editApproval: result.edit_approval })
     }
 
     if (result && result.refused) {
@@ -2924,6 +2929,7 @@ function harkStore(env) {
     jobs: [], // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
     toolQueue: { running: false, depth: 0, waiting: [] }, // voice tool calls waiting their turn
     journal: { running: [], finished: [] }, // what the previous call left behind
+    editApproval: null, // { id, path, op, line, before, after } waiting for the user's click
     delegation: null // the newest job that is still working, for the stage and the orb
   }
   let seq = 0
@@ -3180,6 +3186,31 @@ function createGeminiLiveEngine(env) {
     void env.rest('/journal/note', { method: 'POST', body: { asked, running } }).catch(() => undefined)
   }
 
+  // One parked file edit waits on screen; only the user's click decides it.
+  async function answerEdit(choice) {
+    const pending = state.editApproval
+
+    if (!pending) {
+      return
+    }
+
+    set({ editApproval: null })
+    try {
+      const out = await env.rest('/edit/answer', {
+        method: 'POST', body: { id: pending.id, approve: choice === 'approve' }
+      })
+      const said = out && out.status === 'applied'
+        ? `The user approved the change to ${pending.path}; it is written.`
+        : out && out.status === 'denied'
+          ? 'The user denied the change; nothing was written.'
+          : 'That change could not be applied.'
+      addTranscript('system', said, true)
+      send({ realtimeInput: { text: `[System] ${said} Say it in one short sentence.` } })
+    } catch (error) {
+      log('warn', `edit answer failed: ${(error && error.message) || error}`)
+    }
+  }
+
   async function stop() {
     if (state.phase === 'idle') {
       return
@@ -3255,6 +3286,7 @@ function createGeminiLiveEngine(env) {
     levels,
     visual,
     cancelHermes: () => CLIENT_TOOLS.cancel_hermes(),
+    answerEdit: choice => answerEdit(choice),
     answerApproval,
     gestureAnswered,
     _test: {
@@ -3673,6 +3705,30 @@ function Activity({ call }) {
   return jsxs('div', {
     className: 'hark-scroll',
     children: [
+      call && call.editApproval
+        ? jsxs('div', {
+            className: 'hark-card hark-card--working',
+            children: [
+              jsxs('div', {
+                className: 'hark-card__head',
+                children: [
+                  jsx(Codicon, { name: 'edit', size: '0.85rem' }),
+                  jsx('span', { className: 'hark-strong', children: 'Approve this file change' })
+                ]
+              }),
+              jsx('div', { className: 'hark-card__req', children: `${call.editApproval.path} · line ${call.editApproval.line}` }),
+              jsx('div', { className: 'hark-mono', children: `- ${call.editApproval.before || '(nothing)'}` }),
+              jsx('div', { className: 'hark-mono', children: `+ ${call.editApproval.after}` }),
+              jsx('div', {
+                className: 'hark-card__actions',
+                children: [
+                  jsx(Button, { key: 'yes', onClick: () => void getEngine().answerEdit('approve'), size: 'xs', type: 'button', children: 'Approve' }),
+                  jsx(Button, { key: 'no', onClick: () => void getEngine().answerEdit('deny'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
+                ]
+              })
+            ]
+          })
+        : null,
       d
         ? jsxs('div', {
             className: `hark-card hark-card--${d.status}`,
@@ -3986,6 +4042,10 @@ function SettingsPanel({ status, onChanged }) {
           jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileTools, onChange: e => void send('/settings', { file_tools: e.target.checked }) }),
             ' Project file reads'
+          ] }),
+          jsxs('label', { children: [
+            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileEdits, onChange: e => void send('/settings', { file_edits: e.target.checked }) }),
+            ' Project file edits'
           ] }),
           jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),

@@ -128,6 +128,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "journal_window_minutes": 10,
     "job_history": 5,
     "file_tools": True,
+    "file_edits": True,
     "adaptive_endpointing": True,
     # A live persona ships as data, not as a code path: edit or delete it like any other.
     "custom_personas": {"mika": "You are Mika, a sharp, warm, Thai-first voice on a live call. "
@@ -145,7 +146,7 @@ WRITABLE = ("model", "voice", "persona", "custom_instructions", "custom_personas
             "turn_detection", "share_chat_context", "voice_approval", "project_root",
             "memory_project", "memory_provider", "readonly_reviewer_model", "tool_earcon",
             "tool_queue", "tool_queue_depth", "call_journal", "journal_project",
-            "journal_window_minutes", "job_history", "file_tools", "adaptive_endpointing")
+            "journal_window_minutes", "job_history", "file_tools", "file_edits", "adaptive_endpointing")
 
 
 def _home() -> Path:
@@ -628,6 +629,18 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
                  "limit": {"type": "INTEGER", "description": "Max hits (default 20, max 50)."}},
                 ["pattern"], where="server"),
         ]
+    if settings.get("file_edits", True):
+        tools.append(_fn(
+            "edit_line",
+            "Propose ONE small change to a project file: replace an exact piece of text, or append a "
+            "line. Nothing is written when you call it — the user approves the change on screen first. "
+            "Read the file with read_file before calling, and copy the text to replace exactly.",
+            {"path": {**_S, "description": "Path relative to the project folder."},
+             "op": {**_S, "enum": ["replace", "append"],
+                    "description": "replace (default) swaps exact text; append adds one line at the end."},
+             "old": {**_S, "description": "For replace: the exact existing text, unique in the file."},
+             "new": {**_S, "description": "The replacement text, or the line to append."}},
+            ["path", "new"], where="server"))
     if settings.get("mcp_tools", True):
         tools += [
             _fn("list_mcp_tools",
@@ -698,6 +711,7 @@ Messages tagged "[Hermes update]" or "[System]" come from the app, not from the 
 - Several jobs can run at once, each on its own chat. When the user asks how things are going, say what each running job is doing in one line. A change of mind about one of them means steering that one.
 - Your own tool calls run one at a time, in the order you make them: anything you call while another is still running waits its turn. So a check made right after a request sees that request. If a call waits a while, say it is queued, not failed.
 - To answer about code or a file, read it first: grep_project finds where something lives, read_file shows numbered lines. Never guess a file's contents, and never read hidden files or anything holding credentials.
+- To change a file, call edit_line with the exact text to replace (or a line to append). It never writes by itself: tell the user in one sentence what will change and ask them to approve it on screen. Say it is done only when the tool result says applied.
 - While Hermes is working for this call, a change of mind ("actually", "change of plan", "make it \
 X instead") means steer it: call message_thread with no thread_id. Never restart the job, and only \
 call cancel_hermes when the user wants it stopped with nothing in its place.
@@ -1374,6 +1388,91 @@ def grep_project(args: dict[str, Any]) -> dict[str, Any]:
             "truncated": len(hits) >= limit}
 
 
+# ── one narrow edit, held for approval ──────────────────────────────────────────────────────────
+
+_EDIT_TTL = 120.0
+_EDIT_PENDING: dict[str, Any] = {}
+
+
+def edit_project_file(args: dict[str, Any]) -> dict[str, Any]:
+    """Propose one small change and park it. Nothing is written until the user approves on screen."""
+    try:
+        path = _project_file(args.get("path"))
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if not path.is_file():
+        return {"error": f"No file at {args.get('path')}."}
+    try:
+        if path.stat().st_size > _FILE_MAX_BYTES:
+            return {"error": "That file is too big for a spoken edit. Change it with ask_hermes."}
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return {"error": f"Could not read it: {exc}"}
+
+    op = str(args.get("op") or "replace").strip().lower()
+    if op == "replace":
+        old = str(args.get("old") or "")
+        new = str(args.get("new") or "")
+        if not old:
+            return {"error": "old is required: the exact text to replace."}
+        if len(old) > 4000 or len(new) > 4000:
+            return {"error": "That change is too big for a spoken edit. Use ask_hermes."}
+        count = text.count(old)
+        if count == 0:
+            return {"error": "That exact text is not in the file. read_file first, then copy it exactly."}
+        if count > 1:
+            return {"error": f"That text appears {count} times. Include more of the line so it is unique."}
+        line = text[:text.index(old)].count("\n") + 1
+        updated = text.replace(old, new, 1)
+        before, after = old, new
+    elif op == "append":
+        new = str(args.get("new") or "")
+        if not new:
+            return {"error": "new is required: the line to add."}
+        if len(new) > 4000:
+            return {"error": "That change is too big for a spoken edit. Use ask_hermes."}
+        updated = text + ("" if not text or text.endswith("\n") else "\n") + new + "\n"
+        line = updated.count("\n")
+        before, after = "", new
+    else:
+        return {"error": "op must be replace or append."}
+
+    token = os.urandom(4).hex()
+    _EDIT_PENDING.clear()
+    _EDIT_PENDING.update({"id": token, "path": path, "rel": str(args.get("path")), "op": op,
+                          "before": before, "after": after, "line": line, "text": updated,
+                          "at": time.time()})
+    change = {"id": token, "path": str(args.get("path")), "op": op, "line": line,
+              "before": before[:400], "after": after[:400]}
+    return {"status": "needs_approval", **change, "edit_approval": change,
+            "note": "Nothing was written. Say what will change in one sentence and ask the user to "
+                    "approve it on screen; only the tool result says it was applied."}
+
+
+def answer_edit(approve: bool, edit_id: str = "") -> dict[str, Any]:
+    """The user's answer to the one parked edit: apply it with a backup, or drop it."""
+    pending = dict(_EDIT_PENDING)
+    if not pending:
+        return {"status": "nothing pending"}
+    if edit_id and edit_id != pending["id"]:
+        return {"status": "nothing pending"}
+    _EDIT_PENDING.clear()
+    if time.time() - float(pending["at"]) > _EDIT_TTL:
+        return {"status": "expired"}
+    if not approve:
+        return {"status": "denied", "path": pending["rel"]}
+    path: Path = pending["path"]
+    try:
+        stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = path.with_name(f"{path.name}.bak-{stamp}")
+        backup.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        path.write_text(pending["text"], encoding="utf-8")
+    except OSError as exc:
+        return {"error": f"Could not write it: {exc}"}
+    return {"status": "applied", "path": pending["rel"], "line": pending["line"],
+            "backup": backup.name}
+
+
 SERVER_TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "recall_memory": lambda a: recall_memory(a.get("query", "")),
     "remember": lambda a: remember(a.get("text", ""), str(a.get("type") or "")),
@@ -1382,6 +1481,7 @@ SERVER_TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "run_readonly": lambda a, ctx=None: run_readonly(a, ctx),
     "read_file": read_project_file,
     "grep_project": grep_project,
+    "edit_line": edit_project_file,
 }
 
 

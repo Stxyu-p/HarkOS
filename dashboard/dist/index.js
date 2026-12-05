@@ -167,6 +167,7 @@
       callJournal: settings.call_journal !== false,
       journalProject: settings.journal_project || 'hark',
       fileTools: settings.file_tools !== false,
+      fileEdits: settings.file_edits !== false,
       adaptiveEndpointing: settings.adaptive_endpointing !== false,
       line: memory
         ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
@@ -1089,6 +1090,10 @@
         }
       } catch (error) {
         result = { error: harkClip((error && error.message) || String(error), 300) }
+      }
+
+      if (result && result.edit_approval) {
+        set({ editApproval: result.edit_approval })
       }
 
       if (result && result.refused) {
@@ -2915,6 +2920,7 @@
       jobs: [], // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
       toolQueue: { running: false, depth: 0, waiting: [] }, // voice tool calls waiting their turn
       journal: { running: [], finished: [] }, // what the previous call left behind
+      editApproval: null, // { id, path, op, line, before, after } waiting for the user's click
       delegation: null // the newest job that is still working, for the stage and the orb
     }
     let seq = 0
@@ -3171,6 +3177,31 @@
       void env.rest('/journal/note', { method: 'POST', body: { asked, running } }).catch(() => undefined)
     }
 
+    // One parked file edit waits on screen; only the user's click decides it.
+    async function answerEdit(choice) {
+      const pending = state.editApproval
+
+      if (!pending) {
+        return
+      }
+
+      set({ editApproval: null })
+      try {
+        const out = await env.rest('/edit/answer', {
+          method: 'POST', body: { id: pending.id, approve: choice === 'approve' }
+        })
+        const said = out && out.status === 'applied'
+          ? `The user approved the change to ${pending.path}; it is written.`
+          : out && out.status === 'denied'
+            ? 'The user denied the change; nothing was written.'
+            : 'That change could not be applied.'
+        addTranscript('system', said, true)
+        send({ realtimeInput: { text: `[System] ${said} Say it in one short sentence.` } })
+      } catch (error) {
+        log('warn', `edit answer failed: ${(error && error.message) || error}`)
+      }
+    }
+
     async function stop() {
       if (state.phase === 'idle') {
         return
@@ -3246,6 +3277,7 @@
       levels,
       visual,
       cancelHermes: () => CLIENT_TOOLS.cancel_hermes(),
+      answerEdit: choice => answerEdit(choice),
       answerApproval,
       gestureAnswered,
       _test: {
@@ -3499,6 +3531,21 @@
     return h(
       'div',
       { className: 'hark-scroll' },
+      props.call.editApproval
+        ? h(
+            'div',
+            { className: 'hark-card hark-card--working' },
+            h('div', { className: 'hark-card__head' },
+              h('span', { className: 'hark-strong' }, 'Approve this file change')),
+            h('div', { className: 'hark-card__req' },
+              `${props.call.editApproval.path} · line ${props.call.editApproval.line}`),
+            h('div', { className: 'hark-mono' }, `- ${props.call.editApproval.before || '(nothing)'}`),
+            h('div', { className: 'hark-mono' }, `+ ${props.call.editApproval.after}`),
+            h('div', { className: 'hark-card__actions' },
+              h(Button, { onClick: () => void engine.answerEdit('approve'), size: 'sm' }, 'Approve'),
+              h(Button, { onClick: () => void engine.answerEdit('deny'), size: 'sm', variant: 'secondary' }, 'Deny'))
+          )
+        : null,
       d
         ? h(
             'div',
@@ -3735,6 +3782,10 @@
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileTools, onChange: e => void send('/settings', { file_tools: e.target.checked }) }),
           ' Project file reads'
+        ),
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.fileEdits, onChange: e => void send('/settings', { file_edits: e.target.checked }) }),
+          ' Project file edits'
         ),
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),

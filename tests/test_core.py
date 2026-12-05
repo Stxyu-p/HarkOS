@@ -539,3 +539,40 @@ def test_the_file_tools_can_be_turned_off(home, core, monkeypatch):
     off = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "file_tools": False})}
     assert {"read_file", "grep_project"} <= on
     assert not {"read_file", "grep_project"} & off
+
+
+def test_an_edit_waits_for_the_user_and_keeps_a_backup(home, core, monkeypatch):
+    root = _project(home, {"a.md": "hello\nworld\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    out = core.edit_project_file({"path": "a.md", "old": "world", "new": "moon"})
+    assert out["status"] == "needs_approval" and out["line"] == 2
+    assert (root / "a.md").read_text(encoding="utf-8") == "hello\nworld\n", "nothing is written yet"
+
+    done = core.answer_edit(True, out["id"])
+    assert done["status"] == "applied"
+    assert (root / "a.md").read_text(encoding="utf-8") == "hello\nmoon\n"
+    assert list(root.glob("a.md.bak-*")), "the old content is kept"
+
+
+def test_an_edit_refuses_what_it_cannot_pin_down(home, core, monkeypatch):
+    root = _project(home, {"a.md": "dup\ndup\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    assert "appears 2 times" in core.edit_project_file({"path": "a.md", "old": "dup", "new": "x"})["error"]
+    assert "not in the file" in core.edit_project_file({"path": "a.md", "old": "nope", "new": "x"})["error"]
+    assert "outside the project" in core.edit_project_file({"path": "../a.md", "new": "x"})["error"]
+
+
+def test_denying_an_edit_leaves_the_file_alone(home, core, monkeypatch):
+    root = _project(home, {"a.md": "hello\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    out = core.edit_project_file({"path": "a.md", "op": "append", "new": "extra"})
+    assert out["line"] == 2
+    assert core.answer_edit(False, out["id"])["status"] == "denied"
+    assert (root / "a.md").read_text(encoding="utf-8") == "hello\n"
+    assert core.answer_edit(True, out["id"])["status"] == "nothing pending"

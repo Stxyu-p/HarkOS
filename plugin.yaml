@@ -1,5 +1,5 @@
 name: hark
-version: 1.5.0
+version: 1.6.0
 manifest_version: 2
 api_version: 1
 description: "hark — full-duplex voice for Hermes: talk while the agent works."
@@ -128,6 +128,11 @@ config_schema:
     default: true
     label: "Project file reads"
     description: "Let the voice read text files and search inside the project folder (read-only, never hidden files, never outside the folder). Needs a project folder set."
+  file_edits:
+    type: bool
+    default: true
+    label: "Project file edits"
+    description: "Let the voice propose one small change to a project file (replace exact text or append a line). Nothing is written until you approve it on screen, and every write keeps a .bak copy."
   turn_detection:
     type: str
     default: balanced

@@ -100,11 +100,13 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     'ask_hermes', 'check_hermes', 'cancel_hermes', 'list_threads', 'read_thread', 'message_thread', 'stop_thread',
     'list_subagents', 'steer_subagent'
   ].map(name => ({ name, where: 'client' }))
-    .concat(['recall_memory', 'search_conversations', 'run_readonly'].map(name => ({ name, where: 'server' })))
+    .concat(['recall_memory', 'search_conversations', 'run_readonly', 'read_file', 'grep_project', 'edit_line']
+      .map(name => ({ name, where: 'server' })))
     .concat(['agents_overview', 'list_mcp_tools', 'use_mcp_tool'].map(name => ({ name, where: 'client' })))
     .concat(['end_call', 'pause_listening', 'switch_persona', 'change_voice'].map(name => ({ name, where: 'call' })))
   const logs = []
   const journalNotes = []
+  const editAnswers = []
   const rest = async (path, opts) => {
     if (path === '/log') {
       logs.push(opts && opts.body)
@@ -116,6 +118,10 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     if (path === '/journal/note') {
       journalNotes.push(opts && opts.body)
       return { ok: true, status: 'saved' }
+    }
+    if (path === '/edit/answer') {
+      editAnswers.push(opts && opts.body)
+      return { ok: true, status: opts && opts.body && opts.body.approve ? 'applied' : 'denied' }
     }
     restCalls.push({ path, body: opts && opts.body })
     if (path === '/session') {
@@ -129,6 +135,12 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     }
     if (path === '/tool' && opts.body.name === 'run_readonly') {
       return { ok: true, result: { refused: true, layer: 'review', reason: 'That could print secrets.' } }
+    }
+    if (path === '/tool' && opts.body.name === 'edit_line') {
+      return { ok: true, result: { status: 'needs_approval', id: 'e1', path: 'a.md', op: 'replace',
+                                   line: 2, before: 'world', after: 'moon',
+                                   edit_approval: { id: 'e1', path: 'a.md', op: 'replace', line: 2,
+                                                    before: 'world', after: 'moon' } } }
     }
     if (path === '/tool') {
       return { ok: true, result: { builtin: ['User likes tea'] } }
@@ -146,7 +158,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     chatContext: async () => ({ chat_title: 'Fix the build', recent: [] })
   })
 
-  return { engine, gateway, restCalls, logs, journalNotes, composer, sockets: () => globalThis.WebSocket.all }
+  return { engine, gateway, restCalls, logs, journalNotes, editAnswers, composer, sockets: () => globalThis.WebSocket.all }
 }
 
 let callSeq = 0
@@ -523,6 +535,20 @@ test('check_hermes hands back the thread id for each job', async () => {
   state.jobs.push({ id: 'd2', request: 'y', sessionId: 'live-2', status: 'working', startedAt: 0, toolCount: 0 })
   const many = await CLIENT_TOOLS.check_hermes({})
   assert.deepEqual(many.jobs.map(j => j.thread_id), ['live-1', 'live-2'])
+  await t.engine.stop()
+})
+
+test('a file edit waits on screen, and the click is what applies it', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const { runTool, state } = t.engine._test
+  await runTool({ id: 'x1', name: 'edit_line', args: { path: 'a.md', old: 'world', new: 'moon' } })
+  assert.equal(state.editApproval.id, 'e1')
+  assert.equal(t.engine.snapshot().editApproval.after, 'moon')
+  await t.engine.answerEdit('approve')
+  assert.equal(state.editApproval, null, 'the card goes away once answered')
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e1', approve: true })
   await t.engine.stop()
 })
 
