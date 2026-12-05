@@ -90,7 +90,7 @@ function fakeGateway() {
   return { calls, emit, rpc, state, onEvent: fn => (listeners.add(fn), () => listeners.delete(fn)) }
 }
 
-function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {} } = {}) {
+function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {}, journal } = {}) {
   let failsLeft = sessionFails
   let skipsLeft = sessionSkip
   const { createGeminiLiveEngine } = loadEngine()
@@ -111,9 +111,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
       return { ok: true }
     }
     if (path === '/journal') {
-      return { ok: true, window_minutes: 10,
-               running: [{ job: 'd9', session: 's-old', request: 'old task', started: '', minutes_ago: 4 }],
-               finished: [] }
+      return journal || { ok: true, window_minutes: 10, running: [], finished: [] }
     }
     if (path === '/journal/note') {
       journalNotes.push(opts && opts.body)
@@ -554,12 +552,47 @@ test('a job that finishes twice writes one job.end', async () => {
   await t.engine.stop()
 })
 
-test('a new call starts with what the last one left behind', async () => {
+test('a new call picks up the job the last one left running', async () => {
+  installBrowserFakes()
+  const t = makeEngine({
+    journal: { ok: true, window_minutes: 10, finished: [],
+               running: [{ job: 'd9', session: 'live-1', request: 'old task', minutes_ago: 4 }] }
+  })
+  await t.engine.start({})
+  await tick(10)
+  const snap = t.engine.snapshot()
+  assert.equal(snap.journal.running[0].request, 'old task')
+  const resumed = snap.jobs.find(j => j.resumed)
+  assert.equal(resumed.sessionId, 'live-1', 'the job is tracked again on its own thread')
+  assert.equal(snap.delegation.id, 'd9')
+  const seen = await t.engine._test.CLIENT_TOOLS.check_hermes({})
+  assert.equal(seen.thread_id, 'live-1', 'check_hermes sees work from the last call')
+  await t.engine.stop()
+})
+
+test('a job carried over from the last call is let go after the deadline', async () => {
+  installBrowserFakes()
+  const t = makeEngine({
+    journal: { ok: true, window_minutes: 10, finished: [],
+               running: [{ job: 'd9', session: 'live-1', request: 'old task', minutes_ago: 4 }] }
+  })
+  await t.engine.start({})
+  await tick(10)
+  const { state, pollJob } = t.engine._test
+  const job = state.jobs.find(j => j.resumed)
+  job.resumedAt = 0
+  await pollJob(job)
+  await tick(10)
+  assert.equal(job.status, 'failed')
+  assert.ok(t.logs.some(row => row && row.event === 'job.end' && row.job === 'd9'))
+  await t.engine.stop()
+})
+
+test('a call notes what it asked when it ends', async () => {
   installBrowserFakes()
   const t = makeEngine()
   await t.engine.start({})
   await tick(10)
-  assert.equal(t.engine.snapshot().journal.running[0].request, 'old task')
   const { CLIENT_TOOLS } = t.engine._test
   await CLIENT_TOOLS.ask_hermes({ request: 'check the build' }, {})
   await t.engine.stop()

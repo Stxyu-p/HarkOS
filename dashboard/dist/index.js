@@ -47,6 +47,8 @@
   // When work is worth narrating: not before the job has run a while, then at most one notice per
   // window, a few in all. Mutable so a test can shrink the clock instead of waiting it out.
   const GL_PROGRESS = { minAge: 8000, gap: 15000, max: 4, partialAge: 15000, partialGap: 20000, partialMax: 2 }
+  // A job carried over from the last call stops being tracked after this, instead of hanging forever.
+  const GL_RESUME_DEADLINE = 120000
   const GL_TERMINAL_STATUSES = { complete: 1, completed: 1, error: 1, failed: 1, interrupted: 1, cancelled: 1, canceled: 1 }
   const GL_BUSY_STATUSES = { starting: 1, waiting: 1, working: 1, streaming: 1, resuming: 1 }
 
@@ -1478,6 +1480,14 @@
     }
 
     async function pollJob(job) {
+      // A job carried over from the last call is not ours to wait on forever.
+      if (job.resumed && harkNow() - job.resumedAt > GL_RESUME_DEADLINE) {
+        finishDelegation(job, { status: 'failed',
+          note: `${state.agentName} is still working on “${harkClip(job.request, 120)}” in its own chat; open that chat to see it.` })
+
+        return
+      }
+
       const live = await env.rpc('session.active_list', {}, 10000)
       const row = ((live && live.sessions) || []).find(s => s.id === job.sessionId)
 
@@ -1580,7 +1590,9 @@
       syncDelegationPointer()
 
       const what = harkClip(d.request, 160)
-      const outcome = interrupted
+      const outcome = payload.note
+        ? payload.note
+        : interrupted
         ? `${state.agentName} stopped before finishing.`
         : failed
           ? `${state.agentName} hit a problem: ${harkClip(payload.error || payload.failure_reason || text || 'unknown error', 400)}`
@@ -2097,6 +2109,9 @@
       CLIENT_TOOLS,
       enqueueTool,
       cancelQueuedTool,
+      jobCap,
+      startTracking,
+      pollJob,
       mcpBrief: () => mcpBrief
     }
   }
@@ -3022,7 +3037,7 @@
     const {
       refreshBrief, stopTracking, dropApproval, answerApproval, gestureAnswered,
       syncApproval, listenForApproval, runTool, visual, noteProgress, notePartial, CLIENT_TOOLS, threadIndex, finishDelegation,
-      enqueueTool, cancelQueuedTool
+      enqueueTool, cancelQueuedTool, jobCap, startTracking, pollJob
     } = tools
     // Every factory reaches the others through wire, and only through wire.
     wire.send = link.send
@@ -3110,8 +3125,33 @@
     async function loadJournal() {
       try {
         const out = await env.rest('/journal')
+        const running = (out && out.running) || []
+        const finished = (out && out.finished) || []
 
-        set({ journal: { running: (out && out.running) || [], finished: (out && out.finished) || [] } })
+        set({ journal: { running, finished } })
+        if (!running.length) {
+          return
+        }
+
+        // Only a session that still exists is worth tracking again.
+        const live = await env.rpc('session.active_list', {}, 10000).catch(() => null)
+        const ids = new Set(((live && live.sessions) || []).map(s => s.id))
+        const attach = running
+          .filter(j => j.session && (!live || ids.has(j.session)))
+          .slice(-jobCap())
+          .map(j => ({
+            id: j.job, request: j.request || '', sessionId: j.session, status: 'working',
+            lastTool: '', partial: '', result: '', toolCount: 0, resumed: true, resumedAt: harkNow(),
+            startedAt: harkNow() - (Number(j.minutes_ago) || 0) * 60000
+          }))
+
+        if (!attach.length) {
+          return
+        }
+
+        state.jobs = [...(state.jobs || []), ...attach].slice(-jobCap())
+        set({ delegation: attach[attach.length - 1] })
+        startTracking()
       } catch (error) {
         log('warn', `journal unavailable: ${(error && error.message) || error}`)
       }
@@ -3209,7 +3249,7 @@
       gestureAnswered,
       _test: {
         syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
-        enqueueTool, cancelQueuedTool,
+        enqueueTool, cancelQueuedTool, pollJob, startTracking,
         queueNotice, flushNotices, finishDelegation, noteProgress, notePartial, progress: GL_PROGRESS
       }
     }
