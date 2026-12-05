@@ -46,7 +46,7 @@
   const GL_RECONNECT_ATTEMPTS = 4
   // When work is worth narrating: not before the job has run a while, then at most one notice per
   // window, a few in all. Mutable so a test can shrink the clock instead of waiting it out.
-  const GL_PROGRESS = { minAge: 8000, gap: 15000, max: 4 }
+  const GL_PROGRESS = { minAge: 8000, gap: 15000, max: 4, partialAge: 15000, partialGap: 20000, partialMax: 2 }
   const GL_TERMINAL_STATUSES = { complete: 1, completed: 1, error: 1, failed: 1, interrupted: 1, cancelled: 1, canceled: 1 }
   const GL_BUSY_STATUSES = { starting: 1, waiting: 1, working: 1, streaming: 1, resuming: 1 }
 
@@ -379,9 +379,13 @@
         return 'Call failed'
       case 'ending':
         return 'Ending…'
-      case 'live':
+      case 'live': {
         if (call.muted) {
           return call.pausedUntil ? 'Paused' : 'Muted'
+        }
+        const running = (call.jobs || []).filter(j => j.status === 'working').length
+        if (running > 1) {
+          return `${running} jobs running`
         }
         if (call.modelSpeaking) {
           return 'Speaking'
@@ -393,6 +397,7 @@
           return `${call.agentName} is working`
         }
         return call.userSpeaking ? 'Hearing you' : 'Listening'
+      }
       default:
         return 'Ready'
     }
@@ -840,13 +845,10 @@
     let mcpBrief = []
 
     let pauseTimer = 0
-    let unsubscribeEvents = null
-    let pollTimer = 0
     const threadIndex = new Map() // thread id → { liveId, storedId, profile, title, kind }
 
     // Tools for the orb, in the order they happened. A leading ! marks one the safety layers refused.
     const orbTools = []
-    let approvalPoll = 0
     let approvalWait = 0
     let refusedAt = 0
 
@@ -1246,116 +1248,167 @@
       }, 600)
     }
 
+    // ── tracking: every job on this call, not only the newest one ───────────────────────────────
+    let unsubscribeEvents = null
+    let pollTimer = 0
+    let approvalPoll = 0
+
+    function activeJobs() {
+      return (state.jobs || []).filter(j => j.status === 'working')
+    }
+
+    function newestJob() {
+      const list = activeJobs()
+
+      return list.length ? list[list.length - 1] : null
+    }
+
+    // The stage and the orb read `delegation`; it points at the newest job, finished or not, so a
+    // result stays on screen. Steering and the busy check look at the active jobs instead.
+    function syncDelegationPointer() {
+      const list = state.jobs || []
+      state.delegation = list.length ? list[list.length - 1] : null
+      emit()
+    }
+
     // Work that takes a while should be audible while it happens, not only at the end. The notice
     // queue already waits for a quiet moment, so this only decides *whether* there is something to say.
-    let progressAt = 0
-    let progressCount = 0
-
     function noteProgress(d) {
       const now = harkNow()
-      if (progressCount >= GL_PROGRESS.max || now - d.startedAt < GL_PROGRESS.minAge || now - progressAt < GL_PROGRESS.gap) {
+      d.progressAt = d.progressAt || 0
+      d.progressCount = d.progressCount || 0
+      if (d.progressCount >= GL_PROGRESS.max || now - d.startedAt < GL_PROGRESS.minAge || now - d.progressAt < GL_PROGRESS.gap) {
         return
       }
-      progressAt = now
-      progressCount += 1
+      d.progressAt = now
+      d.progressCount += 1
       queueNotice(`[Hermes update] Progress only, do not repeat it word for word: ${state.agentName} is using `
         + `${d.lastTool} on “${harkClip(d.request, 90)}”, step ${d.toolCount || 1}. `
         + 'Tell the user in one short sentence what is happening now, then keep listening.')
     }
 
-    function startTracking(delegation) {
-      stopTracking()
-      progressAt = 0
-      progressCount = 0
-      const seen = { working: false }
-      approvalPoll = setInterval(() => {
-        env.rpc('approval.pending', { session_id: delegation.sessionId }, 5000)
+    // A long job that is writing an answer can say what it has so far, without pretending it is done.
+    function notePartial(d) {
+      const now = harkNow()
+      const said = String((d && d.partial) || '').trim()
+      d.partialAt = d.partialAt || 0
+      d.partialCount = d.partialCount || 0
+      if (d.partialCount >= GL_PROGRESS.partialMax || !said || said.length < 200
+        || now - d.startedAt < GL_PROGRESS.partialAge || now - d.partialAt < GL_PROGRESS.partialGap) {
+        return
+      }
+      d.partialAt = now
+      d.partialCount += 1
+      queueNotice(`[Hermes update] Progress only, not the final answer. So far: “${harkClip(said.slice(-240), 240)}”. `
+        + 'Tell the user in one short sentence what has been found so far. Do not read it out word for word, '
+        + 'and do not say it is finished.')
+    }
+
+    function handleJobEvent(event) {
+      if (!event) {
+        return
+      }
+      const job = (state.jobs || []).find(j => j.sessionId && j.sessionId === event.session_id && j.status === 'working')
+      if (!job) {
+        return
+      }
+      const payload = event.payload || {}
+
+      switch (event.type) {
+        case 'message.start':
+          job.status = 'working'
+          break
+        case 'message.delta':
+          if (typeof payload.text === 'string') {
+            job.partial = harkClip((job.partial || '') + payload.text, 6000)
+            notePartial(job)
+          }
+          break
+        case 'tool.start':
+          job.lastTool = payload.name || job.lastTool
+          job.toolCount = (job.toolCount || 0) + 1
+          orbTools.push(job.lastTool)
+          noteProgress(job)
+          break
+        case 'message.complete':
+          finishDelegation(job, payload)
+          return
+        default:
+          return
+      }
+
+      emit()
+    }
+
+    async function pollJob(job) {
+      const live = await env.rpc('session.active_list', {}, 10000)
+      const row = ((live && live.sessions) || []).find(s => s.id === job.sessionId)
+
+      if (row && GL_BUSY_STATUSES[row.status]) {
+        job.seenWorking = true
+        job.status = 'working'
+
+        return
+      }
+
+      if ((row && row.status === 'idle' && job.seenWorking) || harkNow() - job.startedAt > 20000) {
+        const history = await env.rpc('session.history', { session_id: job.sessionId }, 15000)
+        const msgs = (history && history.messages) || []
+        const probe = harkSquash(job.request).slice(0, 40)
+        let anchor = -1
+
+        msgs.forEach((m, i) => {
+          if (m.role === 'user' && harkSquash(m.text).includes(probe)) {
+            anchor = i
+          }
+        })
+
+        const reply = anchor < 0 ? null : msgs.slice(anchor + 1).filter(m => m.role === 'assistant' && harkSquash(m.text)).pop()
+
+        if (reply && (!row || row.status === 'idle')) {
+          finishDelegation(job, { text: reply.text, status: 'complete' })
+        }
+      }
+    }
+
+    // Poll as the fallback: events can be missed across reconnects, and some transports deliver only
+    // the focused session's stream.
+    function pollJobs() {
+      for (const job of activeJobs()) {
+        pollJob(job).catch(error => log('debug', `delegation poll: ${error && error.message}`))
+      }
+    }
+
+    function pollApprovals() {
+      for (const job of activeJobs()) {
+        env.rpc('approval.pending', { session_id: job.sessionId }, 5000)
           .then(reply => syncApproval((reply && reply.approvals) || []))
           .catch(() => {})
-      }, 2000)
+      }
+    }
 
-      unsubscribeEvents = env.onEvent(event => {
-        const d = state.delegation
-        if (!d || d.id !== delegation.id || !event || event.session_id !== d.sessionId) {
-          return
-        }
-
-        const payload = event.payload || {}
-
-        switch (event.type) {
-          case 'message.start':
-            seen.working = true
-            d.status = 'working'
-            break
-          case 'message.delta':
-            seen.working = true
-            if (typeof payload.text === 'string') {
-              d.partial = harkClip((d.partial || '') + payload.text, 6000)
-            }
-            break
-          case 'tool.start':
-            seen.working = true
-            d.lastTool = payload.name || d.lastTool
-            d.toolCount = (d.toolCount || 0) + 1
-            orbTools.push(d.lastTool)
-            noteProgress(d)
-            break
-          case 'message.complete':
-            finishDelegation(d, payload)
-            return
-          default:
-            return
-        }
-
-        emit()
-      })
-
-      // Poll as the fallback: events can be missed across reconnects, and some transports
-      // deliver only the focused session's stream.
-      pollTimer = window.setInterval(async () => {
-        const d = state.delegation
-        if (!d || d.id !== delegation.id || d.status === 'done' || d.status === 'failed') {
-          return
-        }
-
-        try {
-          const live = await env.rpc('session.active_list', {}, 10000)
-          const row = ((live && live.sessions) || []).find(s => s.id === d.sessionId)
-
-          if (row && GL_BUSY_STATUSES[row.status]) {
-            seen.working = true
-            d.status = 'working'
-
-            return
-          }
-
-          if ((row && row.status === 'idle' && seen.working) || harkNow() - d.startedAt > 20000) {
-            const history = await env.rpc('session.history', { session_id: d.sessionId }, 15000)
-            const msgs = (history && history.messages) || []
-            const probe = harkSquash(d.request).slice(0, 40)
-            let anchor = -1
-
-            msgs.forEach((m, i) => {
-              if (m.role === 'user' && harkSquash(m.text).includes(probe)) {
-                anchor = i
-              }
-            })
-
-            const reply = anchor < 0 ? null : msgs.slice(anchor + 1).filter(m => m.role === 'assistant' && harkSquash(m.text)).pop()
-
-            if (reply && (!row || row.status === 'idle')) {
-              finishDelegation(d, { text: reply.text, status: 'complete' })
-            }
-          }
-        } catch (error) {
-          log('debug', `delegation poll: ${error && error.message}`)
-        }
-      }, 3000)
+    // Started once per call; every job is picked up by the same listener and poller.
+    function startTracking() {
+      if (!unsubscribeEvents) {
+        unsubscribeEvents = env.onEvent(handleJobEvent)
+      }
+      if (!pollTimer) {
+        pollTimer = window.setInterval(pollJobs, 3000)
+      }
+      if (!approvalPoll) {
+        approvalPoll = window.setInterval(pollApprovals, 2000)
+      }
     }
 
     function dropApproval() {
-      if (state.delegation && state.delegation.approval) {
-        state.delegation.approval = null
+      let changed = false
+      for (const job of [...(state.jobs || []), state.delegation]) {
+        if (job && job.approval) {
+          job.approval = null
+          changed = true
+        }
+      }
+      if (changed) {
         emit()
       }
     }
@@ -1387,8 +1440,7 @@
       d.status = failed ? 'failed' : 'done'
       d.result = harkClip(text, GL_RESULT_CLIP)
       d.finishedAt = harkNow()
-      stopTracking()
-      emit()
+      syncDelegationPointer()
 
       const what = harkClip(d.request, 160)
       const outcome = interrupted
@@ -1610,19 +1662,21 @@
           return GL_SECRET_REFUSAL
         }
 
-        const previous = state.delegation
-        if (previous && previous.status === 'working' && !args.thread_id) {
-          // Never interrupt or pile on: a running job is only changed by a steer the user asked for.
+        const previous = (state.jobs || []).slice(-1)[0] || null
+        const target = await taskTarget(args, previous)
+
+        // One job per chat: a second request for the same chat would fight the first one. Another
+        // chat runs alongside, which is how the voice keeps working while it talks.
+        const clash = (state.jobs || []).find(j => j.status === 'working' && j.sessionId && j.sessionId === target.sessionId)
+        if (clash && !args.thread_id) {
           return {
             status: 'busy',
-            working_on: harkClip(previous.request, 160),
+            working_on: harkClip(clash.request, 160),
             note: routeOf('message_thread')
-              ? `Nothing was sent and the running job continues. If this changes that job, call message_thread with no thread_id. If it is separate, tell the user ${state.agentName} is busy and offer to do it next.`
-              : `Nothing was sent and the running job continues. Tell the user ${state.agentName} is busy and offer to do it next.`
+              ? `Nothing was sent and the running job continues. If this changes that job, call message_thread with no thread_id. If it is separate, send it to a new session (where new) or tell the user ${state.agentName} is busy with that chat.`
+              : `Nothing was sent and the running job continues. Tell the user ${state.agentName} is busy with that chat.`
           }
         }
-
-        const target = await taskTarget(args, previous)
 
         if (target.sessionId) {
           const live = await env.rpc('session.active_list', {}, 10000).catch(() => null)
@@ -1639,10 +1693,12 @@
         const sessionId = await submitToHermes(target.sessionId, request, target.viaComposer, target.fresh)
         const delegation = { id: nextId('d'), request, sessionId, status: 'working', lastTool: '', partial: '', result: '', startedAt: harkNow(), toolCount: 0 }
         harkEvent(env, { event: 'job.start', job: delegation.id, session: sessionId || '', args: { request, where: args.where || 'open_chat' } })
+        // Keep the last five; the stage and the tools read this list.
+        state.jobs = [...(state.jobs || []), delegation].slice(-5)
         set({ delegation })
 
         if (sessionId) {
-          startTracking(delegation)
+          startTracking()
         }
 
         item.detail = harkClip(request, 140)
@@ -1650,13 +1706,14 @@
         return { status: 'started', note: `${state.agentName} is working on it in the background. Its result will arrive as a [Hermes update] message; keep talking with the user meanwhile.` }
       },
 
-      async check_hermes() {
-        const d = state.delegation
-        if (!d) {
-          return { status: 'idle', note: 'Nothing has been delegated in this call.' }
-        }
+      async check_hermes(args) {
+        const jobs = state.jobs || []
+        const active = activeJobs()
+        const pick = args && args.job ? jobs.find(j => j.id === args.job) : null
+        const one = pick || (active.length === 1 ? active[0] : null)
 
-        return {
+        const detail = d => ({
+          job: d.id,
           status: d.status,
           request: harkClip(d.request, 200),
           seconds_running: Math.round(((d.finishedAt || harkNow()) - d.startedAt) / 1000),
@@ -1664,12 +1721,46 @@
           tools_used: d.toolCount || 0,
           partial_answer: d.status === 'working' ? harkClip(harkPlain(d.partial), 600) : undefined,
           result: d.status !== 'working' ? d.result : undefined
+        })
+
+        if (one) {
+          return detail(one)
         }
+        if (active.length > 1) {
+          return {
+            status: 'working',
+            jobs: active.map(d => ({
+              job: d.id,
+              request: harkClip(d.request, 120),
+              current_tool: d.lastTool || null,
+              seconds_running: Math.round((harkNow() - d.startedAt) / 1000)
+            })),
+            note: 'Several jobs are running. Say what each one is doing, and ask which one the user means when it matters.'
+          }
+        }
+        const last = jobs.slice(-1)[0]
+        if (!last) {
+          return { status: 'idle', note: 'Nothing has been delegated in this call.' }
+        }
+
+        return detail(last)
       },
 
-      async cancel_hermes() {
-        const d = state.delegation
-        if (!d || d.status !== 'working') {
+      async cancel_hermes(args) {
+        const active = activeJobs()
+        const d = args && args.job
+          ? (state.jobs || []).find(j => j.id === args.job && j.status === 'working')
+          : (active.length === 1 ? active[0] : null)
+
+        if (!d) {
+          if (active.length > 1) {
+            return {
+              status: 'which',
+              jobs: active.map(j => ({ job: j.id, request: harkClip(j.request, 120) })),
+              note: 'More than one job is running. Ask the user which one to stop, then call this again with its job id.'
+            }
+          }
+
           return { status: 'nothing to cancel' }
         }
 
@@ -1696,7 +1787,7 @@
           return { status: 'not_sent', note: 'Messages cannot answer an approval. Nothing was sent. Tell the user to answer it themselves.' }
         }
 
-        const job = state.delegation && state.delegation.status === 'working' ? state.delegation : null
+        const job = newestJob()
         const sessionId = args.thread_id ? await liveIdFor(args.thread_id) : job && job.sessionId
 
         if (!sessionId) {
@@ -1849,6 +1940,7 @@
       dropApproval,
       visual,
       noteProgress,
+      notePartial,
       threadIndex,
       CLIENT_TOOLS,
       mcpBrief: () => mcpBrief
@@ -2592,7 +2684,8 @@
       startedAt: 0,
       transcript: [], // { id, role: 'user'|'assistant'|'system', text, ts, final }
       activity: [], // { id, name, label, status: 'running'|'done'|'error', detail, ts }
-      delegation: null // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
+      jobs: [], // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
+      delegation: null // the newest job that is still working, for the stage and the orb
     }
     let seq = 0
     let emitQueued = false
@@ -2621,6 +2714,7 @@
         ...state,
         transcript: state.transcript.slice(),
         activity: state.activity.slice(),
+        jobs: (state.jobs || []).map(j => ({ ...j })),
         delegation: state.delegation ? { ...state.delegation } : null
       }
     }
@@ -2713,7 +2807,7 @@
     const tools = harkTools(env, store, link, wire)
     const {
       refreshBrief, stopTracking, dropApproval, answerApproval, gestureAnswered,
-      syncApproval, listenForApproval, runTool, visual, noteProgress, CLIENT_TOOLS, threadIndex, finishDelegation
+      syncApproval, listenForApproval, runTool, visual, noteProgress, notePartial, CLIENT_TOOLS, threadIndex, finishDelegation
     } = tools
     // Every factory reaches the others through wire, and only through wire.
     wire.send = link.send
@@ -2861,7 +2955,7 @@
       gestureAnswered,
       _test: {
         syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
-        queueNotice, flushNotices, finishDelegation, noteProgress, progress: GL_PROGRESS
+        queueNotice, flushNotices, finishDelegation, noteProgress, notePartial, progress: GL_PROGRESS
       }
     }
   }

@@ -505,9 +505,13 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
             ["request"]),
         _fn("check_hermes",
             "Progress of the work Hermes is doing for this call: running or finished, the tool it is "
-            "using, and any partial answer. Use when the user asks how it is going."),
+            "using, and any partial answer. Use when the user asks how it is going. With more than one "
+            "job running, call it without job to list them.",
+            {"job": {**_S, "description": "Job id from the list, only to look at one job."}}, where="client"),
         _fn("cancel_hermes", "Stop the request Hermes is working on for this call. Only when the user wants it stopped with "
-                                "nothing in its place. For a change of plan use message_thread, which keeps it running."),
+                                "nothing in its place. For a change of plan use message_thread, which keeps it running. "
+                                "With more than one job running, pass the job id the user means.",
+            {"job": {**_S, "description": "Job id from check_hermes. Omit when only one job is running."}}, where="client"),
     ]
     if settings.get("thread_control", True):
         tools += [
@@ -649,6 +653,7 @@ the update says so. If it asks a question, ask the user, then send their reply t
 - To monitor work, use list_threads and read_thread and report progress in a sentence or two. \
 Change another thread (message_thread, stop_thread, steer_subagent) only when the user asked. \
 Messages tagged "[Hermes update]" or "[System]" come from the app, not from the user.
+- Several jobs can run at once, each on its own chat. When the user asks how things are going, say what each running job is doing in one line. A change of mind about one of them means steering that one.
 - While Hermes is working for this call, a change of mind ("actually", "change of plan", "make it \
 X instead") means steer it: call message_thread with no thread_id. Never restart the job, and only \
 call cancel_hermes when the user wants it stopped with nothing in its place.

@@ -35,6 +35,8 @@ without calling the tool, it is nudged once to follow through.
 
 The voice decides where each task runs. Work related to the chat you started the call from goes in that chat, and unrelated work starts a new session. A follow-up stays with the last task, and a change of mind while it runs steers it. If it can't tell, it uses the chat the call started from.
 
+Several jobs can run at once, each on its own chat: a second request for a chat that is already working is refused (steer it instead), while a request for another chat runs alongside. The stage says how many are running, and `check_hermes` lists them; `cancel_hermes` takes the job id when more than one is live.
+
 ## Approvals on a call
 
 When a job needs permission, the voice tells you what it wants to do and Approve and Deny buttons appear on the call. Hermes' approval system still decides what needs asking, and the voice model has no way to answer. Turn on `voice_approval` to answer hands-free by saying "approve" or "deny": the plugin matches your whole utterance on the microphone transcript, ignores it while the voice is speaking, and approves once only. Use headphones with it.

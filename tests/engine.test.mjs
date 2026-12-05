@@ -903,11 +903,64 @@ test('with no project folder the new session is created the way it always was', 
   await t.engine.stop()
 })
 
+test('the stage says how many jobs are running', () => {
+  const { harkPhaseLabel } = loadEngine()
+  const job = { status: 'working' }
+  assert.equal(harkPhaseLabel({ phase: 'live', jobs: [job, job] }), '2 jobs running')
+  assert.equal(harkPhaseLabel({ phase: 'live', jobs: [job], delegation: { status: 'working' }, agentName: 'Hermes' }), 'Hermes is working')
+  assert.equal(harkPhaseLabel({ phase: 'ending', jobs: [job] }), 'Ending…')
+})
+
 test('harkPlain strips markdown for speech', () => {
   const { harkPlain } = loadEngine()
   assert.equal(harkPlain('## Done\n- **one** `two`\n[link](http://x)'), 'Done • one two link')
 })
 
+test('two jobs run at once on different chats and are reported separately', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  const a = await call(s, 'ask_hermes', { request: 'watch the server', where: 'new' })
+  const b = await call(s, 'ask_hermes', { request: 'draft the email', where: 'new' })
+  assert.equal(a.status, 'started')
+  assert.equal(b.status, 'started')
+
+  const snap = t.engine.snapshot()
+  const working = snap.jobs.filter(j => j.status === 'working')
+  assert.equal(working.length, 2, 'both jobs are tracked')
+
+  const list = await call(s, 'check_hermes', {})
+  assert.equal(list.status, 'working')
+  assert.equal(list.jobs.length, 2)
+
+  t.gateway.emit(working[0].sessionId, 'message.complete', { text: 'the server is green', status: 'complete' })
+  const after = t.engine.snapshot()
+  assert.equal(after.jobs.filter(j => j.status === 'working').length, 1, 'the other keeps running')
+  assert.equal(after.delegation.request, 'draft the email', 'the stage shows the newest job')
+  await t.engine.stop()
+})
+
+test('cancelling one job leaves the other running', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  await call(s, 'ask_hermes', { request: 'watch the server', where: 'new' })
+  await call(s, 'ask_hermes', { request: 'draft the email', where: 'new' })
+  const jobs = t.engine.snapshot().jobs.filter(j => j.status === 'working')
+
+  const which = await call(s, 'cancel_hermes', {})
+  assert.equal(which.status, 'which')
+  assert.equal(which.jobs.length, 2)
+
+  const stopped = await call(s, 'cancel_hermes', { job: jobs[0].id })
+  assert.equal(stopped.status, 'stopped')
+  const interrupts = t.gateway.calls.filter(c => c.method === 'session.interrupt')
+  assert.deepEqual(interrupts.map(c => c.params.session_id), [jobs[0].sessionId])
+  assert.equal(t.engine.snapshot().jobs.filter(j => j.status === 'working').length, 1)
+  await t.engine.stop()
+})
 let failed = 0
 for (const t of tests) {
   try {
@@ -926,3 +979,4 @@ if (process.env.GLIVE_LIVE === '1') {
 
 console.log(failed ? `${failed} failed` : `${tests.length} passed`)
 process.exit(failed ? 1 : 0)
+
