@@ -1107,6 +1107,7 @@
         event: 'tool.end',
         tool: name,
         status: result && result.refused ? 'refused' : result && result.error ? 'error' : 'ok',
+        detail: result && result.error ? harkClip(String(result.error), 200) : undefined,
         ms: harkNow() - startedAt,
         job: (state.delegation && state.delegation.id) || ''
       })

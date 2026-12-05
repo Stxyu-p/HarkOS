@@ -540,7 +540,8 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
             _fn("read_thread",
                 "Read the latest messages and tool activity of one thread so you can report its "
                 "progress. Summarise for speech; do not read it out verbatim.",
-                {"thread_id": {**_S, "description": "Thread id from list_threads."},
+                {"thread_id": {**_S, "description": "A thread id from list_threads, or a job id from "
+                                                     "check_hermes. Never a project name, a chat title or a person."},
                  "messages": {"type": "INTEGER", "description": "How many recent messages (default 8)."}},
                 ["thread_id"]),
             _fn("message_thread",

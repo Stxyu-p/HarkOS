@@ -456,6 +456,11 @@ def test_the_journal_splits_running_from_finished_and_drops_the_old(home, core):
     assert [job["job"] for job in out["running"]] == ["d2"]
 
 
+def test_the_tool_descriptions_name_the_id_they_take(home, core):
+    tools = {t["declaration"]["name"]: t["declaration"] for t in core.tool_catalog(core.load_settings())}
+    assert "job id from check_hermes" in tools["read_thread"]["parameters"]["properties"]["thread_id"]["description"]
+
+
 def test_the_event_log_is_trimmed_when_it_grows(home, core):
     path = home.path / "hark" / "events.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)

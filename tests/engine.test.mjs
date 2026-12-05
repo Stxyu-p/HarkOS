@@ -528,6 +528,19 @@ test('check_hermes hands back the thread id for each job', async () => {
   await t.engine.stop()
 })
 
+test('a failed tool says why in the event log', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const { runTool } = t.engine._test
+  await runTool({ id: 'x1', name: 'read_thread', args: { thread_id: 'nope' } })
+  await tick(10)
+  const end = t.logs.filter(row => row && row.event === 'tool.end' && row.tool === 'read_thread').at(-1)
+  assert.equal(end.status, 'error')
+  assert.match(end.detail, /No thread called/)
+  await t.engine.stop()
+})
+
 test('a job that finishes twice writes one job.end', async () => {
   installBrowserFakes()
   const t = makeEngine()
