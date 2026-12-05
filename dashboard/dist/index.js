@@ -818,33 +818,13 @@
     return { draw }
   }
 
-  function createGeminiLiveEngine(env) {
-    const listeners = new Set()
-    const state = {
-      phase: 'idle', // idle | connecting | live | reconnecting | ending | error
-      error: '',
-      muted: false,
-      pausedUntil: 0,
-      modelSpeaking: false,
-      userSpeaking: false,
-      model: '',
-      voice: '',
-      persona: '',
-      personaLabel: '',
-      agentName: 'Hermes', // this profile's display name, from the backend
-      startedAt: 0,
-      transcript: [], // { id, role: 'user'|'assistant'|'system', text, ts, final }
-      activity: [], // { id, name, label, status: 'running'|'done'|'error', detail, ts }
-      delegation: null // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
-    }
+  // ── audio: the microphone, the speaker, and their levels ────────────────────────────────────────
 
-    let ws = null
-    let wsGen = 0
-    let session = null // last /session response
-    let resumeHandle = ''
-    let reconnecting = false
-    let reconnectAttempts = 0
-    let ending = false
+  function harkAudio(env, store, wire) {
+    const { state, set } = store
+    const send = frame => wire.send(frame)
+    const live = () => Boolean(wire.live && wire.live())
+
     let micStream = null
     let micCtx = null
     let micNode = null
@@ -860,125 +840,7 @@
     // Background level the mic settles to (fans, music, a fake test device). "The user is talking"
     // means clearly above it, so steady noise cannot hold updates back.
     let noiseFloor = 0.01
-    let noticesSince = 0
     let lastModelAudioAt = 0
-    let turnOpen = false
-    // The profile's MCP tools as Hermes sees them (tools.show + mcp.servers.status), refreshed at
-    // call start and on list_mcp_tools; also baked into the call's instructions so it knows them.
-    let mcpCache = null
-    let mcpBrief = []
-    // Follow-through guard: what the model said this turn, whether it called a tool, and whether
-    // it was already nudged since the user last spoke (one nudge per user turn, never a loop).
-    let turnSpeech = ''
-    let turnTools = 0
-    let nudged = false
-    const pendingNotices = []
-    let noticeTimer = 0
-    let pauseTimer = 0
-    let unsubscribeEvents = null
-    let pollTimer = 0
-    let seq = 0
-    let pendingSwap = null // { persona, voice } — reconnect after the current answer
-    let endAfterTurn = false
-    let endRequestedAt = 0
-    let goodbyeNudged = false
-    let quotaStep = 0
-    let noSearch = false
-    let freshContext = {}
-    const threadIndex = new Map() // thread id → { liveId, storedId, profile, title, kind }
-
-    // ── state plumbing ───────────────────────────────────────────────────────────────────────────
-
-    let emitQueued = false
-
-    function emit() {
-      if (emitQueued) {
-        return
-      }
-
-      emitQueued = true
-      Promise.resolve().then(() => {
-        emitQueued = false
-        const snap = snapshot()
-        listeners.forEach(fn => {
-          try {
-            fn(snap)
-          } catch (error) {
-            log('warn', `listener failed: ${error}`)
-          }
-        })
-      })
-    }
-
-    function snapshot() {
-      return {
-        ...state,
-        transcript: state.transcript.slice(),
-        activity: state.activity.slice(),
-        delegation: state.delegation ? { ...state.delegation } : null
-      }
-    }
-
-    function set(patch) {
-      Object.assign(state, patch)
-      emit()
-    }
-
-    function log(level, message) {
-      if (env.log) {
-        env.log(level, message)
-      }
-    }
-
-    function addTranscript(role, text, final) {
-      const clean = String(text || '')
-      const last = state.transcript[state.transcript.length - 1]
-
-      if (last && last.role === role && !last.final) {
-        last.text += clean
-        last.final = Boolean(final)
-        last.ts = harkNow()
-      } else if (clean.trim()) {
-        state.transcript.push({ id: `t${(seq += 1)}`, role, text: clean, ts: harkNow(), final: Boolean(final) })
-
-        if (state.transcript.length > GL_MAX_TRANSCRIPT) {
-          state.transcript.splice(0, state.transcript.length - GL_MAX_TRANSCRIPT)
-        }
-      }
-
-      emit()
-    }
-
-    function sealTranscript(role) {
-      const last = state.transcript[state.transcript.length - 1]
-
-      if (last && (!role || last.role === role)) {
-        last.final = true
-      }
-    }
-
-    function addActivity(name, label, status, detail) {
-      const item = { id: `a${(seq += 1)}`, name, label, status, detail: detail || '', ts: harkNow() }
-      state.activity.push(item)
-
-      if (state.activity.length > GL_MAX_ACTIVITY) {
-        state.activity.splice(0, state.activity.length - GL_MAX_ACTIVITY)
-      }
-
-      emit()
-
-      return item
-    }
-
-    function finishActivity(item, status, detail) {
-      item.status = status
-      if (detail !== undefined) {
-        item.detail = detail
-      }
-      emit()
-    }
-
-    // ── audio out ────────────────────────────────────────────────────────────────────────────────
 
     function ensureOutput() {
       if (outCtx) {
@@ -1018,7 +880,9 @@
 
         if (!playing.size) {
           set({ modelSpeaking: false })
-          scheduleNotices(450)
+          if (wire.scheduleNotices) {
+            wire.scheduleNotices(450)
+          }
         }
       }
       lastModelAudioAt = harkNow()
@@ -1043,8 +907,6 @@
         set({ modelSpeaking: false })
       }
     }
-
-    // ── audio in ─────────────────────────────────────────────────────────────────────────────────
 
     async function startMic() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1078,7 +940,7 @@
           lastUserVoiceAt = harkNow()
         }
 
-        if (state.muted || !ws || ws.readyState !== 1 || state.phase !== 'live') {
+        if (state.muted || !live() || state.phase !== 'live') {
           return
         }
 
@@ -1122,24 +984,6 @@
       inLevel = 0
     }
 
-    // Tools for the orb, in the order they happened. A leading ! marks one the safety layers refused.
-    const orbTools = []
-    let voiceApproval = false
-    let approvalPoll = 0
-    let approvalWait = 0
-    let refusedAt = 0
-
-    function visual() {
-      const d = state.delegation
-      const working = Boolean(d && d.status === 'working')
-      const active = state.phase === 'live' && (working || Date.now() - refusedAt < 5500)
-      if (!active) {
-        orbTools.length = 0 // the orb is a clean sphere again, ready for the next job
-      }
-
-      return { working: active, tools: orbTools.length, names: orbTools.slice(-6) }
-    }
-
     function levels() {
       let out = 0
 
@@ -1157,6 +1001,222 @@
       }
 
       return { input: state.muted ? 0 : Math.min(1, inLevel * 4), output: Math.min(1, out * 3) }
+    }
+
+    // The mic and the speakers need the click's user activation: start both in one go.
+    async function begin() {
+      ensureOutput()
+      await outCtx.resume()
+      await startMic()
+    }
+
+    // What the notice queue needs to know about speaking, without reaching into the device state.
+    function clock() {
+      return { playing: playing.size, lastAudioAt: lastModelAudioAt, lastUserVoiceAt }
+    }
+
+    function idle() {
+      return !playing.size || !outCtx || outCtx.currentTime >= playHead
+    }
+
+    function teardown() {
+      stopMic()
+      flushPlayback()
+
+      if (outCtx) {
+        outCtx.close().catch(() => undefined)
+        outCtx = outGain = outAnalyser = null
+      }
+    }
+
+    return { begin, playPcm, flushPlayback, levels, clock, idle, teardown, ensureOutput, startMic, stopMic }
+  }
+
+  // ── store: the one place the call's state lives ─────────────────────────────────────────────────
+
+  function harkStore(env) {
+    const listeners = new Set()
+    const state = {
+      phase: 'idle', // idle | connecting | live | reconnecting | ending | error
+      error: '',
+      muted: false,
+      pausedUntil: 0,
+      modelSpeaking: false,
+      userSpeaking: false,
+      model: '',
+      voice: '',
+      persona: '',
+      personaLabel: '',
+      agentName: 'Hermes', // this profile's display name, from the backend
+      startedAt: 0,
+      transcript: [], // { id, role: 'user'|'assistant'|'system', text, ts, final }
+      activity: [], // { id, name, label, status: 'running'|'done'|'error', detail, ts }
+      delegation: null // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
+    }
+    let seq = 0
+    let emitQueued = false
+
+    function emit() {
+      if (emitQueued) {
+        return
+      }
+
+      emitQueued = true
+      Promise.resolve().then(() => {
+        emitQueued = false
+        const snap = snapshot()
+        listeners.forEach(fn => {
+          try {
+            fn(snap)
+          } catch (error) {
+            log('warn', `listener failed: ${error}`)
+          }
+        })
+      })
+    }
+
+    function snapshot() {
+      return {
+        ...state,
+        transcript: state.transcript.slice(),
+        activity: state.activity.slice(),
+        delegation: state.delegation ? { ...state.delegation } : null
+      }
+    }
+
+    function set(patch) {
+      Object.assign(state, patch)
+      emit()
+    }
+
+    function log(level, message) {
+      if (env.log) {
+        env.log(level, message)
+      }
+    }
+
+    function nextId(prefix) {
+      seq += 1
+
+      return `${prefix}${seq}`
+    }
+
+    function addTranscript(role, text, final) {
+      const clean = String(text || '')
+      const last = state.transcript[state.transcript.length - 1]
+
+      if (last && last.role === role && !last.final) {
+        last.text += clean
+        last.final = Boolean(final)
+        last.ts = harkNow()
+      } else if (clean.trim()) {
+        state.transcript.push({ id: nextId('t'), role, text: clean, ts: harkNow(), final: Boolean(final) })
+
+        if (state.transcript.length > GL_MAX_TRANSCRIPT) {
+          state.transcript.splice(0, state.transcript.length - GL_MAX_TRANSCRIPT)
+        }
+      }
+
+      emit()
+    }
+
+    function sealTranscript(role) {
+      const last = state.transcript[state.transcript.length - 1]
+
+      if (last && (!role || last.role === role)) {
+        last.final = true
+      }
+    }
+
+    function addActivity(name, label, status, detail) {
+      const item = { id: nextId('a'), name, label, status, detail: detail || '', ts: harkNow() }
+      state.activity.push(item)
+
+      if (state.activity.length > GL_MAX_ACTIVITY) {
+        state.activity.splice(0, state.activity.length - GL_MAX_ACTIVITY)
+      }
+
+      emit()
+
+      return item
+    }
+
+    function finishActivity(item, status, detail) {
+      item.status = status
+      if (detail !== undefined) {
+        item.detail = detail
+      }
+      emit()
+    }
+
+    function subscribe(fn) {
+      listeners.add(fn)
+      fn(snapshot())
+
+      return () => listeners.delete(fn)
+    }
+
+    return { state, set, emit, snapshot, log, nextId, addTranscript, sealTranscript, addActivity, finishActivity, subscribe }
+  }
+
+  function createGeminiLiveEngine(env) {
+    const store = harkStore(env)
+    const wire = {}
+    const audio = harkAudio(env, store, wire)
+    const { state, set, emit, snapshot, log, nextId, addTranscript, sealTranscript, addActivity, finishActivity, subscribe } = store
+    const { playPcm, flushPlayback, levels, clock, idle: audioIdle, teardown: teardownAudio } = audio
+    // The audio factory talks to the socket through these; they are wired here, before any frame flows.
+    wire.send = frame => send(frame)
+    wire.live = () => Boolean(ws && ws.readyState === 1)
+    wire.scheduleNotices = delay => scheduleNotices(delay)
+    let ws = null
+    let wsGen = 0
+    let session = null // last /session response
+    let resumeHandle = ''
+    let reconnecting = false
+    let reconnectAttempts = 0
+    let ending = false
+    let noticesSince = 0
+    let turnOpen = false
+    // The profile's MCP tools as Hermes sees them (tools.show + mcp.servers.status), refreshed at
+    // call start and on list_mcp_tools; also baked into the call's instructions so it knows them.
+    let mcpCache = null
+    let mcpBrief = []
+    // Follow-through guard: what the model said this turn, whether it called a tool, and whether
+    // it was already nudged since the user last spoke (one nudge per user turn, never a loop).
+    let turnSpeech = ''
+    let turnTools = 0
+    let nudged = false
+    const pendingNotices = []
+    let noticeTimer = 0
+    let pauseTimer = 0
+    let unsubscribeEvents = null
+    let pollTimer = 0
+    let pendingSwap = null // { persona, voice } — reconnect after the current answer
+    let endAfterTurn = false
+    let endRequestedAt = 0
+    let goodbyeNudged = false
+    let quotaStep = 0
+    let noSearch = false
+    let freshContext = {}
+    const threadIndex = new Map() // thread id → { liveId, storedId, profile, title, kind }
+
+    // Tools for the orb, in the order they happened. A leading ! marks one the safety layers refused.
+    const orbTools = []
+    let voiceApproval = false
+    let approvalPoll = 0
+    let approvalWait = 0
+    let refusedAt = 0
+
+    function visual() {
+      const d = state.delegation
+      const working = Boolean(d && d.status === 'working')
+      const active = state.phase === 'live' && (working || Date.now() - refusedAt < 5500)
+      if (!active) {
+        orbTools.length = 0 // the orb is a clean sphere again, ready for the next job
+      }
+
+      return { working: active, tools: orbTools.length, names: orbTools.slice(-6) }
     }
 
     // ── socket ───────────────────────────────────────────────────────────────────────────────────
@@ -1330,7 +1390,7 @@
     // The default setup can be over a free key's quota when a lighter one is not: drop Search, then
     // fall back to the 2.5 model. Only before Gemini has spoken, so a live call never changes silently.
     function recoverFromQuota() {
-      if (lastModelAudioAt >= state.startedAt || quotaStep >= 2 || ending) {
+      if (clock().lastAudioAt >= state.startedAt || quotaStep >= 2 || ending) {
         return false
       }
       quotaStep += 1
@@ -1483,10 +1543,10 @@
         if (state.userSpeaking) {
           set({ userSpeaking: false })
         }
-        scheduleNotices(playing.size ? 0 : 350)
+        scheduleNotices(clock().playing ? 0 : 350)
         checkFollowThrough()
 
-        if (endAfterTurn && !goodbyeNudged && lastModelAudioAt < endRequestedAt - 4000) {
+        if (endAfterTurn && !goodbyeNudged && clock().lastAudioAt < endRequestedAt - 4000) {
           // The model hung up without speaking: give it one turn to say goodbye (the timer still ends it).
           goodbyeNudged = true
           send({ realtimeInput: { text: '[System] Say a short goodbye out loud now.' } })
@@ -1530,7 +1590,7 @@
 
     function afterPlayback(fn) {
       const wait = () => {
-        if (!playing.size || !outCtx || outCtx.currentTime >= playHead) {
+        if (audioIdle()) {
           fn()
         } else {
           window.setTimeout(wait, 150)
@@ -1568,10 +1628,11 @@
       }
 
       const now = harkNow()
-      const modelBusy = turnOpen || playing.size > 0 || now - lastModelAudioAt < 600
+      const speaking = clock()
+      const modelBusy = turnOpen || speaking.playing > 0 || now - speaking.lastAudioAt < 600
       // After 8 s an update stops waiting for the user to go quiet (a noisy room never does); it
       // still never talks over the model.
-      const userBusy = now - noticesSince < 8000 && (state.userSpeaking || now - lastUserVoiceAt < 900)
+      const userBusy = now - noticesSince < 8000 && (state.userSpeaking || now - speaking.lastUserVoiceAt < 900)
 
       if (modelBusy || userBusy) {
         scheduleNotices(500)
@@ -2285,7 +2346,7 @@
         }
 
         const sessionId = await submitToHermes(target.sessionId, request, target.viaComposer, target.fresh)
-        const delegation = { id: `d${(seq += 1)}`, request, sessionId, status: 'working', lastTool: '', partial: '', result: '', startedAt: harkNow(), toolCount: 0 }
+        const delegation = { id: nextId('d'), request, sessionId, status: 'working', lastTool: '', partial: '', result: '', startedAt: harkNow(), toolCount: 0 }
         set({ delegation })
 
         if (sessionId) {
@@ -2480,8 +2541,7 @@
     }
 
     function teardown() {
-      stopMic()
-      flushPlayback()
+      teardownAudio()
 
       if (ws) {
         try {
@@ -2490,11 +2550,6 @@
           // ignore
         }
         ws = null
-      }
-
-      if (outCtx) {
-        outCtx.close().catch(() => undefined)
-        outCtx = outGain = outAnalyser = null
       }
 
       if (noticeTimer) {
@@ -2539,9 +2594,7 @@
 
       try {
         // The mic prompt and the AudioContexts need the click's user activation: start them first.
-        ensureOutput()
-        await outCtx.resume()
-        await startMic()
+        await audio.begin()
         const [context] = await Promise.all([
           env.chatContext ? env.chatContext().catch(() => ({})) : {},
           loadMcpCatalog(true)
@@ -2627,13 +2680,6 @@
       nudged = false
 
       return send({ realtimeInput: { text: clean } })
-    }
-
-    function subscribe(fn) {
-      listeners.add(fn)
-      fn(snapshot())
-
-      return () => listeners.delete(fn)
     }
 
     return {
