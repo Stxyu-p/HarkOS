@@ -121,6 +121,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "memory_project": "default",
     "memory_provider": "auto",
     "tool_earcon": True,
+    "tool_queue": True,
+    "tool_queue_depth": 8,
     "adaptive_endpointing": True,
     # A live persona ships as data, not as a code path: edit or delete it like any other.
     "custom_personas": {"mika": "You are Mika, a sharp, warm, Thai-first voice on a live call. "
@@ -136,7 +138,8 @@ MEMORY_PROVIDERS = ("auto", "native", "memcore", "off")
 WRITABLE = ("model", "voice", "persona", "custom_instructions", "custom_personas", "google_search",
             "thread_control", "system_checks", "readonly_shell", "mcp_tools", "phone_tools",
             "turn_detection", "share_chat_context", "voice_approval", "project_root",
-            "memory_project", "memory_provider", "readonly_reviewer_model", "tool_earcon", "adaptive_endpointing")
+            "memory_project", "memory_provider", "readonly_reviewer_model", "tool_earcon",
+            "tool_queue", "tool_queue_depth", "adaptive_endpointing")
 
 
 def _home() -> Path:
@@ -183,6 +186,8 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"memory_provider must be one of {', '.join(MEMORY_PROVIDERS)}")
         if key == "turn_detection" and value not in TURN_DETECTION:
             raise ValueError(f"turn_detection must be one of {', '.join(TURN_DETECTION)}")
+        if key == "tool_queue_depth" and not 1 <= int(value) <= 32:
+            raise ValueError("tool_queue_depth must be 1-32")
         clean[key] = value
 
     from hermes_cli.config import load_config_readonly, save_config
@@ -661,6 +666,7 @@ the update says so. If it asks a question, ask the user, then send their reply t
 Change another thread (message_thread, stop_thread, steer_subagent) only when the user asked. \
 Messages tagged "[Hermes update]" or "[System]" come from the app, not from the user.
 - Several jobs can run at once, each on its own chat. When the user asks how things are going, say what each running job is doing in one line. A change of mind about one of them means steering that one.
+- Your own tool calls run one at a time, in the order you make them: anything you call while another is still running waits its turn. So a check made right after a request sees that request. If a call waits a while, say it is queued, not failed.
 - While Hermes is working for this call, a change of mind ("actually", "change of plan", "make it \
 X instead") means steer it: call message_thread with no thread_id. Never restart the job, and only \
 call cancel_hermes when the user wants it stopped with nothing in its place.
@@ -848,6 +854,8 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
             "voice_approval": bool(settings.get("voice_approval")), "tools": routes,
             "project_root": str(settings.get("project_root") or ""),
             "tool_earcon": bool(settings.get("tool_earcon", True)),
+            "tool_queue": bool(settings.get("tool_queue", True)),
+            "tool_queue_depth": int(settings.get("tool_queue_depth") or 8),
             "expires_at": _iso(expires), "resumed": bool(handle)}
 
 

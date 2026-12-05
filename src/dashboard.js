@@ -289,6 +289,9 @@
             d.result ? h('div', { className: 'hark-card__result' }, d.result) : null
           )
         : null,
+      props.call.toolQueue && props.call.toolQueue.depth
+        ? h('div', { className: 'hark-dim' }, `${props.call.toolQueue.depth} tool call${props.call.toolQueue.depth === 1 ? '' : 's'} queued: ${props.call.toolQueue.waiting.join(', ')}`)
+        : null,
       items.length
         ? items.map(a =>
             h(
@@ -454,6 +457,23 @@
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolEarcon, onChange: e => void send('/settings', { tool_earcon: e.target.checked }) }),
           ' Tool blip'
+        ),
+        h('label', null,
+          h('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolQueue, onChange: e => void send('/settings', { tool_queue: e.target.checked }) }),
+          ' Tool queue'
+        ),
+        h('label', null,
+          'Depth ',
+          h('input', {
+            type: 'number', min: 1, max: 32,
+            disabled: !model.ready || !model.toolQueue,
+            defaultValue: model.toolQueueDepth,
+            onBlur: e => {
+              const depth = Math.max(1, Math.min(32, Math.round(Number(e.target.value) || 8)))
+              e.target.value = depth
+              void send('/settings', { tool_queue_depth: depth })
+            }
+          })
         ),
         h('label', null,
           h('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),

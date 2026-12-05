@@ -392,6 +392,105 @@ test('a cancelled tool call gets no reply', async () => {
   await t.engine.stop()
 })
 
+// A gateway whose session.active_list waits until the test opens the gate.
+function slowGateway() {
+  const gateway = fakeGateway()
+  const base = gateway.rpc
+  let open
+  const gate = new Promise(resolve => { open = resolve })
+  gateway.rpc = async (method, params, timeout) => {
+    if (method === 'session.active_list') {
+      await gate
+    }
+
+    return base(method, params, timeout)
+  }
+  gateway.open = () => open()
+
+  return gateway
+}
+
+test('tool calls run one at a time, in the order they were made', async () => {
+  installBrowserFakes()
+  const gateway = slowGateway()
+  const t = makeEngine({ gateway })
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  s.serve({ toolCall: { functionCalls: [
+    { id: 'slow', name: 'list_threads', args: {} },
+    { id: 'next', name: 'check_hermes', args: {} }
+  ] } })
+  await tick(10)
+  assert.deepEqual(t.engine.snapshot().toolQueue, { running: true, depth: 1, waiting: ['check_hermes'] })
+  assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'next'), 'the second call waits')
+  gateway.open()
+  await tick(30)
+  const ids = s.sent.filter(f => f.toolResponse).map(f => f.toolResponse.functionResponses[0].id)
+  assert.deepEqual(ids, ['slow', 'next'])
+  assert.deepEqual(t.engine.snapshot().toolQueue, { running: false, depth: 0, waiting: [] })
+  await t.engine.stop()
+})
+
+test('a call that arrives with the queue full is refused, not run', async () => {
+  installBrowserFakes()
+  const gateway = slowGateway()
+  const t = makeEngine({ gateway, sessionExtras: { tool_queue_depth: 1 } })
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  s.serve({ toolCall: { functionCalls: [
+    { id: 'slow', name: 'list_threads', args: {} },
+    { id: 'held', name: 'check_hermes', args: {} },
+    { id: 'over', name: 'list_subagents', args: {} }
+  ] } })
+  await tick(10)
+  const over = s.sent.find(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'over')
+  assert.match(over.toolResponse.functionResponses[0].response.error, /queue is full/)
+  assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'held'))
+  gateway.open()
+  await tick(30)
+  assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'over' && !f.toolResponse.functionResponses[0].response.error))
+  await t.engine.stop()
+})
+
+test('a cancelled call leaves the queue before it starts', async () => {
+  installBrowserFakes()
+  const gateway = slowGateway()
+  const t = makeEngine({ gateway })
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  s.serve({ toolCall: { functionCalls: [
+    { id: 'slow', name: 'list_threads', args: {} },
+    { id: 'gone', name: 'check_hermes', args: {} }
+  ] } })
+  await tick(10)
+  s.serve({ toolCallCancellation: { ids: ['gone'] } })
+  await tick(5)
+  assert.deepEqual(t.engine.snapshot().toolQueue, { running: true, depth: 0, waiting: [] })
+  gateway.open()
+  await tick(30)
+  assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'gone'))
+  await t.engine.stop()
+})
+
+test('with the queue off, calls run at once', async () => {
+  installBrowserFakes()
+  const gateway = slowGateway()
+  const t = makeEngine({ gateway, sessionExtras: { tool_queue: false } })
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  s.serve({ toolCall: { functionCalls: [
+    { id: 'slow', name: 'list_threads', args: {} },
+    { id: 'fast', name: 'check_hermes', args: {} }
+  ] } })
+  await tick(30)
+  const fast = s.sent.find(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'fast')
+  assert.ok(fast, 'the second call does not wait')
+  assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'slow'))
+  gateway.open()
+  await tick(30)
+  await t.engine.stop()
+})
+
 test('goAway resumes on a fresh token carrying the resumption handle', async () => {
   installBrowserFakes()
   const t = makeEngine()

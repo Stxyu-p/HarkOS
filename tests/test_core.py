@@ -414,3 +414,18 @@ def test_tool_earcon_is_a_setting_the_session_reports(home, core, monkeypatch):
     monkeypatch.setattr(core, "load_settings",
                         lambda: {**core.DEFAULT_SETTINGS, "tool_earcon": False})
     assert core.create_session({})["tool_earcon"] is False
+
+
+def test_tool_queue_is_a_setting_the_session_reports(home, core, monkeypatch):
+    home.write(env="GEMINI_LIVE_API_KEY=sk-test-123\n")
+    _stub_google(core, monkeypatch)
+
+    session = core.create_session({})
+    assert session["tool_queue"] is True
+    assert session["tool_queue_depth"] == 8
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "tool_queue": False, "tool_queue_depth": 3})
+    session = core.create_session({})
+    assert session["tool_queue"] is False
+    assert session["tool_queue_depth"] == 3
+    assert "run one at a time" in core._POLICY

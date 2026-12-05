@@ -470,6 +470,9 @@ function Activity({ call }) {
             ]
           })
         : null,
+      call && call.toolQueue && call.toolQueue.depth
+        ? jsx('div', { className: 'hark-dim', children: `${call.toolQueue.depth} tool call${call.toolQueue.depth === 1 ? '' : 's'} queued: ${call.toolQueue.waiting.join(', ')}` })
+        : null,
       items.length
         ? items.map(a =>
             jsxs(
@@ -705,6 +708,23 @@ function SettingsPanel({ status, onChanged }) {
           jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolEarcon, onChange: e => void send('/settings', { tool_earcon: e.target.checked }) }),
             ' Tool blip'
+          ] }),
+          jsxs('label', { children: [
+            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolQueue, onChange: e => void send('/settings', { tool_queue: e.target.checked }) }),
+            ' Tool queue'
+          ] }),
+          jsxs('label', { children: [
+            'Depth ',
+            jsx('input', {
+              type: 'number', min: 1, max: 32,
+              disabled: !model.ready || !model.toolQueue,
+              defaultValue: model.toolQueueDepth,
+              onBlur: e => {
+                const depth = Math.max(1, Math.min(32, Math.round(Number(e.target.value) || 8)))
+                e.target.value = depth
+                void send('/settings', { tool_queue_depth: depth })
+              }
+            })
           ] }),
           jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),

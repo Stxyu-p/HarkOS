@@ -169,6 +169,8 @@ function harkSettingsModel(status) {
     custom,
     names: Object.keys(custom),
     toolEarcon: settings.tool_earcon !== false,
+    toolQueue: settings.tool_queue !== false,
+    toolQueueDepth: Number(settings.tool_queue_depth) || 8,
     adaptiveEndpointing: settings.adaptive_endpointing !== false,
     line: memory
       ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
@@ -953,6 +955,87 @@ function harkTools(env, store, link, wire) {
   // ── tools ────────────────────────────────────────────────────────────────────────────────────
 
   const cancelledCalls = new Set()
+
+  // ── tool queue ───────────────────────────────────────────────────────────────────────────────
+  // Gemini sends several calls in one frame and more while one runs. Running them in arrival
+  // order is what makes a check made right after a request see it.
+  const toolQueue = []
+  let toolRunning = false
+
+  function queueConfig() {
+    const cfg = (sessionInfo && sessionInfo()) || {}
+    const depth = Number(cfg.tool_queue_depth)
+
+    return { on: cfg.tool_queue !== false, max: depth > 0 ? Math.floor(depth) : 8 }
+  }
+
+  function queueSnapshot() {
+    return { running: toolRunning, depth: toolQueue.length, waiting: toolQueue.map(c => c.name) }
+  }
+
+  function queueChanged() {
+    set({ toolQueue: queueSnapshot() })
+  }
+
+  function enqueueTool(call) {
+    const { on, max } = queueConfig()
+
+    if (!on) {
+      void runTool(call)
+
+      return
+    }
+
+    if (toolQueue.length >= max) {
+      harkEvent(env, { event: 'tool.queued', tool: call.name, status: 'refused', depth: toolQueue.length })
+      send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
+        response: { error: `The tool queue is full (${max} waiting). Nothing ran; try again when it drains.` } }] } })
+
+      return
+    }
+
+    toolQueue.push(call)
+    queueChanged()
+    harkEvent(env, { event: 'tool.queued', tool: call.name, depth: toolQueue.length })
+    void drainTools()
+  }
+
+  async function drainTools() {
+    if (toolRunning) {
+      return
+    }
+
+    toolRunning = true
+    try {
+      while (toolQueue.length) {
+        const call = toolQueue.shift()
+        queueChanged()
+        try {
+          await runTool(call)
+        } catch (error) {
+          log('warn', `tool ${call.name} failed: ${(error && error.message) || error}`)
+        }
+      }
+    } finally {
+      toolRunning = false
+      queueChanged()
+    }
+  }
+
+  // A cancelled call that has not started yet leaves the queue silently: Gemini expects no
+  // response for a cancelled call.
+  function cancelQueuedTool(id) {
+    const at = toolQueue.findIndex(c => c.id === id)
+
+    if (at < 0) {
+      return false
+    }
+
+    toolQueue.splice(at, 1)
+    queueChanged()
+
+    return true
+  }
 
   function routeOf(name) {
     const tools = (sessionInfo() && sessionInfo().tools) || []
@@ -1997,6 +2080,8 @@ function harkTools(env, store, link, wire) {
     notePartial,
     threadIndex,
     CLIENT_TOOLS,
+    enqueueTool,
+    cancelQueuedTool,
     mcpBrief: () => mcpBrief
   }
 }
@@ -2274,13 +2359,14 @@ function harkLink(env, store, audio, wire) {
     if (frame.toolCall && Array.isArray(frame.toolCall.functionCalls)) {
       for (const call of frame.toolCall.functionCalls) {
         turnTools += 1
-        void wire.runTool(call)
+        wire.enqueueTool(call)
       }
     }
 
     if (frame.toolCallCancellation && Array.isArray(frame.toolCallCancellation.ids)) {
       for (const id of frame.toolCallCancellation.ids) {
         wire.cancelledCalls.add(id)
+        wire.cancelQueuedTool(id)
       }
     }
 
@@ -2796,6 +2882,7 @@ function harkStore(env) {
     transcript: [], // { id, role: 'user'|'assistant'|'system', text, ts, final }
     activity: [], // { id, name, label, status: 'running'|'done'|'error', detail, ts }
     jobs: [], // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
+    toolQueue: { running: false, depth: 0, waiting: [] }, // voice tool calls waiting their turn
     delegation: null // the newest job that is still working, for the stage and the orb
   }
   let seq = 0
@@ -2918,7 +3005,8 @@ function createGeminiLiveEngine(env) {
   const tools = harkTools(env, store, link, wire)
   const {
     refreshBrief, stopTracking, dropApproval, answerApproval, gestureAnswered,
-    syncApproval, listenForApproval, runTool, visual, noteProgress, notePartial, CLIENT_TOOLS, threadIndex, finishDelegation
+    syncApproval, listenForApproval, runTool, visual, noteProgress, notePartial, CLIENT_TOOLS, threadIndex, finishDelegation,
+    enqueueTool, cancelQueuedTool
   } = tools
   // Every factory reaches the others through wire, and only through wire.
   wire.send = link.send
@@ -2926,6 +3014,8 @@ function createGeminiLiveEngine(env) {
   wire.scheduleNotices = delay => link.scheduleNotices(delay)
   wire.mcpBrief = tools.mcpBrief
   wire.runTool = call => runTool(call)
+  wire.enqueueTool = call => enqueueTool(call)
+  wire.cancelQueuedTool = id => cancelQueuedTool(id)
   wire.listenForApproval = () => listenForApproval()
   wire.cancelledCalls = tools.cancelledCalls
   wire.cue = () => audio.cue()
@@ -3078,6 +3168,7 @@ function createGeminiLiveEngine(env) {
     gestureAnswered,
     _test: {
       syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
+      enqueueTool, cancelQueuedTool,
       queueNotice, flushNotices, finishDelegation, noteProgress, notePartial, progress: GL_PROGRESS
     }
   }
@@ -3527,6 +3618,9 @@ function Activity({ call }) {
             ]
           })
         : null,
+      call && call.toolQueue && call.toolQueue.depth
+        ? jsx('div', { className: 'hark-dim', children: `${call.toolQueue.depth} tool call${call.toolQueue.depth === 1 ? '' : 's'} queued: ${call.toolQueue.waiting.join(', ')}` })
+        : null,
       items.length
         ? items.map(a =>
             jsxs(
@@ -3762,6 +3856,23 @@ function SettingsPanel({ status, onChanged }) {
           jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolEarcon, onChange: e => void send('/settings', { tool_earcon: e.target.checked }) }),
             ' Tool blip'
+          ] }),
+          jsxs('label', { children: [
+            jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.toolQueue, onChange: e => void send('/settings', { tool_queue: e.target.checked }) }),
+            ' Tool queue'
+          ] }),
+          jsxs('label', { children: [
+            'Depth ',
+            jsx('input', {
+              type: 'number', min: 1, max: 32,
+              disabled: !model.ready || !model.toolQueue,
+              defaultValue: model.toolQueueDepth,
+              onBlur: e => {
+                const depth = Math.max(1, Math.min(32, Math.round(Number(e.target.value) || 8)))
+                e.target.value = depth
+                void send('/settings', { tool_queue_depth: depth })
+              }
+            })
           ] }),
           jsxs('label', { children: [
             jsx('input', { type: 'checkbox', disabled: !model.ready, checked: model.adaptiveEndpointing, onChange: e => void send('/settings', { adaptive_endpointing: e.target.checked }) }),
