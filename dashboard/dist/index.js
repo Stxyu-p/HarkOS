@@ -818,874 +818,15 @@
     return { draw }
   }
 
-  // ── link: the socket, the session token, and when it is safe to speak ──────────────────────────
+  // ── tools: everything the voice model can call ──────────────────────────────────────────────────
 
-  function harkLink(env, store, audio, wire) {
-    const { state, set, log, addTranscript, sealTranscript } = store
-    const { playPcm, flushPlayback, clock, idle: audioIdle } = audio
+  function harkTools(env, store, link, wire) {
+    const { state, set, log, nextId, addTranscript, addActivity, finishActivity, emit } = store
+    const { send, queueNotice, session: sessionInfo } = link
 
-    let ws = null
-    let wsGen = 0
-    let session = null // last /session response
-    let resumeHandle = ''
-    let reconnecting = false
-    let reconnectAttempts = 0
-    let ending = false
-    let noticesSince = 0
-    let turnOpen = false
-    // Follow-through guard: what the model said this turn, whether it called a tool, and whether
-    // it was already nudged since the user last spoke (one nudge per user turn, never a loop).
-    let turnSpeech = ''
-    let turnTools = 0
-    let nudged = false
-    const pendingNotices = []
-    let noticeTimer = 0
-    let pendingSwap = null // { persona, voice } — reconnect after the current answer
-    let endAfterTurn = false
-    let endRequestedAt = 0
-    let goodbyeNudged = false
-    let quotaStep = 0
-    let noSearch = false
-    let freshContext = {}
-    let voiceApproval = false
-
-    // Follow-through guard: what the model said this turn, whether it called a tool, and whether
-    // it was already nudged since the user last spoke (one nudge per user turn, never a loop).
-
-    // ── socket ───────────────────────────────────────────────────────────────────────────────────
-
-    function send(frame) {
-      if (ws && ws.readyState === 1) {
-        ws.send(JSON.stringify(frame))
-
-        return true
-      }
-
-      return false
-    }
-
-    async function mintSession(overrides) {
-      const context = {
-        ...(overrides.context || {}),
-        ...(wire.mcpBrief && wire.mcpBrief().length ? { mcp: wire.mcpBrief() } : {}),
-        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone
-      }
-      const response = await env.rest('/session', {
-        method: 'POST',
-        body: {
-          model: overrides.model || state.model || undefined,
-          voice: overrides.voice || state.voice || undefined,
-          persona: overrides.persona || state.persona || undefined,
-          resume_handle: overrides.resumeHandle || '',
-          no_search: noSearch || undefined,
-          context
-        }
-      })
-
-      if (!response || !response.token) {
-        throw new Error((response && (response.detail || response.error)) || 'The plugin backend did not return a session.')
-      }
-
-      return response
-    }
-
-    function openSocket(minted, { fresh }) {
-      return new Promise((resolve, reject) => {
-        const gen = (wsGen += 1)
-        const socket = new WebSocket(`${minted.ws_url}?access_token=${encodeURIComponent(minted.token)}`)
-        socket.binaryType = 'arraybuffer'
-        let ready = false
-        const timeout = window.setTimeout(() => {
-          if (!ready) {
-            try {
-              socket.close()
-            } catch {
-              // ignore
-            }
-            reject(new Error('Gemini did not answer the call setup in time.'))
-          }
-        }, 15000)
-
-        socket.onopen = () => {
-          socket.send(JSON.stringify({ setup: { model: `models/${minted.model}` } }))
-        }
-
-        socket.onmessage = event => {
-          let frame
-          try {
-            const text = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data)
-            frame = JSON.parse(text)
-          } catch {
-            return
-          }
-
-          if (!ready && frame.setupComplete) {
-            ready = true
-            window.clearTimeout(timeout)
-            const old = ws
-            ws = socket
-            if (old && old !== socket) {
-              try {
-                old.close(1000, 'replaced')
-              } catch {
-                // ignore
-              }
-            }
-            resolve({ fresh })
-
-            return
-          }
-
-          if (gen === wsGen || socket === ws) {
-            handleFrame(frame)
-          }
-        }
-
-        socket.onerror = () => {
-          if (!ready) {
-            window.clearTimeout(timeout)
-            reject(new Error('Could not connect to hark.'))
-          }
-        }
-
-        socket.onclose = event => {
-          window.clearTimeout(timeout)
-
-          if (!ready) {
-            reject(new Error(event.reason ? harkCloseInfo(event).message : 'Gemini closed the call during setup.'))
-
-            return
-          }
-
-          if (socket !== ws || ending) {
-            return
-          }
-
-          ws = null
-          log('warn', `socket closed ${event.code} ${event.reason || ''}`)
-
-          // 1000 with a reason after goAway is routine; anything else is retried while resumable.
-          const info = harkCloseInfo(event)
-          if (info.quota && recoverFromQuota()) {
-            return
-          }
-          if (info.final) {
-            wire.fail(info.message)
-
-            return
-          }
-
-          void reconnect('dropped')
-        }
-      })
-    }
-
-    // The default setup can be over a free key's quota when a lighter one is not: drop Search, then
-    // fall back to the 2.5 model. Only before Gemini has spoken, so a live call never changes silently.
-    function recoverFromQuota() {
-      if (clock().lastAudioAt >= state.startedAt || quotaStep >= 2 || ending) {
-        return false
-      }
-      quotaStep += 1
-      noSearch = true
-      const model = quotaStep === 2 && state.model !== GL_FALLBACK_MODEL ? GL_FALLBACK_MODEL : undefined
-      if (model) {
-        addTranscript('system', `Out of quota on ${state.model}, so this call uses ${model}.`, true)
-      }
-      log('warn', `quota close before the first reply: retrying (step ${quotaStep})`)
-      connect({ model, context: freshContext })
-        .then(() => set({ phase: 'live' }))
-        .catch(error => {
-          if (!(/quota/i.test(String(error && error.message)) && recoverFromQuota())) {
-            wire.fail((error && error.message) || String(error))
-          }
-        })
-
-      return true
-    }
-
-    async function connect(overrides) {
-      const minted = await mintSession(overrides)
-      session = minted
-      freshContext = overrides.context || {}
-      voiceApproval = Boolean(minted.voice_approval)
-      set({ agentName: minted.agent_name || state.agentName, model: minted.model, voice: minted.voice, persona: minted.persona, personaLabel: minted.persona_label || minted.persona })
-      await openSocket(minted, { fresh: !overrides.resumeHandle })
-
-      return minted
-    }
-
-    function carryOver() {
-      return state.transcript
-        .filter(t => t.role === 'user' || t.role === 'assistant')
-        .slice(-24)
-        .map(t => `${t.role === 'user' ? 'User' : 'You'}: ${harkSquash(t.text)}`)
-        .join('\n')
-    }
-
-    async function reconnect(reason, swap) {
-      if (reconnecting || ending) {
-        return
-      }
-
-      reconnecting = true
-      set({ phase: 'reconnecting' })
-      flushPlayback()
-
-      try {
-        while (reconnectAttempts < GL_RECONNECT_ATTEMPTS && !ending) {
-          reconnectAttempts += 1
-
-          try {
-            if (swap) {
-              // A persona/voice change needs a new system instruction, so it is a new session
-              // that carries the conversation over as context instead of a resumed one.
-              await connect({ persona: swap.persona, voice: swap.voice, context: { carry_over: carryOver() } })
-            } else {
-              await connect({ resumeHandle: resumeHandle, context: resumeHandle ? {} : { carry_over: carryOver() } })
-            }
-
-            reconnectAttempts = 0
-            set({ phase: 'live', error: '' })
-            addTranscript('system', swap ? `Switched to ${state.personaLabel} · ${state.voice}` : 'Reconnected', true)
-            if (swap) {
-              send({ realtimeInput: { text: '[System] The voice settings just changed. Say one short sentence in the new style to confirm.' } })
-            }
-
-            return
-          } catch (error) {
-            log('warn', `reconnect (${reason}) failed: ${error && error.message}`)
-            await new Promise(r => window.setTimeout(r, 600 * reconnectAttempts))
-          }
-        }
-
-        wire.fail('Lost the connection to hark.')
-      } finally {
-        reconnecting = false
-      }
-    }
-
-    function handleFrame(frame) {
-      if (frame.sessionResumptionUpdate) {
-        const update = frame.sessionResumptionUpdate
-        if (update.resumable && update.newHandle) {
-          resumeHandle = update.newHandle
-        }
-      }
-
-      if (frame.goAway) {
-        // The socket is about to rotate (~10 min lifetime). Resume on a fresh token now.
-        void reconnect('goAway')
-      }
-
-      if (frame.toolCall && Array.isArray(frame.toolCall.functionCalls)) {
-        for (const call of frame.toolCall.functionCalls) {
-          turnTools += 1
-          void wire.runTool(call)
-        }
-      }
-
-      if (frame.toolCallCancellation && Array.isArray(frame.toolCallCancellation.ids)) {
-        for (const id of frame.toolCallCancellation.ids) {
-          wire.cancelledCalls.add(id)
-        }
-      }
-
-      const content = frame.serverContent
-
-      if (!content) {
-        return
-      }
-
-      if (content.interrupted) {
-        flushPlayback()
-        sealTranscript('assistant')
-      }
-
-      if (content.inputTranscription && content.inputTranscription.text) {
-        sealTranscript('assistant')
-        addTranscript('user', harkFixName(content.inputTranscription.text), false)
-        nudged = false
-        set({ userSpeaking: true })
-        wire.listenForApproval()
-      }
-
-      if (content.modelTurn && Array.isArray(content.modelTurn.parts)) {
-        turnOpen = true
-        sealTranscript('user')
-        if (state.userSpeaking) {
-          set({ userSpeaking: false })
-        }
-
-        for (const part of content.modelTurn.parts) {
-          if (part.inlineData && part.inlineData.data && String(part.inlineData.mimeType || '').startsWith('audio/pcm')) {
-            playPcm(part.inlineData.data)
-          }
-        }
-      }
-
-      if (content.outputTranscription && content.outputTranscription.text) {
-        sealTranscript('user')
-        const spoken = content.outputTranscription.text.replace(/<no speech>(\{[^}]*\})?/gi, '')
-        addTranscript('assistant', spoken, false)
-        turnSpeech += spoken
-      }
-
-      if (content.turnComplete) {
-        turnOpen = false
-        sealTranscript('assistant')
-        if (state.userSpeaking) {
-          set({ userSpeaking: false })
-        }
-        scheduleNotices(clock().playing ? 0 : 350)
-        checkFollowThrough()
-
-        if (endAfterTurn && !goodbyeNudged && clock().lastAudioAt < endRequestedAt - 4000) {
-          // The model hung up without speaking: give it one turn to say goodbye (the timer still ends it).
-          goodbyeNudged = true
-          send({ realtimeInput: { text: '[System] Say a short goodbye out loud now.' } })
-        } else if (endAfterTurn) {
-          endAfterTurn = false
-          afterPlayback(() => void wire.stop('goodbye'))
-        } else if (pendingSwap) {
-          const swap = pendingSwap
-          pendingSwap = null
-          afterPlayback(() => void reconnect('swap', swap))
-        }
-      }
-    }
-
-    // Native-audio models sometimes announce an action ("I'll ask Hermes to check") and end the
-    // turn without calling the tool, so nothing happens. Catch that once and make it act or own up.
-    function checkFollowThrough() {
-      const spoke = turnSpeech
-      const tools = turnTools
-      turnSpeech = ''
-      turnTools = 0
-
-      const working = state.delegation && state.delegation.status === 'working'
-
-      // While Hermes is already on it, "I'll check on that" is about the running work, not a new job.
-      if (nudged || tools > 0 || working || endAfterTurn || pendingSwap || !harkPromisedAction(spoke)) {
-        return
-      }
-
-      nudged = true
-      log('info', 'model promised an action without a tool call; nudging')
-      send({
-        realtimeInput: {
-          text:
-            '[System] You just said you would do something, but you called no tool, so nothing is happening. ' +
-            'If it needs Hermes, call ask_hermes now and do not repeat what you already said. ' +
-            'If you can answer it yourself, just answer.'
-        }
-      })
-    }
-
-    function afterPlayback(fn) {
-      const wait = () => {
-        if (audioIdle()) {
-          fn()
-        } else {
-          window.setTimeout(wait, 150)
-        }
-      }
-
-      window.setTimeout(wait, 150)
-    }
-
-    // ── system updates into the conversation ─────────────────────────────────────────────────────
-    // Injected text interrupts a model that is mid-answer, so updates wait for a quiet moment:
-    // the model finished its turn and its audio, and the user is not talking.
-
-    function queueNotice(text) {
-      if (!pendingNotices.length) {
-        noticesSince = harkNow()
-      }
-      pendingNotices.push(text)
-      scheduleNotices(0)
-    }
-
-    function scheduleNotices(delay) {
-      if (noticeTimer) {
-        window.clearTimeout(noticeTimer)
-      }
-
-      noticeTimer = window.setTimeout(flushNotices, delay)
-    }
-
-    function flushNotices() {
-      noticeTimer = 0
-
-      if (!pendingNotices.length || state.phase !== 'live') {
-        return
-      }
-
-      const now = harkNow()
-      const speaking = clock()
-      const modelBusy = turnOpen || speaking.playing > 0 || now - speaking.lastAudioAt < 600
-      // After 8 s an update stops waiting for the user to go quiet (a noisy room never does); it
-      // still never talks over the model.
-      const userBusy = now - noticesSince < 8000 && (state.userSpeaking || now - speaking.lastUserVoiceAt < 900)
-
-      if (modelBusy || userBusy) {
-        scheduleNotices(500)
-
-        return
-      }
-
-      const text = pendingNotices.splice(0, pendingNotices.length).join('\n\n')
-      send({ realtimeInput: { text } })
-      addTranscript('system', harkClip(harkNoticeShown(text), 400), true)
-    }
-
-    // ── lifecycle ────────────────────────────────────────────────────────────────────────────────
-
-    function begin() {
-      ending = false
-      reconnectAttempts = 0
-      resumeHandle = ''
-      pendingSwap = null
-      endAfterTurn = false
-      endRequestedAt = 0
-      goodbyeNudged = false
-      quotaStep = 0
-      noSearch = false
-      freshContext = {}
-      pendingNotices.length = 0
-    }
-
-    function end() {
-      ending = true
-    }
-
-    function teardown() {
-      if (ws) {
-        try {
-          ws.close(1000, 'call ended')
-        } catch {
-          // ignore
-        }
-        ws = null
-      }
-
-      if (noticeTimer) {
-        window.clearTimeout(noticeTimer)
-        noticeTimer = 0
-      }
-    }
-
-    function live() {
-      return Boolean(ws && ws.readyState === 1)
-    }
-
-    function resetNudge() {
-      nudged = false
-    }
-
-    // A persona or voice change waits for the answer to finish, then reconnects with it.
-    function swapLater(swap) {
-      pendingSwap = swap
-    }
-
-    // The goodbye turn gets 9 s; if the model stays silent, hang up anyway.
-    function hangupAfterGoodbye() {
-      endAfterTurn = true
-      endRequestedAt = harkNow()
-      window.setTimeout(() => {
-        if (endAfterTurn) {
-          void wire.stop('goodbye')
-        }
-      }, 9000)
-    }
-
-    return {
-      begin,
-      end,
-      teardown,
-      live,
-      resetNudge,
-      swapLater,
-      hangupAfterGoodbye,
-      send,
-      connect,
-      reconnect,
-      handleFrame,
-      queueNotice,
-      scheduleNotices,
-      flushNotices,
-      afterPlayback,
-      checkFollowThrough,
-      recoverFromQuota,
-      session: () => session,
-      voiceApproval: () => voiceApproval
-    }
-  }
-
-  // ── audio: the microphone, the speaker, and their levels ────────────────────────────────────────
-
-  function harkAudio(env, store, wire) {
-    const { state, set } = store
-    const send = frame => wire.send(frame)
-    const live = () => Boolean(wire.live && wire.live())
-
-    let micStream = null
-    let micCtx = null
-    let micNode = null
-    let micSource = null
-    let micSink = null
-    let outCtx = null
-    let outGain = null
-    let outAnalyser = null
-    let playHead = 0
-    const playing = new Set()
-    let inLevel = 0
-    let lastUserVoiceAt = 0
-    // Background level the mic settles to (fans, music, a fake test device). "The user is talking"
-    // means clearly above it, so steady noise cannot hold updates back.
-    let noiseFloor = 0.01
-    let lastModelAudioAt = 0
-
-    function ensureOutput() {
-      if (outCtx) {
-        return
-      }
-
-      const Ctx = window.AudioContext || window.webkitAudioContext
-      outCtx = new Ctx({ sampleRate: GL_OUTPUT_RATE })
-      outGain = outCtx.createGain()
-      outAnalyser = outCtx.createAnalyser()
-      outAnalyser.fftSize = 512
-      outGain.connect(outAnalyser)
-      outAnalyser.connect(outCtx.destination)
-      playHead = 0
-    }
-
-    function playPcm(b64) {
-      ensureOutput()
-      const bytes = harkBytesFromBase64(b64)
-      const samples = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2))
-      const buffer = outCtx.createBuffer(1, samples.length, GL_OUTPUT_RATE)
-      const channel = buffer.getChannelData(0)
-
-      for (let i = 0; i < samples.length; i += 1) {
-        channel[i] = samples[i] / 0x8000
-      }
-
-      const node = outCtx.createBufferSource()
-      node.buffer = buffer
-      node.connect(outGain)
-      const start = Math.max(outCtx.currentTime + 0.04, playHead)
-      node.start(start)
-      playHead = start + buffer.duration
-      playing.add(node)
-      node.onended = () => {
-        playing.delete(node)
-
-        if (!playing.size) {
-          set({ modelSpeaking: false })
-          if (wire.scheduleNotices) {
-            wire.scheduleNotices(450)
-          }
-        }
-      }
-      lastModelAudioAt = harkNow()
-
-      if (!state.modelSpeaking) {
-        set({ modelSpeaking: true })
-      }
-    }
-
-    function flushPlayback() {
-      playing.forEach(node => {
-        try {
-          node.stop()
-        } catch {
-          // already stopped
-        }
-      })
-      playing.clear()
-      playHead = 0
-
-      if (state.modelSpeaking) {
-        set({ modelSpeaking: false })
-      }
-    }
-
-    async function startMic() {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('This window has no microphone access.')
-      }
-
-      micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-      })
-      const Ctx = window.AudioContext || window.webkitAudioContext
-
-      try {
-        micCtx = new Ctx({ sampleRate: GL_INPUT_RATE })
-      } catch {
-        micCtx = new Ctx()
-      }
-
-      micSource = micCtx.createMediaStreamSource(micStream)
-      // ScriptProcessor keeps this file free of worklet modules (catalog rule: no blob/module loads).
-      micNode = micCtx.createScriptProcessor(GL_CHUNK, 1, 1)
-      micSink = micCtx.createGain()
-      micSink.gain.value = 0
-      micNode.onaudioprocess = event => {
-        const input = event.inputBuffer.getChannelData(0)
-        const level = harkRms(input)
-        inLevel = inLevel * 0.6 + level * 0.4
-
-        noiseFloor = level < noiseFloor ? noiseFloor * 0.9 + level * 0.1 : noiseFloor * 0.998 + level * 0.002
-
-        if (level > Math.max(0.02, noiseFloor * 3)) {
-          lastUserVoiceAt = harkNow()
-        }
-
-        if (state.muted || !live() || state.phase !== 'live') {
-          return
-        }
-
-        const pcm = harkFloatToPcm16(harkResample(input, micCtx.sampleRate, GL_INPUT_RATE))
-        send({
-          realtimeInput: {
-            audio: { data: harkBase64FromBytes(new Uint8Array(pcm.buffer)), mimeType: `audio/pcm;rate=${GL_INPUT_RATE}` }
-          }
-        })
-      }
-      micSource.connect(micNode)
-      micNode.connect(micSink)
-      micSink.connect(micCtx.destination)
-    }
-
-    function stopMic() {
-      try {
-        if (micNode) {
-          micNode.onaudioprocess = null
-          micNode.disconnect()
-        }
-        if (micSource) {
-          micSource.disconnect()
-        }
-        if (micSink) {
-          micSink.disconnect()
-        }
-      } catch {
-        // nodes already torn down
-      }
-
-      if (micStream) {
-        micStream.getTracks().forEach(track => track.stop())
-      }
-
-      if (micCtx) {
-        micCtx.close().catch(() => undefined)
-      }
-
-      micStream = micCtx = micNode = micSource = micSink = null
-      inLevel = 0
-    }
-
-    function levels() {
-      let out = 0
-
-      if (outAnalyser && playing.size) {
-        const data = new Uint8Array(outAnalyser.fftSize)
-        outAnalyser.getByteTimeDomainData(data)
-        let sum = 0
-
-        for (let i = 0; i < data.length; i += 1) {
-          const v = (data[i] - 128) / 128
-          sum += v * v
-        }
-
-        out = Math.sqrt(sum / data.length)
-      }
-
-      return { input: state.muted ? 0 : Math.min(1, inLevel * 4), output: Math.min(1, out * 3) }
-    }
-
-    // The mic and the speakers need the click's user activation: start both in one go.
-    async function begin() {
-      ensureOutput()
-      await outCtx.resume()
-      await startMic()
-    }
-
-    // What the notice queue needs to know about speaking, without reaching into the device state.
-    function clock() {
-      return { playing: playing.size, lastAudioAt: lastModelAudioAt, lastUserVoiceAt }
-    }
-
-    function idle() {
-      return !playing.size || !outCtx || outCtx.currentTime >= playHead
-    }
-
-    function teardown() {
-      stopMic()
-      flushPlayback()
-
-      if (outCtx) {
-        outCtx.close().catch(() => undefined)
-        outCtx = outGain = outAnalyser = null
-      }
-    }
-
-    return { begin, playPcm, flushPlayback, levels, clock, idle, teardown, ensureOutput, startMic, stopMic }
-  }
-
-  // ── store: the one place the call's state lives ─────────────────────────────────────────────────
-
-  function harkStore(env) {
-    const listeners = new Set()
-    const state = {
-      phase: 'idle', // idle | connecting | live | reconnecting | ending | error
-      error: '',
-      muted: false,
-      pausedUntil: 0,
-      modelSpeaking: false,
-      userSpeaking: false,
-      model: '',
-      voice: '',
-      persona: '',
-      personaLabel: '',
-      agentName: 'Hermes', // this profile's display name, from the backend
-      startedAt: 0,
-      transcript: [], // { id, role: 'user'|'assistant'|'system', text, ts, final }
-      activity: [], // { id, name, label, status: 'running'|'done'|'error', detail, ts }
-      delegation: null // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
-    }
-    let seq = 0
-    let emitQueued = false
-
-    function emit() {
-      if (emitQueued) {
-        return
-      }
-
-      emitQueued = true
-      Promise.resolve().then(() => {
-        emitQueued = false
-        const snap = snapshot()
-        listeners.forEach(fn => {
-          try {
-            fn(snap)
-          } catch (error) {
-            log('warn', `listener failed: ${error}`)
-          }
-        })
-      })
-    }
-
-    function snapshot() {
-      return {
-        ...state,
-        transcript: state.transcript.slice(),
-        activity: state.activity.slice(),
-        delegation: state.delegation ? { ...state.delegation } : null
-      }
-    }
-
-    function set(patch) {
-      Object.assign(state, patch)
-      emit()
-    }
-
-    function log(level, message) {
-      if (env.log) {
-        env.log(level, message)
-      }
-    }
-
-    function nextId(prefix) {
-      seq += 1
-
-      return `${prefix}${seq}`
-    }
-
-    function addTranscript(role, text, final) {
-      const clean = String(text || '')
-      const last = state.transcript[state.transcript.length - 1]
-
-      if (last && last.role === role && !last.final) {
-        last.text += clean
-        last.final = Boolean(final)
-        last.ts = harkNow()
-      } else if (clean.trim()) {
-        state.transcript.push({ id: nextId('t'), role, text: clean, ts: harkNow(), final: Boolean(final) })
-
-        if (state.transcript.length > GL_MAX_TRANSCRIPT) {
-          state.transcript.splice(0, state.transcript.length - GL_MAX_TRANSCRIPT)
-        }
-      }
-
-      emit()
-    }
-
-    function sealTranscript(role) {
-      const last = state.transcript[state.transcript.length - 1]
-
-      if (last && (!role || last.role === role)) {
-        last.final = true
-      }
-    }
-
-    function addActivity(name, label, status, detail) {
-      const item = { id: nextId('a'), name, label, status, detail: detail || '', ts: harkNow() }
-      state.activity.push(item)
-
-      if (state.activity.length > GL_MAX_ACTIVITY) {
-        state.activity.splice(0, state.activity.length - GL_MAX_ACTIVITY)
-      }
-
-      emit()
-
-      return item
-    }
-
-    function finishActivity(item, status, detail) {
-      item.status = status
-      if (detail !== undefined) {
-        item.detail = detail
-      }
-      emit()
-    }
-
-    function subscribe(fn) {
-      listeners.add(fn)
-      fn(snapshot())
-
-      return () => listeners.delete(fn)
-    }
-
-    return { state, set, emit, snapshot, log, nextId, addTranscript, sealTranscript, addActivity, finishActivity, subscribe }
-  }
-
-  function createGeminiLiveEngine(env) {
-    const store = harkStore(env)
-    const wire = {}
-    const audio = harkAudio(env, store, wire)
-    const { state, set, emit, snapshot, log, nextId, addTranscript, sealTranscript, addActivity, finishActivity, subscribe } = store
-    const { playPcm, flushPlayback, levels, clock, idle: audioIdle, teardown: teardownAudio } = audio
     let mcpCache = null
     let mcpBrief = []
-    const link = harkLink(env, store, audio, wire)
-    const {
-      send, connect, reconnect, handleFrame, queueNotice, scheduleNotices, flushNotices,
-      afterPlayback, checkFollowThrough, recoverFromQuota, session: sessionInfo
-    } = link
-    // Every factory reaches the others through wire, and only through wire.
-    wire.send = link.send
-    wire.live = link.live
-    wire.scheduleNotices = delay => link.scheduleNotices(delay)
-    wire.mcpBrief = () => mcpBrief
-    wire.runTool = call => runTool(call)
-    wire.listenForApproval = () => listenForApproval()
-    wire.cancelledCalls = { add: id => cancelledCalls.add(id) }
-    wire.fail = message => fail(message)
-    wire.stop = reason => stop(reason)
+
     let pauseTimer = 0
     let unsubscribeEvents = null
     let pollTimer = 0
@@ -2601,14 +1742,14 @@
 
       async pause_listening(args) {
         const seconds = Math.max(5, Math.min(Number(args.seconds) || 60, 600))
-        setMuted(true)
+        wire.setMuted(true)
         state.pausedUntil = harkNow() + seconds * 1000
         if (pauseTimer) {
           window.clearTimeout(pauseTimer)
         }
         pauseTimer = window.setTimeout(() => {
           state.pausedUntil = 0
-          setMuted(false)
+          wire.setMuted(false)
         }, seconds * 1000)
 
         return { status: `microphone paused for ${seconds} seconds` }
@@ -2627,6 +1768,916 @@
       }
     }
 
+    // The profile's MCP tools, shaped small enough to ride into the call's instructions.
+    async function refreshBrief() {
+      const servers = await loadMcpCatalog(true)
+      mcpBrief = servers
+        .filter(s => s.tools.length)
+        .slice(0, 12)
+        .map(s => ({ server: s.server, tools: s.tools.slice(0, 30).map(t => t.name) }))
+    }
+
+    // A pause belongs to pause_listening; a call that ends cancels it.
+    function cancelPause() {
+      if (pauseTimer) {
+        window.clearTimeout(pauseTimer)
+        pauseTimer = 0
+      }
+    }
+
+    return {
+      loadMcpCatalog,
+      cancelPause,
+      refreshBrief,
+      runTool,
+      listenForApproval,
+      cancelledCalls,
+      syncApproval,
+      answerApproval,
+      gestureAnswered,
+      startTracking,
+      stopTracking,
+      finishDelegation,
+      dropApproval,
+      visual,
+      threadIndex,
+      CLIENT_TOOLS,
+      mcpBrief: () => mcpBrief
+    }
+  }
+
+  // ── link: the socket, the session token, and when it is safe to speak ──────────────────────────
+
+  function harkLink(env, store, audio, wire) {
+    const { state, set, log, addTranscript, sealTranscript } = store
+    const { playPcm, flushPlayback, clock, idle: audioIdle } = audio
+
+    let ws = null
+    let wsGen = 0
+    let session = null // last /session response
+    let resumeHandle = ''
+    let reconnecting = false
+    let reconnectAttempts = 0
+    let ending = false
+    let noticesSince = 0
+    let turnOpen = false
+    // Follow-through guard: what the model said this turn, whether it called a tool, and whether
+    // it was already nudged since the user last spoke (one nudge per user turn, never a loop).
+    let turnSpeech = ''
+    let turnTools = 0
+    let nudged = false
+    const pendingNotices = []
+    let noticeTimer = 0
+    let pendingSwap = null // { persona, voice } — reconnect after the current answer
+    let endAfterTurn = false
+    let endRequestedAt = 0
+    let goodbyeNudged = false
+    let quotaStep = 0
+    let noSearch = false
+    let freshContext = {}
+    let voiceApproval = false
+
+    // Follow-through guard: what the model said this turn, whether it called a tool, and whether
+    // it was already nudged since the user last spoke (one nudge per user turn, never a loop).
+
+    // ── socket ───────────────────────────────────────────────────────────────────────────────────
+
+    function send(frame) {
+      if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify(frame))
+
+        return true
+      }
+
+      return false
+    }
+
+    async function mintSession(overrides) {
+      const context = {
+        ...(overrides.context || {}),
+        ...(wire.mcpBrief && wire.mcpBrief().length ? { mcp: wire.mcpBrief() } : {}),
+        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone
+      }
+      const response = await env.rest('/session', {
+        method: 'POST',
+        body: {
+          model: overrides.model || state.model || undefined,
+          voice: overrides.voice || state.voice || undefined,
+          persona: overrides.persona || state.persona || undefined,
+          resume_handle: overrides.resumeHandle || '',
+          no_search: noSearch || undefined,
+          context
+        }
+      })
+
+      if (!response || !response.token) {
+        throw new Error((response && (response.detail || response.error)) || 'The plugin backend did not return a session.')
+      }
+
+      return response
+    }
+
+    function openSocket(minted, { fresh }) {
+      return new Promise((resolve, reject) => {
+        const gen = (wsGen += 1)
+        const socket = new WebSocket(`${minted.ws_url}?access_token=${encodeURIComponent(minted.token)}`)
+        socket.binaryType = 'arraybuffer'
+        let ready = false
+        const timeout = window.setTimeout(() => {
+          if (!ready) {
+            try {
+              socket.close()
+            } catch {
+              // ignore
+            }
+            reject(new Error('Gemini did not answer the call setup in time.'))
+          }
+        }, 15000)
+
+        socket.onopen = () => {
+          socket.send(JSON.stringify({ setup: { model: `models/${minted.model}` } }))
+        }
+
+        socket.onmessage = event => {
+          let frame
+          try {
+            const text = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data)
+            frame = JSON.parse(text)
+          } catch {
+            return
+          }
+
+          if (!ready && frame.setupComplete) {
+            ready = true
+            window.clearTimeout(timeout)
+            const old = ws
+            ws = socket
+            if (old && old !== socket) {
+              try {
+                old.close(1000, 'replaced')
+              } catch {
+                // ignore
+              }
+            }
+            resolve({ fresh })
+
+            return
+          }
+
+          if (gen === wsGen || socket === ws) {
+            handleFrame(frame)
+          }
+        }
+
+        socket.onerror = () => {
+          if (!ready) {
+            window.clearTimeout(timeout)
+            reject(new Error('Could not connect to hark.'))
+          }
+        }
+
+        socket.onclose = event => {
+          window.clearTimeout(timeout)
+
+          if (!ready) {
+            reject(new Error(event.reason ? harkCloseInfo(event).message : 'Gemini closed the call during setup.'))
+
+            return
+          }
+
+          if (socket !== ws || ending) {
+            return
+          }
+
+          ws = null
+          log('warn', `socket closed ${event.code} ${event.reason || ''}`)
+
+          // 1000 with a reason after goAway is routine; anything else is retried while resumable.
+          const info = harkCloseInfo(event)
+          if (info.quota && recoverFromQuota()) {
+            return
+          }
+          if (info.final) {
+            wire.fail(info.message)
+
+            return
+          }
+
+          void reconnect('dropped')
+        }
+      })
+    }
+
+    // The default setup can be over a free key's quota when a lighter one is not: drop Search, then
+    // fall back to the 2.5 model. Only before Gemini has spoken, so a live call never changes silently.
+    function recoverFromQuota() {
+      if (clock().lastAudioAt >= state.startedAt || quotaStep >= 2 || ending) {
+        return false
+      }
+      quotaStep += 1
+      noSearch = true
+      const model = quotaStep === 2 && state.model !== GL_FALLBACK_MODEL ? GL_FALLBACK_MODEL : undefined
+      if (model) {
+        addTranscript('system', `Out of quota on ${state.model}, so this call uses ${model}.`, true)
+      }
+      log('warn', `quota close before the first reply: retrying (step ${quotaStep})`)
+      connect({ model, context: freshContext })
+        .then(() => set({ phase: 'live' }))
+        .catch(error => {
+          if (!(/quota/i.test(String(error && error.message)) && recoverFromQuota())) {
+            wire.fail((error && error.message) || String(error))
+          }
+        })
+
+      return true
+    }
+
+    async function connect(overrides) {
+      const minted = await mintSession(overrides)
+      session = minted
+      freshContext = overrides.context || {}
+      voiceApproval = Boolean(minted.voice_approval)
+      set({ agentName: minted.agent_name || state.agentName, model: minted.model, voice: minted.voice, persona: minted.persona, personaLabel: minted.persona_label || minted.persona })
+      await openSocket(minted, { fresh: !overrides.resumeHandle })
+
+      return minted
+    }
+
+    function carryOver() {
+      return state.transcript
+        .filter(t => t.role === 'user' || t.role === 'assistant')
+        .slice(-24)
+        .map(t => `${t.role === 'user' ? 'User' : 'You'}: ${harkSquash(t.text)}`)
+        .join('\n')
+    }
+
+    async function reconnect(reason, swap) {
+      if (reconnecting || ending) {
+        return
+      }
+
+      reconnecting = true
+      set({ phase: 'reconnecting' })
+      flushPlayback()
+
+      try {
+        while (reconnectAttempts < GL_RECONNECT_ATTEMPTS && !ending) {
+          reconnectAttempts += 1
+
+          try {
+            if (swap) {
+              // A persona/voice change needs a new system instruction, so it is a new session
+              // that carries the conversation over as context instead of a resumed one.
+              await connect({ persona: swap.persona, voice: swap.voice, context: { carry_over: carryOver() } })
+            } else {
+              await connect({ resumeHandle: resumeHandle, context: resumeHandle ? {} : { carry_over: carryOver() } })
+            }
+
+            reconnectAttempts = 0
+            set({ phase: 'live', error: '' })
+            addTranscript('system', swap ? `Switched to ${state.personaLabel} · ${state.voice}` : 'Reconnected', true)
+            if (swap) {
+              send({ realtimeInput: { text: '[System] The voice settings just changed. Say one short sentence in the new style to confirm.' } })
+            }
+
+            return
+          } catch (error) {
+            log('warn', `reconnect (${reason}) failed: ${error && error.message}`)
+            await new Promise(r => window.setTimeout(r, 600 * reconnectAttempts))
+          }
+        }
+
+        wire.fail('Lost the connection to hark.')
+      } finally {
+        reconnecting = false
+      }
+    }
+
+    function handleFrame(frame) {
+      if (frame.sessionResumptionUpdate) {
+        const update = frame.sessionResumptionUpdate
+        if (update.resumable && update.newHandle) {
+          resumeHandle = update.newHandle
+        }
+      }
+
+      if (frame.goAway) {
+        // The socket is about to rotate (~10 min lifetime). Resume on a fresh token now.
+        void reconnect('goAway')
+      }
+
+      if (frame.toolCall && Array.isArray(frame.toolCall.functionCalls)) {
+        for (const call of frame.toolCall.functionCalls) {
+          turnTools += 1
+          void wire.runTool(call)
+        }
+      }
+
+      if (frame.toolCallCancellation && Array.isArray(frame.toolCallCancellation.ids)) {
+        for (const id of frame.toolCallCancellation.ids) {
+          wire.cancelledCalls.add(id)
+        }
+      }
+
+      const content = frame.serverContent
+
+      if (!content) {
+        return
+      }
+
+      if (content.interrupted) {
+        flushPlayback()
+        sealTranscript('assistant')
+      }
+
+      if (content.inputTranscription && content.inputTranscription.text) {
+        sealTranscript('assistant')
+        addTranscript('user', harkFixName(content.inputTranscription.text), false)
+        nudged = false
+        set({ userSpeaking: true })
+        wire.listenForApproval()
+      }
+
+      if (content.modelTurn && Array.isArray(content.modelTurn.parts)) {
+        turnOpen = true
+        sealTranscript('user')
+        if (state.userSpeaking) {
+          set({ userSpeaking: false })
+        }
+
+        for (const part of content.modelTurn.parts) {
+          if (part.inlineData && part.inlineData.data && String(part.inlineData.mimeType || '').startsWith('audio/pcm')) {
+            playPcm(part.inlineData.data)
+          }
+        }
+      }
+
+      if (content.outputTranscription && content.outputTranscription.text) {
+        sealTranscript('user')
+        const spoken = content.outputTranscription.text.replace(/<no speech>(\{[^}]*\})?/gi, '')
+        addTranscript('assistant', spoken, false)
+        turnSpeech += spoken
+      }
+
+      if (content.turnComplete) {
+        turnOpen = false
+        sealTranscript('assistant')
+        if (state.userSpeaking) {
+          set({ userSpeaking: false })
+        }
+        scheduleNotices(clock().playing ? 0 : 350)
+        checkFollowThrough()
+
+        if (endAfterTurn && !goodbyeNudged && clock().lastAudioAt < endRequestedAt - 4000) {
+          // The model hung up without speaking: give it one turn to say goodbye (the timer still ends it).
+          goodbyeNudged = true
+          send({ realtimeInput: { text: '[System] Say a short goodbye out loud now.' } })
+        } else if (endAfterTurn) {
+          endAfterTurn = false
+          afterPlayback(() => void wire.stop('goodbye'))
+        } else if (pendingSwap) {
+          const swap = pendingSwap
+          pendingSwap = null
+          afterPlayback(() => void reconnect('swap', swap))
+        }
+      }
+    }
+
+    // Native-audio models sometimes announce an action ("I'll ask Hermes to check") and end the
+    // turn without calling the tool, so nothing happens. Catch that once and make it act or own up.
+    function checkFollowThrough() {
+      const spoke = turnSpeech
+      const tools = turnTools
+      turnSpeech = ''
+      turnTools = 0
+
+      const working = state.delegation && state.delegation.status === 'working'
+
+      // While Hermes is already on it, "I'll check on that" is about the running work, not a new job.
+      if (nudged || tools > 0 || working || endAfterTurn || pendingSwap || !harkPromisedAction(spoke)) {
+        return
+      }
+
+      nudged = true
+      log('info', 'model promised an action without a tool call; nudging')
+      send({
+        realtimeInput: {
+          text:
+            '[System] You just said you would do something, but you called no tool, so nothing is happening. ' +
+            'If it needs Hermes, call ask_hermes now and do not repeat what you already said. ' +
+            'If you can answer it yourself, just answer.'
+        }
+      })
+    }
+
+    function afterPlayback(fn) {
+      const wait = () => {
+        if (audioIdle()) {
+          fn()
+        } else {
+          window.setTimeout(wait, 150)
+        }
+      }
+
+      window.setTimeout(wait, 150)
+    }
+
+    // ── system updates into the conversation ─────────────────────────────────────────────────────
+    // Injected text interrupts a model that is mid-answer, so updates wait for a quiet moment:
+    // the model finished its turn and its audio, and the user is not talking.
+
+    function queueNotice(text) {
+      if (!pendingNotices.length) {
+        noticesSince = harkNow()
+      }
+      pendingNotices.push(text)
+      scheduleNotices(0)
+    }
+
+    function scheduleNotices(delay) {
+      if (noticeTimer) {
+        window.clearTimeout(noticeTimer)
+      }
+
+      noticeTimer = window.setTimeout(flushNotices, delay)
+    }
+
+    function flushNotices() {
+      noticeTimer = 0
+
+      if (!pendingNotices.length || state.phase !== 'live') {
+        return
+      }
+
+      const now = harkNow()
+      const speaking = clock()
+      const modelBusy = turnOpen || speaking.playing > 0 || now - speaking.lastAudioAt < 600
+      // After 8 s an update stops waiting for the user to go quiet (a noisy room never does); it
+      // still never talks over the model.
+      const userBusy = now - noticesSince < 8000 && (state.userSpeaking || now - speaking.lastUserVoiceAt < 900)
+
+      if (modelBusy || userBusy) {
+        scheduleNotices(500)
+
+        return
+      }
+
+      const text = pendingNotices.splice(0, pendingNotices.length).join('\n\n')
+      send({ realtimeInput: { text } })
+      addTranscript('system', harkClip(harkNoticeShown(text), 400), true)
+    }
+
+    // ── lifecycle ────────────────────────────────────────────────────────────────────────────────
+
+    function begin() {
+      ending = false
+      reconnectAttempts = 0
+      resumeHandle = ''
+      pendingSwap = null
+      endAfterTurn = false
+      endRequestedAt = 0
+      goodbyeNudged = false
+      quotaStep = 0
+      noSearch = false
+      freshContext = {}
+      pendingNotices.length = 0
+    }
+
+    function end() {
+      ending = true
+    }
+
+    function teardown() {
+      if (ws) {
+        try {
+          ws.close(1000, 'call ended')
+        } catch {
+          // ignore
+        }
+        ws = null
+      }
+
+      if (noticeTimer) {
+        window.clearTimeout(noticeTimer)
+        noticeTimer = 0
+      }
+    }
+
+    function live() {
+      return Boolean(ws && ws.readyState === 1)
+    }
+
+    function resetNudge() {
+      nudged = false
+    }
+
+    // A persona or voice change waits for the answer to finish, then reconnects with it.
+    function swapLater(swap) {
+      pendingSwap = swap
+    }
+
+    // The goodbye turn gets 9 s; if the model stays silent, hang up anyway.
+    function hangupAfterGoodbye() {
+      endAfterTurn = true
+      endRequestedAt = harkNow()
+      window.setTimeout(() => {
+        if (endAfterTurn) {
+          void wire.stop('goodbye')
+        }
+      }, 9000)
+    }
+
+    return {
+      begin,
+      end,
+      teardown,
+      live,
+      resetNudge,
+      swapLater,
+      hangupAfterGoodbye,
+      send,
+      connect,
+      reconnect,
+      handleFrame,
+      queueNotice,
+      scheduleNotices,
+      flushNotices,
+      afterPlayback,
+      checkFollowThrough,
+      recoverFromQuota,
+      session: () => session,
+      voiceApproval: () => voiceApproval
+    }
+  }
+
+  // ── audio: the microphone, the speaker, and their levels ────────────────────────────────────────
+
+  function harkAudio(env, store, wire) {
+    const { state, set } = store
+    const send = frame => wire.send(frame)
+    const live = () => Boolean(wire.live && wire.live())
+
+    let micStream = null
+    let micCtx = null
+    let micNode = null
+    let micSource = null
+    let micSink = null
+    let outCtx = null
+    let outGain = null
+    let outAnalyser = null
+    let playHead = 0
+    const playing = new Set()
+    let inLevel = 0
+    let lastUserVoiceAt = 0
+    // Background level the mic settles to (fans, music, a fake test device). "The user is talking"
+    // means clearly above it, so steady noise cannot hold updates back.
+    let noiseFloor = 0.01
+    let lastModelAudioAt = 0
+
+    function ensureOutput() {
+      if (outCtx) {
+        return
+      }
+
+      const Ctx = window.AudioContext || window.webkitAudioContext
+      outCtx = new Ctx({ sampleRate: GL_OUTPUT_RATE })
+      outGain = outCtx.createGain()
+      outAnalyser = outCtx.createAnalyser()
+      outAnalyser.fftSize = 512
+      outGain.connect(outAnalyser)
+      outAnalyser.connect(outCtx.destination)
+      playHead = 0
+    }
+
+    function playPcm(b64) {
+      ensureOutput()
+      const bytes = harkBytesFromBase64(b64)
+      const samples = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2))
+      const buffer = outCtx.createBuffer(1, samples.length, GL_OUTPUT_RATE)
+      const channel = buffer.getChannelData(0)
+
+      for (let i = 0; i < samples.length; i += 1) {
+        channel[i] = samples[i] / 0x8000
+      }
+
+      const node = outCtx.createBufferSource()
+      node.buffer = buffer
+      node.connect(outGain)
+      const start = Math.max(outCtx.currentTime + 0.04, playHead)
+      node.start(start)
+      playHead = start + buffer.duration
+      playing.add(node)
+      node.onended = () => {
+        playing.delete(node)
+
+        if (!playing.size) {
+          set({ modelSpeaking: false })
+          if (wire.scheduleNotices) {
+            wire.scheduleNotices(450)
+          }
+        }
+      }
+      lastModelAudioAt = harkNow()
+
+      if (!state.modelSpeaking) {
+        set({ modelSpeaking: true })
+      }
+    }
+
+    function flushPlayback() {
+      playing.forEach(node => {
+        try {
+          node.stop()
+        } catch {
+          // already stopped
+        }
+      })
+      playing.clear()
+      playHead = 0
+
+      if (state.modelSpeaking) {
+        set({ modelSpeaking: false })
+      }
+    }
+
+    async function startMic() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('This window has no microphone access.')
+      }
+
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      })
+      const Ctx = window.AudioContext || window.webkitAudioContext
+
+      try {
+        micCtx = new Ctx({ sampleRate: GL_INPUT_RATE })
+      } catch {
+        micCtx = new Ctx()
+      }
+
+      micSource = micCtx.createMediaStreamSource(micStream)
+      // ScriptProcessor keeps this file free of worklet modules (catalog rule: no blob/module loads).
+      micNode = micCtx.createScriptProcessor(GL_CHUNK, 1, 1)
+      micSink = micCtx.createGain()
+      micSink.gain.value = 0
+      micNode.onaudioprocess = event => {
+        const input = event.inputBuffer.getChannelData(0)
+        const level = harkRms(input)
+        inLevel = inLevel * 0.6 + level * 0.4
+
+        noiseFloor = level < noiseFloor ? noiseFloor * 0.9 + level * 0.1 : noiseFloor * 0.998 + level * 0.002
+
+        if (level > Math.max(0.02, noiseFloor * 3)) {
+          lastUserVoiceAt = harkNow()
+        }
+
+        if (state.muted || !live() || state.phase !== 'live') {
+          return
+        }
+
+        const pcm = harkFloatToPcm16(harkResample(input, micCtx.sampleRate, GL_INPUT_RATE))
+        send({
+          realtimeInput: {
+            audio: { data: harkBase64FromBytes(new Uint8Array(pcm.buffer)), mimeType: `audio/pcm;rate=${GL_INPUT_RATE}` }
+          }
+        })
+      }
+      micSource.connect(micNode)
+      micNode.connect(micSink)
+      micSink.connect(micCtx.destination)
+    }
+
+    function stopMic() {
+      try {
+        if (micNode) {
+          micNode.onaudioprocess = null
+          micNode.disconnect()
+        }
+        if (micSource) {
+          micSource.disconnect()
+        }
+        if (micSink) {
+          micSink.disconnect()
+        }
+      } catch {
+        // nodes already torn down
+      }
+
+      if (micStream) {
+        micStream.getTracks().forEach(track => track.stop())
+      }
+
+      if (micCtx) {
+        micCtx.close().catch(() => undefined)
+      }
+
+      micStream = micCtx = micNode = micSource = micSink = null
+      inLevel = 0
+    }
+
+    function levels() {
+      let out = 0
+
+      if (outAnalyser && playing.size) {
+        const data = new Uint8Array(outAnalyser.fftSize)
+        outAnalyser.getByteTimeDomainData(data)
+        let sum = 0
+
+        for (let i = 0; i < data.length; i += 1) {
+          const v = (data[i] - 128) / 128
+          sum += v * v
+        }
+
+        out = Math.sqrt(sum / data.length)
+      }
+
+      return { input: state.muted ? 0 : Math.min(1, inLevel * 4), output: Math.min(1, out * 3) }
+    }
+
+    // The mic and the speakers need the click's user activation: start both in one go.
+    async function begin() {
+      ensureOutput()
+      await outCtx.resume()
+      await startMic()
+    }
+
+    // What the notice queue needs to know about speaking, without reaching into the device state.
+    function clock() {
+      return { playing: playing.size, lastAudioAt: lastModelAudioAt, lastUserVoiceAt }
+    }
+
+    function idle() {
+      return !playing.size || !outCtx || outCtx.currentTime >= playHead
+    }
+
+    function teardown() {
+      stopMic()
+      flushPlayback()
+
+      if (outCtx) {
+        outCtx.close().catch(() => undefined)
+        outCtx = outGain = outAnalyser = null
+      }
+    }
+
+    return { begin, playPcm, flushPlayback, levels, clock, idle, teardown, ensureOutput, startMic, stopMic }
+  }
+
+  // ── store: the one place the call's state lives ─────────────────────────────────────────────────
+
+  function harkStore(env) {
+    const listeners = new Set()
+    const state = {
+      phase: 'idle', // idle | connecting | live | reconnecting | ending | error
+      error: '',
+      muted: false,
+      pausedUntil: 0,
+      modelSpeaking: false,
+      userSpeaking: false,
+      model: '',
+      voice: '',
+      persona: '',
+      personaLabel: '',
+      agentName: 'Hermes', // this profile's display name, from the backend
+      startedAt: 0,
+      transcript: [], // { id, role: 'user'|'assistant'|'system', text, ts, final }
+      activity: [], // { id, name, label, status: 'running'|'done'|'error', detail, ts }
+      delegation: null // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
+    }
+    let seq = 0
+    let emitQueued = false
+
+    function emit() {
+      if (emitQueued) {
+        return
+      }
+
+      emitQueued = true
+      Promise.resolve().then(() => {
+        emitQueued = false
+        const snap = snapshot()
+        listeners.forEach(fn => {
+          try {
+            fn(snap)
+          } catch (error) {
+            log('warn', `listener failed: ${error}`)
+          }
+        })
+      })
+    }
+
+    function snapshot() {
+      return {
+        ...state,
+        transcript: state.transcript.slice(),
+        activity: state.activity.slice(),
+        delegation: state.delegation ? { ...state.delegation } : null
+      }
+    }
+
+    function set(patch) {
+      Object.assign(state, patch)
+      emit()
+    }
+
+    function log(level, message) {
+      if (env.log) {
+        env.log(level, message)
+      }
+    }
+
+    function nextId(prefix) {
+      seq += 1
+
+      return `${prefix}${seq}`
+    }
+
+    function addTranscript(role, text, final) {
+      const clean = String(text || '')
+      const last = state.transcript[state.transcript.length - 1]
+
+      if (last && last.role === role && !last.final) {
+        last.text += clean
+        last.final = Boolean(final)
+        last.ts = harkNow()
+      } else if (clean.trim()) {
+        state.transcript.push({ id: nextId('t'), role, text: clean, ts: harkNow(), final: Boolean(final) })
+
+        if (state.transcript.length > GL_MAX_TRANSCRIPT) {
+          state.transcript.splice(0, state.transcript.length - GL_MAX_TRANSCRIPT)
+        }
+      }
+
+      emit()
+    }
+
+    function sealTranscript(role) {
+      const last = state.transcript[state.transcript.length - 1]
+
+      if (last && (!role || last.role === role)) {
+        last.final = true
+      }
+    }
+
+    function addActivity(name, label, status, detail) {
+      const item = { id: nextId('a'), name, label, status, detail: detail || '', ts: harkNow() }
+      state.activity.push(item)
+
+      if (state.activity.length > GL_MAX_ACTIVITY) {
+        state.activity.splice(0, state.activity.length - GL_MAX_ACTIVITY)
+      }
+
+      emit()
+
+      return item
+    }
+
+    function finishActivity(item, status, detail) {
+      item.status = status
+      if (detail !== undefined) {
+        item.detail = detail
+      }
+      emit()
+    }
+
+    function subscribe(fn) {
+      listeners.add(fn)
+      fn(snapshot())
+
+      return () => listeners.delete(fn)
+    }
+
+    return { state, set, emit, snapshot, log, nextId, addTranscript, sealTranscript, addActivity, finishActivity, subscribe }
+  }
+
+  function createGeminiLiveEngine(env) {
+    const store = harkStore(env)
+    const wire = {}
+    const audio = harkAudio(env, store, wire)
+    const { state, set, emit, snapshot, log, nextId, addTranscript, sealTranscript, addActivity, finishActivity, subscribe } = store
+    const { playPcm, flushPlayback, levels, clock, idle: audioIdle, teardown: teardownAudio } = audio
+    const link = harkLink(env, store, audio, wire)
+    const {
+      send, connect, reconnect, handleFrame, queueNotice, scheduleNotices, flushNotices,
+      afterPlayback, checkFollowThrough, recoverFromQuota
+    } = link
+    const tools = harkTools(env, store, link, wire)
+    const {
+      refreshBrief, stopTracking, dropApproval, answerApproval, gestureAnswered,
+      syncApproval, listenForApproval, runTool, visual, CLIENT_TOOLS, threadIndex, finishDelegation
+    } = tools
+    // Every factory reaches the others through wire, and only through wire.
+    wire.send = link.send
+    wire.live = link.live
+    wire.scheduleNotices = delay => link.scheduleNotices(delay)
+    wire.mcpBrief = tools.mcpBrief
+    wire.runTool = call => runTool(call)
+    wire.listenForApproval = () => listenForApproval()
+    wire.cancelledCalls = tools.cancelledCalls
+    wire.fail = message => fail(message)
+    wire.stop = reason => stop(reason)
+    wire.setMuted = muted => setMuted(muted)
     // ── lifecycle ────────────────────────────────────────────────────────────────────────────────
 
     function fail(message) {
@@ -2640,11 +2691,7 @@
     function teardown() {
       teardownAudio()
       link.teardown()
-
-      if (pauseTimer) {
-        window.clearTimeout(pauseTimer)
-        pauseTimer = 0
-      }
+      tools.cancelPause()
     }
 
     async function start(options) {
@@ -2672,14 +2719,7 @@
         await audio.begin()
         const [context] = await Promise.all([
           env.chatContext ? env.chatContext().catch(() => ({})) : {},
-          loadMcpCatalog(true)
-            .then(servers => {
-              mcpBrief = servers
-                .filter(s => s.tools.length)
-                .slice(0, 12)
-                .map(s => ({ server: s.server, tools: s.tools.slice(0, 30).map(t => t.name) }))
-            })
-            .catch(error => log('warn', `MCP catalog unavailable: ${(error && error.message) || error}`))
+          refreshBrief().catch(error => log('warn', `MCP catalog unavailable: ${(error && error.message) || error}`))
         ])
         await connect({ ...(options || {}), context })
         set({ phase: 'live' })
