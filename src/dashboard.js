@@ -361,14 +361,11 @@
     )
   }
 
-  // Personas and memory are edited here, from what /status reports: nothing in this panel is a
-  // fixed list. A new setting shows up as soon as the backend allows it.
+  // One screen for what the user can change, from /status alone: no list is written here, and a
+  // backend older than this bundle says so instead of pretending the settings work.
   function SettingsPanel(props) {
-    const status = props.status || {}
-    const settings = status.settings || {}
-    const memory = status.memory || {}
-    const custom = settings.custom_personas || {}
-    const [draft, setDraft] = useState({ name: '', style: '', project: settings.memory_project || 'default' })
+    const model = harkSettingsModel(props.status)
+    const [draft, setDraft] = useState({ name: '', style: '', project: model.memory.project })
     const [note, setNote] = useState('')
     const [open, setOpen] = useState(false)
 
@@ -378,21 +375,18 @@
         setNote('Saved.')
         props.onChanged()
       } catch (error) {
-        setNote((error && error.message) || String(error))
+        setNote(harkWriteError(error))
       }
     }
 
     if (!open) {
-      return h(
-        'button',
-        { className: 'hark-link', type: 'button', onClick: () => setOpen(true) },
-        `Settings · persona ${settings.persona || 'hermes'} · memory ${memory.effective || status.memory_provider || 'native'}`
-      )
+      return h('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(true) }, model.line)
     }
 
     return h(
       'div',
       { className: 'hark-settings' },
+      model.stale ? h('div', { className: 'hark-error hark-small' }, 'This screen needs the gateway restarted once (Restart gateway, bottom left).') : null,
       h(
         'div',
         { className: 'hark-settings__row' },
@@ -401,28 +395,35 @@
           'select',
           {
             className: 'hark-native-select',
-            value: memory.choice || 'auto',
+            disabled: !model.ready,
+            value: model.memory.choice,
             onChange: e => void send('/settings', { memory_provider: e.target.value })
           },
-          (memory.options || ['auto', 'native', 'memcore', 'off']).map(o => h('option', { key: o, value: o }, o))
+          model.memory.options.map(o => h('option', { key: o, value: o }, o === model.memory.effective ? `${o} · in use` : o))
         ),
         h('input', {
           className: 'hark-input hark-input--tight',
+          disabled: !model.ready,
           value: draft.project,
           onChange: e => setDraft(Object.assign({}, draft, { project: e.target.value }))
         }),
-        h('button', { className: 'hark-link', type: 'button', onClick: () => void send('/settings', { memory_project: draft.project || 'default' }) }, 'Save project')
+        h('button', {
+          className: 'hark-link',
+          type: 'button',
+          disabled: !model.ready,
+          onClick: () => void send('/settings', { memory_project: draft.project || 'default' })
+        }, 'Save project')
       ),
       h(
         'div',
         { className: 'hark-settings__list' },
-        Object.keys(custom).map(name =>
+        model.names.map(name =>
           h(
             'div',
             { className: 'hark-settings__persona', key: name },
-            h('span', null, name),
-            h('button', { className: 'hark-link', type: 'button', onClick: () => setDraft(Object.assign({}, draft, { name, style: custom[name] })) }, 'Edit'),
-            h('button', { className: 'hark-link', type: 'button', onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE') }, 'Delete')
+            h('span', null, name === model.persona ? `${name} · in use` : name),
+            h('button', { className: 'hark-link', type: 'button', disabled: !model.ready, onClick: () => setDraft(Object.assign({}, draft, { name, style: model.custom[name] })) }, 'Edit'),
+            h('button', { className: 'hark-link', type: 'button', disabled: !model.ready, onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE') }, 'Delete')
           )
         )
       ),
@@ -431,15 +432,17 @@
         { className: 'hark-settings__row' },
         h('input', {
           className: 'hark-input hark-input--tight',
+          disabled: !model.ready,
           placeholder: 'persona name',
           value: draft.name,
           onChange: e => setDraft(Object.assign({}, draft, { name: e.target.value }))
         }),
-        h('button', { className: 'hark-link', type: 'button', onClick: () => void send('/persona', { name: draft.name, style: draft.style }) }, 'Save persona')
+        h('button', { className: 'hark-link', type: 'button', disabled: !model.ready, onClick: () => void send('/persona', { name: draft.name, style: draft.style }) }, 'Save persona')
       ),
       h('textarea', {
         className: 'hark-input',
         rows: 3,
+        disabled: !model.ready,
         placeholder: 'how this persona should speak on a call',
         value: draft.style,
         onChange: e => setDraft(Object.assign({}, draft, { style: e.target.value }))

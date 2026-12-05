@@ -932,6 +932,30 @@ test('an approval arrives by polling, so a surface with no host prompt still wor
   await t.engine.stop()
 })
 
+test('the settings line is honest about an older backend', () => {
+  const { harkSettingsModel } = loadEngine()
+  const old = harkSettingsModel({ ok: true, settings: { persona: 'mika', custom_personas: {} } })
+  assert.equal(old.ready, false)
+  assert.equal(old.stale, true)
+  assert.match(old.line, /restart the gateway/)
+
+  const now = harkSettingsModel({
+    ok: true,
+    settings: { persona: 'mika', custom_personas: { mika: 'sharp' } },
+    memory: { choice: 'auto', effective: 'memcore', options: ['auto', 'native', 'memcore', 'off'], project: 'default' }
+  })
+  assert.equal(now.ready, true)
+  assert.equal(now.stale, false)
+  assert.equal(now.line, 'Settings · persona mika · memory memcore (default)')
+  assert.deepEqual(now.names, ['mika'])
+})
+
+test('a missing route tells the user to restart the gateway', () => {
+  const { harkWriteError } = loadEngine()
+  assert.match(harkWriteError(new Error('404 Not Found')), /restart the gateway/i)
+  assert.equal(harkWriteError(new Error('voice must be a str')), 'voice must be a str')
+})
+
 test('harkPlain strips markdown for speech', () => {
   const { harkPlain } = loadEngine()
   assert.equal(harkPlain('## Done\n- **one** `two`\n[link](http://x)'), 'Done • one two link')

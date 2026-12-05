@@ -587,12 +587,11 @@ function Threads({ visible }) {
   })
 }
 
-// Personas and memory are edited from what /status reports: no fixed list lives in this file.
+// One screen for what the user can change, from /status alone: no list is written here, and a
+// backend older than this bundle says so instead of pretending the settings work.
 function SettingsPanel({ status, onChanged }) {
-  const settings = (status && status.settings) || {}
-  const memory = (status && status.memory) || {}
-  const custom = settings.custom_personas || {}
-  const [draft, setDraft] = useState({ name: '', style: '', project: settings.memory_project || 'default' })
+  const model = harkSettingsModel(status)
+  const [draft, setDraft] = useState({ name: '', style: '', project: model.memory.project })
   const [note, setNote] = useState('')
   const [open, setOpen] = useState(false)
 
@@ -602,40 +601,43 @@ function SettingsPanel({ status, onChanged }) {
       setNote('Saved.')
       onChanged()
     } catch (error) {
-      setNote((error && error.message) || String(error))
+      setNote(harkWriteError(error))
     }
   }
 
   if (!open) {
-    return jsx('button', {
-      className: 'hark-link',
-      type: 'button',
-      onClick: () => setOpen(true),
-      children: `Settings · persona ${settings.persona || 'hermes'} · memory ${memory.effective || 'native'}`
-    })
+    return jsx('button', { className: 'hark-link', type: 'button', onClick: () => setOpen(true), children: model.line })
   }
 
   return jsxs('div', {
     className: 'hark-settings',
     children: [
+      model.stale
+        ? jsx('div', { className: 'hark-error hark-small', children: 'This screen needs the gateway restarted once (Restart gateway, bottom left).' })
+        : null,
       jsxs('div', {
         className: 'hark-settings__row',
         children: [
           jsx('span', { className: 'hark-field__label', children: 'Memory' }),
           jsx('select', {
             className: 'hark-native-select',
-            value: memory.choice || 'auto',
+            disabled: !model.ready,
+            value: model.memory.choice,
             onChange: e => void send('/settings', { memory_provider: e.target.value }),
-            children: (memory.options || ['auto', 'native', 'memcore', 'off']).map(o => jsx('option', { key: o, value: o, children: o }))
+            children: model.memory.options.map(o =>
+              jsx('option', { key: o, value: o, children: o === model.memory.effective ? `${o} · in use` : o })
+            )
           }),
           jsx('input', {
             className: 'hark-input hark-input--tight',
+            disabled: !model.ready,
             value: draft.project,
             onChange: e => setDraft({ ...draft, project: e.target.value })
           }),
           jsx('button', {
             className: 'hark-link',
             type: 'button',
+            disabled: !model.ready,
             onClick: () => void send('/settings', { memory_project: draft.project || 'default' }),
             children: 'Save project'
           })
@@ -643,22 +645,24 @@ function SettingsPanel({ status, onChanged }) {
       }),
       jsx('div', {
         className: 'hark-settings__list',
-        children: Object.keys(custom).map(name =>
+        children: model.names.map(name =>
           jsxs(
             'div',
             {
               className: 'hark-settings__persona',
               children: [
-                jsx('span', { children: name }),
+                jsx('span', { children: name === model.persona ? `${name} · in use` : name }),
                 jsx('button', {
                   className: 'hark-link',
                   type: 'button',
-                  onClick: () => setDraft({ ...draft, name, style: custom[name] }),
+                  disabled: !model.ready,
+                  onClick: () => setDraft({ ...draft, name, style: model.custom[name] }),
                   children: 'Edit'
                 }),
                 jsx('button', {
                   className: 'hark-link',
                   type: 'button',
+                  disabled: !model.ready,
                   onClick: () => void send(`/persona/${encodeURIComponent(name)}`, undefined, 'DELETE'),
                   children: 'Delete'
                 })
@@ -673,6 +677,7 @@ function SettingsPanel({ status, onChanged }) {
         children: [
           jsx('input', {
             className: 'hark-input hark-input--tight',
+            disabled: !model.ready,
             placeholder: 'persona name',
             value: draft.name,
             onChange: e => setDraft({ ...draft, name: e.target.value })
@@ -680,6 +685,7 @@ function SettingsPanel({ status, onChanged }) {
           jsx('button', {
             className: 'hark-link',
             type: 'button',
+            disabled: !model.ready,
             onClick: () => void send('/persona', { name: draft.name, style: draft.style }),
             children: 'Save persona'
           })
@@ -688,6 +694,7 @@ function SettingsPanel({ status, onChanged }) {
       jsx('textarea', {
         className: 'hark-input',
         rows: 3,
+        disabled: !model.ready,
         placeholder: 'how this persona should speak on a call',
         value: draft.style,
         onChange: e => setDraft({ ...draft, style: e.target.value })

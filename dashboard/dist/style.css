@@ -154,3 +154,11 @@
 .hark-settings__list { display: flex; flex-direction: column; gap: 4px; }
 .hark-settings__persona { display: flex; gap: 10px; align-items: center; font-size: 12px; }
 .hark-input--tight { max-width: 180px; }
+
+.hark-settings .hark-native-select[disabled],
+.hark-settings .hark-input[disabled],
+.hark-settings .hark-link[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.hark-settings .hark-input { width: 100%; }

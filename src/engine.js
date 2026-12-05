@@ -121,6 +121,42 @@ function harkPromisedAction(text) {
   return GL_PROMISE.test(s) || GL_PROMISE_TH.test(s)
 }
 
+// One description of the settings screen, built from /status alone, so both shells render the same
+// thing and a backend older than the UI says so instead of pretending.
+function harkSettingsModel(status) {
+  const settings = (status && status.settings) || {}
+  const memory = (status && status.memory) || null
+  const custom = settings.custom_personas || {}
+  const persona = settings.persona || ''
+
+  return {
+    ready: Boolean(memory),
+    stale: Boolean(status && status.ok && !memory),
+    memory: {
+      choice: (memory && memory.choice) || '',
+      effective: (memory && memory.effective) || '',
+      options: (memory && memory.options) || [],
+      project: (memory && memory.project) || settings.memory_project || '',
+      writable: Boolean(memory && memory.writable)
+    },
+    persona,
+    custom,
+    names: Object.keys(custom),
+    line: memory
+      ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
+      : 'Settings · restart the gateway to load this screen'
+  }
+}
+
+function harkWriteError(error) {
+  const message = (error && (error.message || error.detail)) || String(error)
+  if (/404|not found/i.test(message)) {
+    return 'The gateway is running an older hark. Restart the gateway, then try again.'
+  }
+
+  return message
+}
+
 function harkClip(text, limit) {
   const s = String(text == null ? '' : text)
   return s.length <= limit ? s : `${s.slice(0, limit)} …`
