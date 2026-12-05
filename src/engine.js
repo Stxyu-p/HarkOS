@@ -1547,11 +1547,11 @@ function harkTools(env, store, link, wire) {
   }
 
   function finishDelegation(d, payload) {
-    harkEvent(env, { event: 'job.end', job: d.id, session: d.sessionId || '', status: (payload && payload.status) || 'complete', ms: harkNow() - d.startedAt })
     if (d.status === 'done' || d.status === 'failed') {
       return
     }
 
+    harkEvent(env, { event: 'job.end', job: d.id, session: d.sessionId || '', status: (payload && payload.status) || 'complete', ms: harkNow() - d.startedAt })
     const status = String(payload.status || 'complete')
     const failed = status === 'error' || status === 'failed' || Boolean(payload.error)
     const interrupted = status === 'interrupted' || status === 'cancelled'

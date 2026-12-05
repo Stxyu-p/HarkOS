@@ -501,6 +501,19 @@ test('with the queue off, calls run at once', async () => {
   await t.engine.stop()
 })
 
+test('a job that finishes twice writes one job.end', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const { state, finishDelegation } = t.engine._test
+  state.jobs = [{ id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0 }]
+  finishDelegation(state.jobs[0], { text: 'done', status: 'complete' })
+  finishDelegation(state.jobs[0], { text: 'done', status: 'complete' })
+  await tick(10)
+  assert.equal(t.logs.filter(row => row && row.event === 'job.end').length, 1)
+  await t.engine.stop()
+})
+
 test('a new call starts with what the last one left behind', async () => {
   installBrowserFakes()
   const t = makeEngine()
