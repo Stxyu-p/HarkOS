@@ -2664,12 +2664,11 @@ function createGeminiLiveEngine(env) {
   const store = harkStore(env)
   const wire = {}
   const audio = harkAudio(env, store, wire)
-  const { state, set, emit, snapshot, log, nextId, addTranscript, sealTranscript, addActivity, finishActivity, subscribe } = store
-  const { playPcm, flushPlayback, levels, clock, idle: audioIdle, teardown: teardownAudio } = audio
+  const { state, set, snapshot, log, addTranscript, subscribe } = store
+  const { levels, teardown: teardownAudio } = audio
   const link = harkLink(env, store, audio, wire)
   const {
-    send, connect, reconnect, handleFrame, queueNotice, scheduleNotices, flushNotices,
-    afterPlayback, checkFollowThrough, recoverFromQuota
+    send, connect, reconnect, handleFrame, queueNotice, scheduleNotices, flushNotices, recoverFromQuota
   } = link
   const tools = harkTools(env, store, link, wire)
   const {
