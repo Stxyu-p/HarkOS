@@ -244,3 +244,17 @@ def test_core_wires_settings_context_and_the_tool_declaration(home, core, monkey
                                {"transcript": [{"role": "user", "text": "how long has the box been up?"}]})
     assert out.get("exit_code") == 0, out
     assert seen["key"] == "k-123" and "how long has the box been up" in seen["text"] and "is it up" in seen["text"]
+
+
+def test_a_flag_cannot_smuggle_a_secret_path_past_layer_one(shell, tmp_path):
+    """The regression: a global value-flag table let these skip the path check entirely."""
+    for command in ("cat -n /etc/shadow", "cat -A /root/.ssh/id_rsa", "ls -d /root/.ssh",
+                    "wc -l /etc/shadow", "file -b /root/.ssh/id_rsa"):
+        argv, reason = shell.check_command(command, tmp_path)
+        assert argv is None, f"{command} was allowed"
+        assert "secret" in reason or "private" in reason or "outside" in reason, reason
+
+
+def test_grep_checks_the_file_after_its_pattern(shell, tmp_path):
+    argv, reason = shell.check_command("grep -n root /etc/shadow", tmp_path)
+    assert argv is None and reason

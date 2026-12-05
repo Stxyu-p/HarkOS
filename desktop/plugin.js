@@ -75,7 +75,6 @@ const GL_SECRET_VALUE =
   /\b(?:api[\s_-]?keys?|(?:access|auth|bearer|session)[\s_-]?tokens?|secret[\s_-]?keys?|passwords?|private[\s_-]?keys?|credentials?)\b/i
 const GL_REVEAL =
   /\b(?:read|show|open|print|cat|display|dump|list|summari[sz]e|tell me|what(?:'s| is| are)|contents?|copy|send|e-?mail|upload|post|share|paste|reveal|look (?:at|in|inside|through)|check|inspect|give me|extract|fetch|grep|search|review)\b/i
-const GL_HOW_TO = /\bhow (?:do|to|can|should)\b/i
 
 // One JSON line per event, so a real call can be measured afterwards. Events are batched: a live
 // call fires dozens per turn and each POST is a round trip the audio pipeline does not need.
@@ -119,9 +118,11 @@ function harkEvent(env, payload) {
   }
 }
 
+// A request to reveal something secret is refused. "How to" used to wave it through, which let
+// "how to print the .env" sail past the gate: a question is not a licence to read a credential.
 function harkSecretRequest(text) {
   const value = String(text || '')
-  if (!GL_REVEAL.test(value) || GL_HOW_TO.test(value)) {
+  if (!GL_REVEAL.test(value)) {
     return false
   }
 
@@ -1156,6 +1157,14 @@ function harkTools(env, store, link, wire) {
     queueChanged()
 
     return true
+  }
+
+  // A reconnect starts a new socket: calls queued for the old one can never be answered, and a
+  // running one must not leave the queue believing it is still busy.
+  function clearToolQueue() {
+    toolQueue.length = 0
+    toolRunning = false
+    queueChanged()
   }
 
   function routeOf(name) {
@@ -2268,6 +2277,7 @@ function harkTools(env, store, link, wire) {
     CLIENT_TOOLS,
     enqueueTool,
     cancelQueuedTool,
+    clearToolQueue,
     jobCap,
     startTracking,
     pollJob,
@@ -2493,6 +2503,7 @@ function harkLink(env, store, audio, wire) {
     reconnecting = true
     set({ phase: 'reconnecting' })
     flushPlayback()
+    wire.clearToolQueue()
 
     try {
       while (reconnectAttempts < GL_RECONNECT_ATTEMPTS && !ending) {
@@ -2907,6 +2918,9 @@ function harkAudio(env, store, wire) {
       throw new Error('This window has no microphone access.')
     }
 
+    // A second start (a reconnect, a repeated click) must not leak the first context and stream.
+    stopMic()
+
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     })
@@ -2928,15 +2942,16 @@ function harkAudio(env, store, wire) {
       const level = harkRms(input)
       inLevel = inLevel * 0.6 + level * 0.4
 
+      // A muted or dead call must not train the noise floor or count as the user speaking.
+      if (state.muted || !live() || state.phase !== 'live') {
+        return
+      }
+
       noiseFloor = level < noiseFloor ? noiseFloor * 0.9 + level * 0.1 : noiseFloor * 0.998 + level * 0.002
       ambientPeak = Math.max(level, ambientPeak * 0.95)
 
       if (level > Math.max(0.02, noiseFloor * 3)) {
         lastUserVoiceAt = harkNow()
-      }
-
-      if (state.muted || !live() || state.phase !== 'live') {
-        return
       }
 
       const pcm = harkFloatToPcm16(harkResample(input, micCtx.sampleRate, GL_INPUT_RATE))
@@ -2952,20 +2967,24 @@ function harkAudio(env, store, wire) {
   }
 
   function stopMic() {
-    try {
-      if (micNode) {
-        micNode.onaudioprocess = null
-        micNode.disconnect()
+    // Each node is torn down on its own: one failure must not leave the others connected.
+    const drop = (node, before) => {
+      if (!node) {
+        return
       }
-      if (micSource) {
-        micSource.disconnect()
+      try {
+        if (before) {
+          before(node)
+        }
+        node.disconnect()
+      } catch {
+        // already disconnected
       }
-      if (micSink) {
-        micSink.disconnect()
-      }
-    } catch {
-      // nodes already torn down
     }
+
+    drop(micNode, node => { node.onaudioprocess = null })
+    drop(micSource)
+    drop(micSink)
 
     if (micStream) {
       micStream.getTracks().forEach(track => track.stop())
@@ -3197,7 +3216,7 @@ function createGeminiLiveEngine(env) {
   const {
     refreshBrief, stopTracking, dropApproval, answerApproval, gestureAnswered,
     syncApproval, listenForApproval, runTool, visual, noteProgress, notePartial, CLIENT_TOOLS, threadIndex, finishDelegation,
-    enqueueTool, cancelQueuedTool, jobCap, startTracking, pollJob
+    enqueueTool, cancelQueuedTool, clearToolQueue, jobCap, startTracking, pollJob
   } = tools
   // Every factory reaches the others through wire, and only through wire.
   wire.send = link.send
@@ -3208,6 +3227,7 @@ function createGeminiLiveEngine(env) {
   wire.answerEdit = choice => answerEdit(choice)
   wire.enqueueTool = call => enqueueTool(call)
   wire.cancelQueuedTool = id => cancelQueuedTool(id)
+  wire.clearToolQueue = () => clearToolQueue()
   wire.listenForApproval = () => listenForApproval()
   wire.cancelledCalls = tools.cancelledCalls
   wire.cue = () => audio.cue()
@@ -3437,7 +3457,7 @@ function createGeminiLiveEngine(env) {
     gestureAnswered,
     _test: {
       syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
-      enqueueTool, cancelQueuedTool, pollJob, startTracking, harkEvent, flushEvents,
+      enqueueTool, cancelQueuedTool, clearToolQueue, pollJob, startTracking, harkEvent, flushEvents,
       queueNotice, flushNotices, finishDelegation, noteProgress, notePartial, progress: GL_PROGRESS
     }
   }

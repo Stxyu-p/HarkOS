@@ -104,7 +104,17 @@ def path_refusal(raw: str, cwd: Optional[Path], hermes_home: Optional[Path] = No
     secret = f"{raw} looks like a secret or private file"
     homes = {resolved_home for h in (hermes_home or default_hermes_home(), Path.home() / ".hermes")
              if (resolved_home := _resolve(str(h), Path("/"))) is not None}
-    if any(part.startswith(".") for part in Path(text).parts[1:]) or any(_within(resolved, h) for h in homes):
+    inside_root = root is not None and _within(resolved, root)
+    if inside_root:
+        # Only the part after the workspace root is judged: a workspace that itself lives under
+        # ~/.local or ~/.hermes must still be able to read its own plain files.
+        try:
+            dot_parts = resolved.relative_to(root).parts
+        except ValueError:
+            dot_parts = Path(text).parts[1:]
+    else:
+        dot_parts = Path(text).parts[1:]
+    if any(part.startswith(".") for part in dot_parts) or any(_within(resolved, h) for h in homes):
         return secret
     if _PROC_SECRET.match(text) or any(text == p or text.startswith(p + "/") for p in _SECRET_PREFIXES):
         return secret
@@ -126,21 +136,45 @@ def _paths(args: list[str]) -> list[str]:
     return [a for a in args if not a.startswith("-")]
 
 
-# Flags whose next argument is a value, not a path (so it is not path-checked or counted).
-_VALUE_FLAGS = {"-n", "-c", "-m", "-A", "-B", "-C", "-d", "-x", "-o", "--sort", "-u", "--tail", "--since",
-                "--until", "--format", "-name", "-iname", "-type", "-maxdepth", "-mindepth", "-mtime", "-mmin",
-                "-size", "-path", "--lines", "--unit", "-p", "--priority", "-b", "--boot", "--output", "--author"}
+# Flags that eat the NEXT argument, per program, for the path check only. A flag that is not listed
+# for its program never hides the argument after it, so an unexpected combination fails safe instead
+# of letting `cat -n /etc/shadow` skip the path check.
+PATH_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "head": frozenset({"-n", "-c"}),
+    "tail": frozenset({"-n", "-c"}),
+    "grep": frozenset({"-m", "-A", "-B", "-C"}),
+    "du": frozenset({"-d"}),
+    "stat": frozenset({"-c"}),
+    "lsblk": frozenset({"-o"}),
+    "ps": frozenset({"-o", "--sort"}),
+    "find": frozenset({"-name", "-iname", "-type", "-maxdepth", "-mindepth", "-mtime", "-mmin",
+                       "-size", "-newer", "-path"}),
+    "journalctl": frozenset({"-u", "--unit", "-n", "--lines", "--since", "--until", "-p",
+                             "--priority", "-b", "--boot", "-o", "--output"}),
+    "systemctl": frozenset({"-n", "--lines", "--type", "--state"}),
+    "docker": frozenset({"--format", "-n", "--last", "--tail", "--since", "--until"}),
+    "git": frozenset({"-n", "--since", "--author"}),
+}
 
 
 def path_args(prog: str, args: list[str]) -> list[str]:
-    """The arguments that name files, for the secret-path check."""
+    """The arguments that name files, for the secret-path check.
+
+    A flag never hides the next argument unless *this* program declares it as a value flag, and a
+    ``--flag=value`` whose flag is not a value flag is checked too.
+    """
+    value_flags = PATH_VALUE_FLAGS.get(prog, frozenset())
     out, skip = [], False
     for a in args:
         if skip:
             skip = False
             continue
         if a.startswith("-"):
-            skip = a in _VALUE_FLAGS
+            name, _, value = a.partition("=")
+            if "=" in a and name not in value_flags:
+                out.append(value)
+                continue
+            skip = a in value_flags and "=" not in a
             continue
         out.append(a)
     return out[1:] if prog == "grep" else out  # grep's first positional is the pattern

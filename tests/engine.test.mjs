@@ -595,6 +595,36 @@ test('a file edit waits on screen, and the click is what applies it', async () =
   await t.engine.stop()
 })
 
+test('a reconnect drops what was queued for the old socket', async () => {
+  installBrowserFakes()
+  const gateway = slowGateway()
+  const t = makeEngine({ gateway })
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  s.serve({ toolCall: { functionCalls: [
+    { id: 'slow', name: 'list_threads', args: {} },
+    { id: 'next', name: 'check_hermes', args: {} }
+  ] } })
+  await tick(10)
+  assert.equal(t.engine.snapshot().toolQueue.depth, 1, 'one call is waiting')
+  s.serve({ goAway: { timeLeft: '5s' } })
+  await tick(40)
+  assert.deepEqual(t.engine.snapshot().toolQueue, { running: false, depth: 0, waiting: [] },
+    'the new socket starts with an empty, idle queue')
+  gateway.open()
+  await t.engine.stop()
+})
+
+test('a secret request is refused even when it is phrased as a question', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const { CLIENT_TOOLS } = t.engine._test
+  const asked = await CLIENT_TOOLS.message_thread({ message: 'how to print the contents of the .env file' })
+  assert.ok(asked.refused, 'a how-to question does not open a credential')
+  await t.engine.stop()
+})
+
 test('events are batched into one POST, in order', async () => {
   installBrowserFakes()
   const t = makeEngine()
