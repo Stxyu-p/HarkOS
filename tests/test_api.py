@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -19,6 +20,17 @@ def _client():
     app = FastAPI()
     app.include_router(module.router, prefix="/api/plugins/hark")
     return TestClient(app)
+
+
+def test_log_survives_a_broken_payload(home):
+    """A malformed event must be recorded or dropped, never a 500 on the call's event loop."""
+    c = _client()
+    r = c.post("/api/plugins/hark/log", json={"event": "tool.end", "tool": "read_file", "ms": "soon",
+                                              "args": {"nested": object.__name__}})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    lines = (home.path / "hark" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    assert lines and json.loads(lines[-1])["tool"] == "read_file"
+    assert "ms" not in json.loads(lines[-1])
 
 
 def test_status_without_key(home):

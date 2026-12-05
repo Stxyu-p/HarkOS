@@ -17,6 +17,7 @@ Everything here is profile-scoped at call time (``get_hermes_home()``), never ca
 from __future__ import annotations
 
 import base64
+import copy
 import datetime as _dt
 import hashlib
 import json
@@ -40,12 +41,17 @@ logger = logging.getLogger(__name__)
 def _manifest_field(name: str, fallback: str) -> str:
     """A field from the native manifest beside this module — never written twice."""
     try:
-        for line in (Path(__file__).resolve().parent / "plugin.yaml").read_text(encoding="utf-8").splitlines():
-            if line.startswith(f"{name}:"):
-                return line.split(":", 1)[1].strip().strip("\"'") or fallback
+        text = (Path(__file__).resolve().parent / "plugin.yaml").read_text(encoding="utf-8")
     except OSError:
-        pass
-    return fallback
+        return fallback
+    try:
+        import yaml
+        value = (yaml.safe_load(text) or {}).get(name)
+        return str(value).strip() if value not in (None, "") else fallback
+    except Exception:
+        # No YAML reader: take the top-level line, and ignore an inline comment.
+        match = re.search(rf"^{re.escape(name)}:\s*([^#\n]+)", text, re.MULTILINE)
+        return match.group(1).strip().strip("\"'") if match else fallback
 
 
 PLUGIN_ID = _manifest_field("name", "hark")
@@ -143,6 +149,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
                                 "that it is running. Never claim a result before a tool confirms it."},
 }
 TURN_DETECTION = ("patient", "balanced", "snappy")
+# Bounds for the number settings the screen may write.
+_INT_RANGES = {"tool_queue_depth": (1, 32), "journal_window_minutes": (1, 120), "job_history": (1, 20)}
 MEMORY_PROVIDERS = ("auto", "native", "memcore", "off")
 # Everything the UI may change. A key that is not here is not writable from a call screen.
 WRITABLE = ("model", "voice", "persona", "custom_instructions", "custom_personas", "google_search",
@@ -168,7 +176,7 @@ def load_settings() -> dict[str, Any]:
         raw = (((cfg.get("plugins") or {}).get("entries") or {}).get(PLUGIN_ID) or {}).get("settings") or {}
     except Exception as exc:  # config backend unavailable → defaults, but say so in the log
         logger.debug("hark: settings unreadable, using defaults (%s)", exc)
-    out = dict(DEFAULT_SETTINGS)
+    out = copy.deepcopy(DEFAULT_SETTINGS)
     for key, default in DEFAULT_SETTINGS.items():
         if key in raw and raw[key] is not None and isinstance(raw[key], type(default)):
             out[key] = raw[key]
@@ -192,19 +200,21 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
         default = DEFAULT_SETTINGS[key]
         if value is None or not isinstance(value, type(default)):
             raise ValueError(f"{key} must be a {type(default).__name__}")
-        if key == "persona" and value not in personas({**load_settings(), **clean}):
-            raise ValueError(f"no persona named {value}")
+        # bool is an int in Python: a checkbox must never land in a number.
+        if type(default) is int and isinstance(value, bool):
+            raise ValueError(f"{key} must be an int")
         if key == "memory_provider" and value not in MEMORY_PROVIDERS:
             raise ValueError(f"memory_provider must be one of {', '.join(MEMORY_PROVIDERS)}")
         if key == "turn_detection" and value not in TURN_DETECTION:
             raise ValueError(f"turn_detection must be one of {', '.join(TURN_DETECTION)}")
-        if key == "tool_queue_depth" and not 1 <= int(value) <= 32:
-            raise ValueError("tool_queue_depth must be 1-32")
-        if key == "journal_window_minutes" and not 1 <= int(value) <= 120:
-            raise ValueError("journal_window_minutes must be 1-120")
-        if key == "job_history" and not 1 <= int(value) <= 20:
-            raise ValueError("job_history must be 1-20")
+        if key in _INT_RANGES:
+            low, high = _INT_RANGES[key]
+            if not low <= int(value) <= high:
+                raise ValueError(f"{key} must be {low}-{high}")
         clean[key] = value
+    # A persona may name one added in the same patch, so check it after the merge.
+    if "persona" in clean and clean["persona"] not in personas({**load_settings(), **clean}):
+        raise ValueError(f"no persona named {clean['persona']}")
 
     from hermes_cli.config import load_config_readonly, save_config
     cfg = load_config_readonly() or {}

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 import json
 from pathlib import Path
 
@@ -597,6 +599,39 @@ def test_every_writable_setting_has_a_field_on_the_screen(home, core):
     missing = set(core.WRITABLE) - shown - elsewhere
     assert not missing, f"settings with no field on the screen: {sorted(missing)}"
     assert not shown - set(core.WRITABLE), f"fields for keys the backend would refuse: {sorted(shown - set(core.WRITABLE))}"
+
+
+def test_settings_validation_has_no_python_traps(home, core, monkeypatch):
+    """bool is an int, and a persona may arrive with the persona it names."""
+    store = {"cfg": {}}
+
+    def fake_read():
+        return json.loads(json.dumps(store["cfg"]))
+
+    def fake_save(cfg, **kwargs):
+        store["cfg"] = cfg
+
+    monkeypatch.setitem(__import__("sys").modules, "hermes_cli.config", type("M", (), {
+        "load_config_readonly": staticmethod(fake_read),
+        "save_config": staticmethod(fake_save)
+    }))
+    with pytest.raises(ValueError, match="must be an int"):
+        core.save_settings({"tool_queue_depth": True})
+    core.save_settings({"custom_personas": {"pirate": "Talk like a pirate."}, "persona": "pirate"})
+    written = store["cfg"]["plugins"]["entries"]["hark"]["settings"]
+    assert written["persona"] == "pirate"
+
+
+def test_defaults_are_never_handed_out_by_reference(home, core):
+    first = core.load_settings()
+    first["custom_personas"]["leak"] = "should not stick"
+    assert "leak" not in core.load_settings()["custom_personas"]
+    assert "leak" not in core.DEFAULT_SETTINGS["custom_personas"]
+
+
+def test_the_manifest_version_is_read_from_the_yaml(home, core):
+    text = (Path(core.__file__).parent / "plugin.yaml").read_text(encoding="utf-8")
+    assert f"version: {core.VERSION}" in text
 
 
 def test_undo_puts_the_file_back(home, core, monkeypatch):
