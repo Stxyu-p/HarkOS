@@ -23,6 +23,8 @@ The voice takes the name of the profile you start the call from: its display nam
 | iPhone | `mobile_alarm_create`, `mobile_timer_start`, `mobile_alarms_list`, `mobile_alarm_cancel`, `mobile_reminder_create`, `mobile_reminders_list`, `mobile_reminder_complete`, `mobile_request_result` (on by default) | Alarms, timers and reminders straight from the voice, without a Hermes turn. Needs the `hermes-mobile-device-access` plugin and a paired iPhone, and each tool appears only when the Hermes Agent app has granted that access. The voice says it's done only once the phone confirms. A sleeping phone can take a while or miss the request, and the voice says it's waiting rather than guessing. Everything else on the phone goes through `ask_hermes`. |
 | Memory | `recall_memory`, `search_conversations` | Hermes' built-in memory and session search directly. An external provider (Honcho, Hindsight…) is searched through a Hermes turn, so its credentials stay with Hermes. |
 | The server | `run_readonly` (opt-in), `system_check` (opt-in) | See [Read-only commands](#read-only-commands). |
+| Project files | `read_file`, `grep_project` (on by default), `edit_line`, `undo_edit` (on by default) | Read-only eyes on the folder in `project_root`: numbered lines, a 200 KB / 400-line window, no hidden files, nothing outside the folder. `edit_line` only *proposes* a change — replace exact text or append a line — and nothing is written until you approve it on the call; every write keeps a `.bak-<stamp>` and `undo_edit` puts it back. See [Project files](#project-files). |
+| Screen | `look` (**off** by default) | One screenshot of the main display, taken only when you ask what is on screen, sent straight into the call as a single frame. Nothing is stored; the frame goes to Gemini and nowhere else. |
 | Web | Google Search grounding | Quick facts without a Hermes turn. Can be turned off. |
 | The call | `end_call`, `pause_listening`, `switch_persona`, `change_voice` | Personas: Hermes, Concise, Coach, Briefing, plus your own. |
 
@@ -37,11 +39,25 @@ The voice decides where each task runs. Work related to the chat you started the
 
 Several jobs can run at once, each on its own chat: a second request for a chat that is already working is refused (steer it instead), while a request for another chat runs alongside. The stage says how many are running, and `check_hermes` lists them; `cancel_hermes` takes the job id when more than one is live.
 
+Hanging up no longer starts from blank. The plugin keeps a **call journal** from the event log it
+already writes: the next call is told what the last one asked, what finished and what was still
+running, and a job that is still alive on its chat is picked up again so `check_hermes` sees it and
+its answer still arrives — for two minutes, after which the voice says where it lives instead of
+tracking it forever. One line per call also goes into the `journal_project` memcore project, kept
+apart from your project memory; `recall_memory` searches both. Nothing is ever rerun on its own.
+
+The voice's own tool calls run **one at a time, in the order they were made** (a queue, with a
+depth cap), so a check made right after a request sees that request instead of racing it.
+
 ## Approvals on a call
 
 When a job needs permission, the voice tells you what it wants to do and Approve and Deny buttons appear on the call. Hermes' approval system still decides what needs asking, and the voice model has no way to answer. The buttons work in Desktop and in the web tab alike: the plugin polls for a pending approval and answers it through the gateway, so neither surface needs a host prompt of its own. Turn on `voice_approval` to answer hands-free by saying "approve" or "deny": the plugin matches your whole utterance on the microphone transcript, ignores it while the voice is speaking, and approves once only. Use headphones with it.
 
 With the AirPods Approvals plugin installed, you can also nod to approve or shake your head to deny. The voice asks the question, AirPods Approvals stays quiet and only listens for the gesture, and the voice confirms the answer. Hermes still gets each answer once, from whichever way you gave it.
+
+File edits have their own gate, because they are the plugin's own tool rather than a Hermes turn:
+`edit_line` shows the old and new text with Approve and Deny on the call, and the voice cannot
+answer it. See [Project files](#project-files).
 
 ## Read-only commands
 
@@ -68,6 +84,23 @@ say?" directly. A command runs only if **every** layer agrees, and each layer ca
 Anything that changes the machine goes to Hermes (`ask_hermes`) and its normal approval flow. The iPhone tools are the one direct write the voice has, limited to the phone's alarms, timers and reminders and to what the app allows.
 
 The other routes to Hermes (`ask_hermes`, `message_thread`, `steer_subagent`, `use_mcp_tool`) refuse requests to read or reveal `.env` files, keys, tokens, passwords and credentials, and the voice is told not to offer a way around that. This is a text check on what the voice sends, so treat it as a strong guard rather than a sandbox: Hermes itself keeps its normal file access and approvals.
+
+## Project files
+
+The folder in `project_root` is the only folder the voice can see. `read_file` shows a window of a
+text file with line numbers (200 KB and 400 lines at a time), and `grep_project` finds where a word
+or pattern lives. Both refuse `..`, absolute paths, dot-files and dot-folders, and anything outside
+the folder; `.git`, `node_modules`, `dist` and similar are skipped by the search.
+
+`edit_line` changes one thing at a time, and only after you say so:
+
+1. The voice proposes: replace an exact piece of text that appears **exactly once**, or append one line.
+2. Nothing is written. The change appears on the call screen with the old and new text.
+3. **Approve** writes it, after copying the file to `<name>.bak-<stamp>`; **Deny** drops it. One change waits at a time, for two minutes.
+4. `undo_edit` puts the newest backup back, keeping what it replaces as `<name>.redo-<stamp>`.
+
+The voice cannot create or delete files, and cannot touch anything outside `project_root`. Turn
+`file_tools` or `file_edits` off to remove the tools entirely.
 
 ## Install
 
@@ -103,6 +136,11 @@ voice, instructions and tools are locked server-side.
 | `system_checks`, `readonly_shell` | **off** | Server access is opt-in. |
 | `readonly_reviewer_model` | `gemini-3.5-flash-lite` | The safety reviewer. |
 | `turn_detection` | `balanced` | `patient` / `balanced` / `snappy`. |
+| `file_tools`, `file_edits` | on | Read and propose edits inside `project_root`. Both refuse anything outside it, and every write needs your click. |
+| `screen_look` | **off** | Let the voice take one screenshot when you ask what is on screen. |
+| `tool_queue`, `tool_queue_depth` | on, `8` | Voice tool calls run one at a time in the order they were made; `depth` caps how many may wait (1-32). |
+| `call_journal`, `journal_project`, `journal_window_minutes` | on, `hark`, `10` | What the last call asked and left running is carried into the next call, and one note per call goes to that memcore project (kept apart from `memory_project`; recall searches both). |
+| `job_history` | `5` | How many recent jobs the call screen and `check_hermes` keep. |
 
 ## A hark entry in the built-in voice pickers
 

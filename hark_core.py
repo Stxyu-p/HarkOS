@@ -646,6 +646,12 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
              "old": {**_S, "description": "For replace: the exact existing text, unique in the file."},
              "new": {**_S, "description": "The replacement text, or the line to append."}},
             ["path", "new"], where="server"))
+        tools.append(_fn(
+            "undo_edit",
+            "Put a project file back the way it was before its last approved edit. Use it when the "
+            "user says undo, revert or put it back. Nothing else is touched.",
+            {"path": {**_S, "description": "Path relative to the project folder."}},
+            ["path"], where="server"))
     if settings.get("screen_look", False):
         tools.append(_fn(
             "look",
@@ -723,7 +729,7 @@ Messages tagged "[Hermes update]" or "[System]" come from the app, not from the 
 - Several jobs can run at once, each on its own chat. When the user asks how things are going, say what each running job is doing in one line. A change of mind about one of them means steering that one.
 - Your own tool calls run one at a time, in the order you make them: anything you call while another is still running waits its turn. So a check made right after a request sees that request. If a call waits a while, say it is queued, not failed.
 - To answer about code or a file, read it first: grep_project finds where something lives, read_file shows numbered lines. Never guess a file's contents, and never read hidden files or anything holding credentials.
-- To change a file, call edit_line with the exact text to replace (or a line to append). It never writes by itself: tell the user in one sentence what will change and ask them to approve it on screen. Say it is done only when the tool result says applied.
+- To change a file, call edit_line with the exact text to replace (or a line to append). It never writes by itself: tell the user in one sentence what will change and ask them to approve it on screen. Say it is done only when the tool result says applied. If the user says undo, call undo_edit with the same path.
 - When the user asks what is on their screen, call look: it hands you one screenshot. Never look without being asked, and never describe anything you cannot see.
 - While Hermes is working for this call, a change of mind ("actually", "change of plan", "make it \
 X instead") means steer it: call message_thread with no thread_id. Never restart the job, and only \
@@ -1535,6 +1541,29 @@ $small.Save('{str(out).replace(chr(92), "/")}', $codec)
                    check=True, timeout=20, stdin=subprocess.DEVNULL, capture_output=True)
 
 
+def undo_project_file(args: dict[str, Any]) -> dict[str, Any]:
+    """Put back the newest backup of one file, keeping what it replaces."""
+    try:
+        path = _project_file(args.get("path"))
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if not path.is_file():
+        return {"error": f"No file at {args.get('path')}."}
+    backups = [b for b in sorted(path.parent.glob(f"{path.name}.bak-*")) if not b.name.endswith(".used")]
+    if not backups:
+        return {"error": "There is no backup to undo for that file."}
+    newest = backups[-1]
+    try:
+        stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        (path.parent / f"{path.name}.redo-{stamp}").write_text(path.read_text(encoding="utf-8"),
+                                                              encoding="utf-8")
+        path.write_text(newest.read_text(encoding="utf-8"), encoding="utf-8")
+        newest.rename(newest.with_name(f"{newest.name}.used"))
+    except OSError as exc:
+        return {"error": f"Could not undo it: {exc}"}
+    return {"status": "restored", "path": str(args.get("path")), "from": newest.name}
+
+
 SERVER_TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "recall_memory": lambda a: recall_memory(a.get("query", "")),
     "remember": lambda a: remember(a.get("text", ""), str(a.get("type") or "")),
@@ -1544,6 +1573,7 @@ SERVER_TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "read_file": read_project_file,
     "grep_project": grep_project,
     "edit_line": edit_project_file,
+    "undo_edit": undo_project_file,
 }
 
 

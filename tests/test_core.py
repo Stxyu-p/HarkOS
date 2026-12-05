@@ -585,6 +585,22 @@ def test_look_returns_an_image_when_it_can(home, core, monkeypatch):
     assert got["image"] == _b64.b64encode(png).decode()
 
 
+def test_undo_puts_the_file_back(home, core, monkeypatch):
+    root = _project(home, {"a.md": "hello\nworld\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    out = core.edit_project_file({"path": "a.md", "old": "world", "new": "moon"})
+    assert core.answer_edit(True, out["id"])["status"] == "applied"
+    assert (root / "a.md").read_text(encoding="utf-8") == "hello\nmoon\n"
+
+    back = core.undo_project_file({"path": "a.md"})
+    assert back["status"] == "restored"
+    assert (root / "a.md").read_text(encoding="utf-8") == "hello\nworld\n"
+    assert list(root.glob("a.md.redo-*")), "the undone change is kept"
+    assert "no backup" in core.undo_project_file({"path": "a.md"})["error"]
+
+
 def test_denying_an_edit_leaves_the_file_alone(home, core, monkeypatch):
     root = _project(home, {"a.md": "hello\n"})
     monkeypatch.setattr(core, "load_settings",
