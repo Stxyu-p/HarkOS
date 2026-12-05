@@ -1030,6 +1030,18 @@ def _memcore_search(query: str, limit: int = 5, project: str = "") -> Optional[l
     return found
 
 
+def trim_event_log(path: Path, max_bytes: int = 2_000_000, keep: int = 5000) -> bool:
+    """Keep the newest lines once the log passes max_bytes, so a long-lived profile stays cheap."""
+    try:
+        if path.stat().st_size <= max_bytes:
+            return False
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-keep:]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
 def journal_state(limit: int = 6) -> dict[str, Any]:
     """What the last call left behind: jobs still running, and jobs that finished while away.
 

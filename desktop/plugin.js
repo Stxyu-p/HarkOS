@@ -1666,7 +1666,10 @@ function harkTools(env, store, link, wire) {
   }
 
   async function readThread(args) {
-    const id = String(args.thread_id || '')
+    const raw = String(args.thread_id || '')
+    // A job id is a fair thing for the voice to hold: check_hermes reports one, so resolve it.
+    const job = (state.jobs || []).find(j => j.id === raw)
+    const id = (job && job.sessionId) || raw
     const limit = Math.max(1, Math.min(Number(args.messages) || 8, 20))
     const known = threadIndex.get(id) || {}
 
@@ -1688,12 +1691,18 @@ function harkTools(env, store, link, wire) {
           env.rpc('session.active_list', {}, 10000).catch(() => null)
         ])
         const row = ((live && live.sessions) || []).find(s => s.id === liveId)
+        const messages = (history && history.messages) || []
+
+        // An id nobody knows, with nothing behind it, is a wrong id: say so instead of an empty read.
+        if (!row && !known.kind && !messages.length) {
+          return { error: `No thread called “${harkClip(id, 40)}”. list_threads gives the ids that exist; check_hermes gives a job's thread_id.` }
+        }
 
         return {
           thread_id: id,
           title: (row && row.title) || known.title || '',
           status: row ? row.status : 'unknown',
-          messages: harkCondense((history && history.messages) || [], limit)
+          messages: harkCondense(messages, limit)
         }
       } catch (error) {
         log('debug', `live history for ${liveId} failed (${error && error.message}); trying the stored transcript`)
@@ -1701,9 +1710,13 @@ function harkTools(env, store, link, wire) {
     }
 
     const storedId = known.storedId || id
-    const stored = await env.rest(`/thread/${encodeURIComponent(storedId)}?limit=${limit}`)
+    try {
+      const stored = await env.rest(`/thread/${encodeURIComponent(storedId)}?limit=${limit}`)
 
-    return { thread_id: id, title: stored.title, status: 'not running', messages: stored.messages }
+      return { thread_id: id, title: stored.title, status: 'not running', messages: stored.messages }
+    } catch (error) {
+      return { error: `No thread called “${harkClip(id, 40)}”. list_threads gives the ids that exist; check_hermes gives a job's thread_id.` }
+    }
   }
 
   async function liveIdFor(threadId) {
@@ -1859,6 +1872,7 @@ function harkTools(env, store, link, wire) {
 
       const detail = d => ({
         job: d.id,
+        thread_id: d.sessionId || undefined,
         status: d.status,
         request: harkClip(d.request, 200),
         seconds_running: Math.round(((d.finishedAt || harkNow()) - d.startedAt) / 1000),
@@ -1876,6 +1890,7 @@ function harkTools(env, store, link, wire) {
           status: 'working',
           jobs: active.map(d => ({
             job: d.id,
+            thread_id: d.sessionId || undefined,
             request: harkClip(d.request, 120),
             current_tool: d.lastTool || null,
             seconds_running: Math.round((harkNow() - d.startedAt) / 1000)

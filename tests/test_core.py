@@ -456,6 +456,16 @@ def test_the_journal_splits_running_from_finished_and_drops_the_old(home, core):
     assert [job["job"] for job in out["running"]] == ["d2"]
 
 
+def test_the_event_log_is_trimmed_when_it_grows(home, core):
+    path = home.path / "hark" / "events.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps({"event": "turn.end", "n": i}) + "\n" for i in range(200)), encoding="utf-8")
+    assert core.trim_event_log(path, max_bytes=100, keep=10) is True
+    kept = path.read_text(encoding="utf-8").splitlines()
+    assert len(kept) == 10
+    assert json.loads(kept[-1])["n"] == 199
+
+
 def test_the_journal_note_goes_to_its_own_project(home, core, monkeypatch):
     seen = []
 

@@ -501,6 +501,33 @@ test('with the queue off, calls run at once', async () => {
   await t.engine.stop()
 })
 
+test('read_thread takes a job id, and an unknown id is an answer, not a crash', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const { state, CLIENT_TOOLS } = t.engine._test
+  state.jobs = [{ id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0 }]
+  const byJob = await CLIENT_TOOLS.read_thread({ thread_id: 'd1', messages: 2 })
+  assert.equal(byJob.thread_id, 'live-1', 'the job id resolved to its thread')
+  const missing = await CLIENT_TOOLS.read_thread({ thread_id: 'not-a-thread' })
+  assert.match(missing.error, /No thread called/)
+  await t.engine.stop()
+})
+
+test('check_hermes hands back the thread id for each job', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const { state, CLIENT_TOOLS } = t.engine._test
+  state.jobs = [{ id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0, toolCount: 0 }]
+  const one = await CLIENT_TOOLS.check_hermes({})
+  assert.equal(one.thread_id, 'live-1')
+  state.jobs.push({ id: 'd2', request: 'y', sessionId: 'live-2', status: 'working', startedAt: 0, toolCount: 0 })
+  const many = await CLIENT_TOOLS.check_hermes({})
+  assert.deepEqual(many.jobs.map(j => j.thread_id), ['live-1', 'live-2'])
+  await t.engine.stop()
+})
+
 test('a job that finishes twice writes one job.end', async () => {
   installBrowserFakes()
   const t = makeEngine()

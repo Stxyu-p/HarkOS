@@ -114,6 +114,7 @@ async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({k: v for k, v in event.items() if v not in ("", None)},
                                     ensure_ascii=False) + "\n")
+        core.trim_event_log(path)
     except OSError as exc:
         core.logger.debug("hark: event log unwritable (%s)", exc)
     if name:
