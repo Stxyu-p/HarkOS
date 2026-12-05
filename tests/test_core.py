@@ -373,3 +373,15 @@ def test_remember_refuses_a_provider_it_cannot_write(home, core, monkeypatch):
 
 def test_remember_is_in_the_catalog(home, core):
     assert "remember" in {t["declaration"]["name"] for t in core.tool_catalog(core.load_settings())}
+
+
+def test_the_voice_must_delegate_a_question_that_needs_thinking(home, core):
+    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
+    assert "never a one-sentence answer" in text
+    assert "structured list" in text
+    assert "instead of ending the turn" in text
+
+
+def test_the_live_persona_allows_a_real_list(home, core):
+    style = core.personas()["mika"]["style"]
+    assert "one item per sentence" in style

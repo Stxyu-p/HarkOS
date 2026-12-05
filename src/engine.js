@@ -2203,6 +2203,11 @@ function harkLink(env, store, audio, wire) {
           return
         } catch (error) {
           log('warn', `reconnect (${reason}) failed: ${error && error.message}`)
+          if (resumeHandle) {
+            // A resumption handle that expired fails the setup itself. Drop it and carry the
+            // conversation over as context instead, so a long call survives its own socket.
+            resumeHandle = ''
+          }
           await new Promise(r => window.setTimeout(r, 600 * reconnectAttempts))
         }
       }
@@ -2465,6 +2470,7 @@ function harkLink(env, store, audio, wire) {
     afterPlayback,
     checkFollowThrough,
     recoverFromQuota,
+    carryOver,
     session: () => session,
     voiceApproval: () => voiceApproval
   }
@@ -2821,7 +2827,7 @@ function createGeminiLiveEngine(env) {
   const { levels, teardown: teardownAudio } = audio
   const link = harkLink(env, store, audio, wire)
   const {
-    send, connect, reconnect, handleFrame, queueNotice, scheduleNotices, flushNotices, recoverFromQuota
+    send, connect, reconnect, handleFrame, queueNotice, scheduleNotices, flushNotices, recoverFromQuota, carryOver
   } = link
   const tools = harkTools(env, store, link, wire)
   const {
@@ -2861,13 +2867,16 @@ function createGeminiLiveEngine(env) {
     }
 
     link.begin()
+    // The transcript is the call's memory: a dropped call must not take it away. A new call
+    // continues the same conversation, and the first connect carries it over as context.
+    const before = state.transcript.slice()
     set({
       phase: 'connecting',
       error: '',
       muted: false,
       pausedUntil: 0,
       startedAt: harkNow(),
-      transcript: [],
+      transcript: before,
       activity: [],
       delegation: null,
       model: (options && options.model) || '',
@@ -2882,7 +2891,14 @@ function createGeminiLiveEngine(env) {
         env.chatContext ? env.chatContext().catch(() => ({})) : {},
         refreshBrief().catch(error => log('warn', `MCP catalog unavailable: ${(error && error.message) || error}`))
       ])
-      await connect({ ...(options || {}), context })
+      const carried = before.some(row => row.role === 'user' || row.role === 'assistant')
+      await connect({
+        ...(options || {}),
+        context: carried ? { ...context, carry_over: carryOver() } : context
+      })
+      if (carried) {
+        addTranscript('system', 'Call resumed with the conversation so far', true)
+      }
       set({ phase: 'live' })
     } catch (error) {
       if (/quota/i.test(String(error && error.message)) && recoverFromQuota()) {

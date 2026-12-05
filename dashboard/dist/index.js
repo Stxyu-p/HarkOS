@@ -2220,6 +2220,11 @@
             return
           } catch (error) {
             log('warn', `reconnect (${reason}) failed: ${error && error.message}`)
+            if (resumeHandle) {
+              // A resumption handle that expired fails the setup itself. Drop it and carry the
+              // conversation over as context instead, so a long call survives its own socket.
+              resumeHandle = ''
+            }
             await new Promise(r => window.setTimeout(r, 600 * reconnectAttempts))
           }
         }
@@ -2482,6 +2487,7 @@
       afterPlayback,
       checkFollowThrough,
       recoverFromQuota,
+      carryOver,
       session: () => session,
       voiceApproval: () => voiceApproval
     }
@@ -2838,7 +2844,7 @@
     const { levels, teardown: teardownAudio } = audio
     const link = harkLink(env, store, audio, wire)
     const {
-      send, connect, reconnect, handleFrame, queueNotice, scheduleNotices, flushNotices, recoverFromQuota
+      send, connect, reconnect, handleFrame, queueNotice, scheduleNotices, flushNotices, recoverFromQuota, carryOver
     } = link
     const tools = harkTools(env, store, link, wire)
     const {
@@ -2878,13 +2884,16 @@
       }
 
       link.begin()
+      // The transcript is the call's memory: a dropped call must not take it away. A new call
+      // continues the same conversation, and the first connect carries it over as context.
+      const before = state.transcript.slice()
       set({
         phase: 'connecting',
         error: '',
         muted: false,
         pausedUntil: 0,
         startedAt: harkNow(),
-        transcript: [],
+        transcript: before,
         activity: [],
         delegation: null,
         model: (options && options.model) || '',
@@ -2899,7 +2908,14 @@
           env.chatContext ? env.chatContext().catch(() => ({})) : {},
           refreshBrief().catch(error => log('warn', `MCP catalog unavailable: ${(error && error.message) || error}`))
         ])
-        await connect({ ...(options || {}), context })
+        const carried = before.some(row => row.role === 'user' || row.role === 'assistant')
+        await connect({
+          ...(options || {}),
+          context: carried ? { ...context, carry_over: carryOver() } : context
+        })
+        if (carried) {
+          addTranscript('system', 'Call resumed with the conversation so far', true)
+        }
         set({ phase: 'live' })
       } catch (error) {
         if (/quota/i.test(String(error && error.message)) && recoverFromQuota()) {
@@ -3440,6 +3456,8 @@
     const [text, setText] = useState('')
     const [choice, setChoice] = useState({ model: '', voice: '', persona: '' })
     const reload = () => rest('/status').then(setStatus).catch(() => undefined)
+    // A choice made on this screen is the next call's default, not a one-call override.
+    const remember = patch => void rest('/settings', { method: 'POST', body: patch }).catch(() => undefined)
 
     useEffect(() => {
       rest('/status')
@@ -3497,11 +3515,12 @@
         h(
           'div',
           { className: 'hark-pickers' },
-          h(Field, { disabled: live, label: 'Model', onChange: v => setChoice(c => Object.assign({}, c, { model: v })), options: modelOptions, value: model }),
+          h(Field, { disabled: live, label: 'Model', onChange: v => { setChoice(c => Object.assign({}, c, { model: v })); remember({ model: v }) }, options: modelOptions, value: model }),
           h(Field, {
             label: 'Voice',
             onChange: v => {
               setChoice(c => Object.assign({}, c, { voice: v }))
+              remember({ voice: v })
               if (live) engine.switchVoice(v)
             },
             options: voiceOptions,
@@ -3511,6 +3530,7 @@
             label: 'Persona',
             onChange: v => {
               setChoice(c => Object.assign({}, c, { persona: v }))
+              remember({ persona: v })
               if (live) engine.switchPersona(v)
             },
             options: personaOptions,

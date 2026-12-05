@@ -461,6 +461,8 @@
     const [text, setText] = useState('')
     const [choice, setChoice] = useState({ model: '', voice: '', persona: '' })
     const reload = () => rest('/status').then(setStatus).catch(() => undefined)
+    // A choice made on this screen is the next call's default, not a one-call override.
+    const remember = patch => void rest('/settings', { method: 'POST', body: patch }).catch(() => undefined)
 
     useEffect(() => {
       rest('/status')
@@ -518,11 +520,12 @@
         h(
           'div',
           { className: 'hark-pickers' },
-          h(Field, { disabled: live, label: 'Model', onChange: v => setChoice(c => Object.assign({}, c, { model: v })), options: modelOptions, value: model }),
+          h(Field, { disabled: live, label: 'Model', onChange: v => { setChoice(c => Object.assign({}, c, { model: v })); remember({ model: v }) }, options: modelOptions, value: model }),
           h(Field, {
             label: 'Voice',
             onChange: v => {
               setChoice(c => Object.assign({}, c, { voice: v }))
+              remember({ voice: v })
               if (live) engine.switchVoice(v)
             },
             options: voiceOptions,
@@ -532,6 +535,7 @@
             label: 'Persona',
             onChange: v => {
               setChoice(c => Object.assign({}, c, { persona: v }))
+              remember({ persona: v })
               if (live) engine.switchPersona(v)
             },
             options: personaOptions,

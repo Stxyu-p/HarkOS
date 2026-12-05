@@ -733,6 +733,8 @@ function ConsolePage() {
   const voiceOptions = ((status && status.voices) || [voice]).map(v => ({ id: v, label: v }))
   const personaOptions = ((status && status.personas) || [{ id: persona, label: persona }]).map(p => ({ id: p.id, label: p.label }))
   const notConfigured = status && status.ok && !status.configured
+  // A choice made on this screen is the next call's default, not a one-call override.
+  const remember = patch => void rest('/settings', { method: 'POST', body: patch }).catch(() => undefined)
 
   return jsxs('div', {
     className: 'hark-page',
@@ -782,11 +784,21 @@ function ConsolePage() {
           jsxs('div', {
             className: 'hark-pickers',
             children: [
-              jsx(Picker, { disabled: live, label: 'Model', onChange: v => setChoice(c => ({ ...c, model: v })), options: modelOptions, value: model }),
+              jsx(Picker, {
+                disabled: live,
+                label: 'Model',
+                onChange: v => {
+                  setChoice(c => ({ ...c, model: v }))
+                  remember({ model: v })
+                },
+                options: modelOptions,
+                value: model
+              }),
               jsx(Picker, {
                 label: 'Voice',
                 onChange: v => {
                   setChoice(c => ({ ...c, voice: v }))
+                  remember({ voice: v })
                   if (live) {
                     getEngine().switchVoice(v)
                   }
@@ -798,6 +810,7 @@ function ConsolePage() {
                 label: 'Persona',
                 onChange: v => {
                   setChoice(c => ({ ...c, persona: v }))
+                  remember({ persona: v })
                   if (live) {
                     getEngine().switchPersona(v)
                   }

@@ -90,7 +90,9 @@ function fakeGateway() {
   return { calls, emit, rpc, state, onEvent: fn => (listeners.add(fn), () => listeners.delete(fn)) }
 }
 
-function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot } = {}) {
+function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0 } = {}) {
+  let failsLeft = sessionFails
+  let skipsLeft = sessionSkip
   const { createGeminiLiveEngine } = loadEngine()
   globalThis.WebSocket = fakeSocketClass(script)
   globalThis.WebSocket.all = []
@@ -107,6 +109,12 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
     }
     restCalls.push({ path, body: opts && opts.body })
     if (path === '/session') {
+      if (skipsLeft > 0) {
+        skipsLeft -= 1
+      } else if (failsLeft > 0) {
+        failsLeft -= 1
+        throw new Error('Session setup failed: the resumption handle is invalid or expired')
+      }
       return { agent_name: agentName, voice_approval: voiceApproval, token: `tok${restCalls.length}`, ws_url: 'wss://fake', model: 'gemini-3.8-live', voice: opts.body.voice || 'Puck', persona: opts.body.persona || 'hermes', persona_label: opts.body.persona || 'Hermes', project_root: projectRoot, tools }
     }
     if (path === '/tool' && opts.body.name === 'run_readonly') {
@@ -929,6 +937,40 @@ test('an approval arrives by polling, so a surface with no host prompt still wor
   const seen = t.engine.snapshot().jobs.find(j => j.id === job.id)
   assert.equal(seen.approval.id, 'a9')
   assert.equal(t.gateway.calls.filter(c => c.method === 'approval.pending').length > 0, true)
+  await t.engine.stop()
+})
+
+test('a stale resumption handle does not end the call', async () => {
+  installBrowserFakes()
+  const t = makeEngine({ sessionFails: 1, sessionSkip: 1 })
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  s.serve({ sessionResumptionUpdate: { resumable: true, newHandle: 'h-old' } })
+  s.serve({ serverContent: { outputTranscription: { text: 'We were talking about the deck.' } } })
+  s.serve({ serverContent: { turnComplete: true } })
+  s.serve({ goAway: {} })
+
+  await new Promise(r => setTimeout(r, 1800))
+  const mints = t.restCalls.filter(c => c.path === '/session')
+  const retry = mints[mints.length - 1]
+  assert.equal(retry.body.resume_handle, '', 'the dead handle is dropped')
+  assert.match(retry.body.context.carry_over || '', /deck/, 'the conversation is carried instead')
+  assert.equal(t.engine.snapshot().phase, 'live')
+  await t.engine.stop()
+})
+
+test('a call that dropped keeps the conversation for the next one', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  s.serve({ serverContent: { inputTranscription: { text: 'remember the blue folder' } } })
+  s.serve({ serverContent: { turnComplete: true } })
+  await t.engine.stop()
+  await t.engine.start({})
+  const mint = t.restCalls.filter(c => c.path === '/session').at(-1)
+  assert.match(mint.body.context.carry_over || '', /blue folder/)
+  assert.ok(t.engine.snapshot().transcript.some(row => /blue folder/.test(row.text)))
   await t.engine.stop()
 })
 
