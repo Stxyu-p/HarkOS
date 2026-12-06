@@ -236,3 +236,22 @@ def test_a_click_by_id_alone_is_accepted(tools, sent, monkeypatch):
     out = tools.desktop_click({"id": "btnSave"})
 
     assert seen["element_id"] == "btnSave" and out["status"] == "clicked"
+
+
+def test_a_destructive_click_asks_before_it_runs(tools, sent, monkeypatch):
+    monkeypatch.setattr(tools, "_uia", lambda: None)
+    out = tools.v3_act({"action": "click", "name": "Delete all"})
+    assert out["status"] == "needs_approval" and out["click_only"] is True
+    assert sent == [], "nothing may be clicked before the user approves"
+
+
+def test_an_outbound_click_asks_but_allows_voice(tools, sent, monkeypatch):
+    monkeypatch.setattr(tools, "_uia", lambda: None)
+    out = tools.v3_act({"action": "click", "name": "Send"})
+    assert out["status"] == "needs_approval" and out["click_only"] is False
+
+
+def test_a_safe_click_runs_without_asking(tools, sent, monkeypatch):
+    monkeypatch.setattr(tools, "_uia", lambda: None)
+    tools.v3_act({"action": "click", "name": "Save"})
+    assert sent and sent[-1][1]["name"] == "Save"

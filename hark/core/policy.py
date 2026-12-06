@@ -307,3 +307,25 @@ def classify_shell_command(cmd: str) -> dict[str, Any]:
 def classify_shell_tier(cmd: str) -> AutonomyTier:
     """Return the deterministic AutonomyTier (0..4) for *cmd*."""
     return classify_shell_command(cmd)["tier"]
+
+
+# ── desktop actions ──────────────────────────────────────────────────────────────────────────────
+# A click is not one risk level: pressing Save and pressing Delete look identical to the model.
+_OUTBOUND_LABELS = ("send", "submit", "login", "sign in", "sign out", "logout", "confirm", "accept",
+                    "ส่ง", "ยืนยัน", "เข้าสู่ระบบ", "ออกจากระบบ")
+_DESTRUCTIVE_LABELS = ("delete", "remove", "uninstall", "format", "shutdown", "restart", "pay",
+                       "purchase", "buy", "checkout", "ลบ", "ถอนการติดตั้ง", "ชำระ", "ซื้อ", "ปิดเครื่อง")
+
+
+def classify_desktop_action(action: str, target: str = "") -> dict[str, Any]:
+    """Tier a desktop click by what it would do, not by the fact that it is a click."""
+    text = f"{action} {target}".strip().lower()
+    for word in _DESTRUCTIVE_LABELS:
+        if word in text:
+            return {"tier": int(AutonomyTier.TIER_4_CLICK_ONLY), "risky": True,
+                    "click_only": True, "reason": f"Destructive control ({word})."}
+    for word in _OUTBOUND_LABELS:
+        if word in text:
+            return {"tier": int(AutonomyTier.TIER_3_EXTERNAL_OR_WIDE), "risky": True,
+                    "click_only": False, "reason": f"Outbound control ({word})."}
+    return {"tier": int(AutonomyTier.TIER_1_AUTO_SAFE), "risky": False, "click_only": False, "reason": ""}
