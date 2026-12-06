@@ -55,6 +55,42 @@ def load_mcp_servers(home_dir: Optional[Path] = None) -> dict[str, dict[str, Any
     return out
 
 
+def save_mcp_servers(servers: dict[str, dict[str, Any]], home_dir: Optional[Path] = None) -> Path:
+    path = mcp_config_path(home_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcpServers": servers}, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def add_mcp_server(name: str, command: str, args: Optional[list[str]] = None,
+                   env: Optional[dict[str, str]] = None, home_dir: Optional[Path] = None) -> dict[str, Any]:
+    """Register (or replace) one stdio server in ~/.hark/mcp.json."""
+    name = str(name or "").strip()
+    command = str(command or "").strip()
+    if not name or not command:
+        return {"error": "A server needs a name and a command."}
+    if isinstance(args, str):
+        args = [part for part in args.replace(",", " ").split() if part]
+    servers = load_mcp_servers(home_dir)
+    servers[name] = {
+        "command": command,
+        "args": [str(a) for a in (args or []) if a is not None],
+        "env": {str(k): str(v) for k, v in (env or {}).items()},
+    }
+    path = save_mcp_servers(servers, home_dir)
+    return {"status": "saved", "server": name, "servers": sorted(servers), "config": str(path)}
+
+
+def remove_mcp_server(name: str, home_dir: Optional[Path] = None) -> dict[str, Any]:
+    name = str(name or "").strip()
+    servers = load_mcp_servers(home_dir)
+    if name not in servers:
+        return {"error": f"No MCP server named '{name}'. Configured: {', '.join(sorted(servers)) or '(none)'}."}
+    servers.pop(name)
+    path = save_mcp_servers(servers, home_dir)
+    return {"status": "removed", "server": name, "servers": sorted(servers), "config": str(path)}
+
+
 def _rpc_exchange(
     cfg: dict[str, Any],
     method: str,

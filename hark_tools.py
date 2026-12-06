@@ -19,9 +19,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from collections import deque
 from typing import Any, Callable, Optional
 import urllib.error
 import urllib.parse
@@ -68,8 +70,14 @@ _CORE_TOOLS_REGISTERED = False
 
 
 def bind_core(core_module: Any) -> None:
-    global _CORE_REF
+    global _CORE_REF, _TIMERS_RESTORED
     _CORE_REF = core_module
+    if not _TIMERS_RESTORED:
+        _TIMERS_RESTORED = True
+        try:
+            _restore_timers()
+        except Exception:
+            pass
 
 
 def _core() -> Any:
@@ -961,16 +969,89 @@ def active_window(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
 
 _TIMER_LOCK = threading.Lock()
 _TIMERS: dict[str, dict[str, Any]] = {}
+_TIMERS_RESTORED = False
+_TIMER_FILE = Path.home() / ".hark" / "timers.json"
 
 
-def _notify_timer(label: str) -> None:
-    """Best-effort audible/visual alert when a local desktop timer fires."""
-    if os.name == "nt":
+def _save_timers_locked() -> None:
+    """Persist pending timers so a gateway restart cannot silently swallow them."""
+    rows = [
+        {"id": tid, "label": t["label"], "ends_at": t["ends_at"]}
+        for tid, t in _TIMERS.items() if not t["fired"]
+    ]
+    try:
+        _TIMER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _TIMER_FILE.write_text(json.dumps(rows), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _notify_timer(label: str, seconds: float = 0) -> dict[str, Any]:
+    """Alert the user a timer fired: speak the label, beep only if speech failed."""
+    thai = bool(re.search(r"[\u0E00-\u0E7F]", label))
+    spoken = f"หมดเวลาแล้ว {label}" if thai else f"Timer finished. {label}"
+    result: dict[str, Any] = {"label": label, "seconds": round(seconds)}
+    try:
+        # A reminder must never wait out the full reading retry budget.
+        tts_res = _core()._tts().SPEAKER.speak(spoken, attempts=1, timeout=8)
+    except Exception as exc:
+        tts_res = {"error": f"{type(exc).__name__}: {exc}"}
+    if "error" in tts_res:
+        result["speech_error"] = tts_res["error"]
+        if os.name == "nt":
+            try:
+                import winsound
+                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            except Exception:
+                pass
+    else:
+        result["engine"] = tts_res.get("engine", "")
+    return result
+
+
+def _schedule_locked(tid: str, label: str, ends_at: float, secs: float) -> None:
+    def _fire() -> None:
+        with _TIMER_LOCK:
+            rec = _TIMERS.get(tid)
+            if rec:
+                rec["fired"] = True
+            _save_timers_locked()
+        _notify_timer(label, secs)
+
+    handle = threading.Timer(max(0.0, secs), _fire)
+    handle.daemon = True
+    _TIMERS[tid] = {"label": label, "ends_at": ends_at, "fired": False, "handle": handle}
+    handle.start()
+
+
+def _restore_timers() -> dict[str, int]:
+    """Re-arm timers saved before a restart; announce ones that expired while down."""
+    try:
+        rows = json.loads(_TIMER_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"restored": 0, "missed": 0}
+    restored = missed = 0
+    for row in rows if isinstance(rows, list) else []:
         try:
-            import winsound
-            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-        except Exception:
-            pass
+            tid, label, ends_at = str(row["id"]), str(row["label"])[:120], float(row["ends_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        left = ends_at - time.time()
+        with _TIMER_LOCK:
+            if left < 1:
+                _TIMERS[tid] = {"label": label, "ends_at": ends_at, "fired": True,
+                                "handle": threading.Timer(0, lambda: None)}
+                missed += 1
+            else:
+                _schedule_locked(tid, label, ends_at, left)
+                restored += 1
+        if left < 1:
+            late = threading.Timer(0.5, lambda l=label, s=-left: _notify_timer(l, s))
+            late.daemon = True
+            late.start()
+    with _TIMER_LOCK:
+        _save_timers_locked()
+    return {"restored": restored, "missed": missed}
 
 
 def set_timer(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -979,6 +1060,8 @@ def set_timer(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
     if action == "list":
         now = time.time()
         with _TIMER_LOCK:
+            for tid in [k for k, v in _TIMERS.items() if v["fired"] and now - v["ends_at"] > 300]:
+                _TIMERS.pop(tid, None)
             rows = [
                 {
                     "id": tid,
@@ -996,6 +1079,8 @@ def set_timer(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
             target = _TIMERS.pop(tid, None) if tid else None
             if target is None and not tid and len(_TIMERS) == 1:
                 tid, target = _TIMERS.popitem()
+            if target:
+                _save_timers_locked()
         if not target:
             return {"error": "No matching timer to cancel."}
         target["handle"].cancel()
@@ -1010,21 +1095,48 @@ def set_timer(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
         return {"error": "Timer must be between 1 second and 24 hours."}
     label = str(args.get("label") or "Reminder").strip()[:120] or "Reminder"
     tid = f"t-{os.urandom(3).hex()}"
-
-    def _fire() -> None:
-        with _TIMER_LOCK:
-            rec = _TIMERS.get(tid)
-            if rec:
-                rec["fired"] = True
-        _notify_timer(label)
-
-    handle = threading.Timer(secs, _fire)
-    handle.daemon = True
     ends_at = time.time() + secs
     with _TIMER_LOCK:
-        _TIMERS[tid] = {"label": label, "ends_at": ends_at, "fired": False, "handle": handle}
-    handle.start()
+        _schedule_locked(tid, label, ends_at, secs)
+        _save_timers_locked()
     return {"status": "set", "id": tid, "label": label, "seconds": round(secs)}
+
+
+_UI_TREE_PS = r"""
+param([string]$ArgFile)
+$cfg = Get-Content -Raw -Encoding UTF8 $ArgFile | ConvertFrom-Json
+$limit = [int]$cfg.limit
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class HarkWin32 {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+$hwnd = [HarkWin32]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) { '[]'; exit 0 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if ($null -eq $root) { '[]'; exit 0 }
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$wanted = @('Button','Text','Edit','TabItem','MenuItem','Hyperlink','ListItem','Document')
+$out = New-Object System.Collections.Generic.List[object]
+foreach ($el in $all) {
+    if ($out.Count -ge $limit) { break }
+    try {
+        $cur = $el.Current
+        if ($cur.IsOffscreen -or $cur.IsPassword) { continue }
+        $role = $cur.ControlType.ProgrammaticName -replace '^ControlType\.',''
+        if ($wanted -notcontains $role) { continue }
+        $name = [string]$cur.Name
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $name = ($name -replace '\s+',' ').Trim()
+        if ($name.Length -gt 120) { $name = $name.Substring(0, 120) }
+        $out.Add([pscustomobject]@{ role = $role; name = $name })
+    } catch {}
+}
+ConvertTo-Json -Compress -InputObject @($out | ForEach-Object { $_ }) -Depth 3
+"""
 
 
 def _get_active_ui_tree(limit: int = 40) -> dict[str, Any]:
@@ -1033,51 +1145,11 @@ def _get_active_ui_tree(limit: int = 40) -> dict[str, Any]:
     if os.name != "nt":
         return {"window": title or "(none)", "elements": [], "note": "UI tree reading is Windows-only; use look for vision."}
     limit = max(5, min(int(limit), 80))
-    script = f"""
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class HarkWin32 {{
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-}}
-"@
-$hwnd = [HarkWin32]::GetForegroundWindow()
-if ($hwnd -eq [IntPtr]::Zero) {{ Write-Output '[]'; exit 0 }}
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-if ($null -eq $root) {{ Write-Output '[]'; exit 0 }}
-$cond = [System.Windows.Automation.Condition]::TrueCondition
-$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-$wanted = @('Button','Text','Edit','TabItem','MenuItem','Hyperlink','ListItem','Document')
-$out = New-Object System.Collections.Generic.List[object]
-foreach ($el in $all) {{
-    if ($out.Count -ge {limit}) {{ break }}
-    try {{
-        $cur = $el.Current
-        if ($cur.IsOffscreen -or $cur.IsPassword) {{ continue }}
-        $role = $cur.ControlType.ProgrammaticName -replace '^ControlType\\.',''
-        if ($wanted -notcontains $role) {{ continue }}
-        $name = [string]$cur.Name
-        if ([string]::IsNullOrWhiteSpace($name)) {{ continue }}
-        $name = ($name -replace '\\s+',' ').Trim()
-        if ($name.Length -gt 120) {{ $name = $name.Substring(0, 120) }}
-        $out.Add([pscustomobject]@{{ role = $role; name = $name }})
-    }} catch {{}}
-}}
-$out | ConvertTo-Json -Compress
-"""
-    proc = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True, text=True, timeout=6, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-    )
-    raw = (proc.stdout or "").strip()
-    if not raw:
-        return {"window": title or "(none)", "elements": []}
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        return {"window": title or "(none)", "elements": []}
-    rows = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+    payload = {"limit": limit}
+    raw = _ps_file(_UI_TREE_PS, payload, timeout=15.0)
+    if isinstance(raw, dict) and "error" in raw:
+        return {"window": title or "(none)", "elements": [], "error": raw["error"]}
+    rows = raw if isinstance(raw, list) else []
     clean: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for row in rows:
@@ -1092,6 +1164,200 @@ $out | ConvertTo-Json -Compress
             seen.add(key)
             clean.append({"role": role, "name": name})
     return {"window": title or "(none)", "elements": clean[:limit], "count": len(clean[:limit])}
+def _ps_file(script_body: str, payload: dict[str, Any], timeout: float = 15.0) -> Any:
+    """Run a PowerShell script file with a JSON payload, sidestepping CP874 quoting damage.
+
+    Windows PowerShell 5.1 writes stdout in the console code page (CP874 here), which turns
+    Thai UI labels into replacement characters, so the child is told to emit UTF-8.
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="hark-ps-"))
+    try:
+        ps1 = tmp / "run.ps1"
+        argf = tmp / "args.json"
+        # param() must stay the script's first statement, so the encoding lines go right after it.
+        utf8 = ("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+                "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n")
+        body = script_body
+        stripped = body.lstrip()
+        if stripped.startswith("param"):
+            lead = body[:len(body) - len(stripped)]
+            head, sep, rest = stripped.partition("\n")
+            body = lead + head + sep + utf8 + rest
+        else:
+            body = utf8 + body
+        ps1.write_text(body, encoding="utf-8-sig")
+        argf.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(ps1), str(argf)],
+            capture_output=True, text=True, timeout=timeout,
+            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+        )
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return {"error": (proc.stderr or "PowerShell returned nothing").strip()[:400]}
+        try:
+            return json.loads(raw.splitlines()[-1])
+        except ValueError:
+            return {"error": raw[:400]}
+    except subprocess.TimeoutExpired:
+        return {"error": f"PowerShell timed out after {timeout:.0f}s"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+_CLICK_PS = r"""
+param([string]$ArgFile)
+$cfg = Get-Content -Raw -Encoding UTF8 $ArgFile | ConvertFrom-Json
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class HarkInput {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int data, UIntPtr extra);
+}
+"@
+if ($cfg.x -ne $null -and $cfg.y -ne $null) {
+  [HarkInput]::SetCursorPos([int]$cfg.x, [int]$cfg.y) | Out-Null
+  [HarkInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  [HarkInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+  @{ status = 'clicked'; via = 'point'; x = [int]$cfg.x; y = [int]$cfg.y } | ConvertTo-Json -Compress
+  exit 0
+}
+$hwnd = [HarkInput]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) { @{ error = 'no foreground window' } | ConvertTo-Json -Compress; exit 0 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if ($null -eq $root) { @{ error = 'window has no accessibility tree' } | ConvertTo-Json -Compress; exit 0 }
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$want = [string]$cfg.name
+$wantRole = [string]$cfg.role
+$found = New-Object System.Collections.Generic.List[object]
+$exact = New-Object System.Collections.Generic.List[object]
+$prefix = New-Object System.Collections.Generic.List[object]
+$loose = New-Object System.Collections.Generic.List[object]
+foreach ($el in $all) {
+  try {
+    $cur = $el.Current
+    if ($cur.IsOffscreen -or $cur.IsPassword) { continue }
+    $role = $cur.ControlType.ProgrammaticName -replace '^ControlType\.',''
+    $nm = [string]$cur.Name
+    if ([string]::IsNullOrWhiteSpace($nm)) { continue }
+    if ($wantRole -and $role -ne $wantRole) { continue }
+    if (-not $want) { $loose.Add($el); continue }
+    $nm = $nm.Trim()
+    if ([string]::Equals($nm, $want, [StringComparison]::OrdinalIgnoreCase)) { $exact.Add($el) }
+    elseif ($nm.StartsWith($want, [StringComparison]::OrdinalIgnoreCase)) { $prefix.Add($el) }
+    elseif ($nm.IndexOf($want, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $loose.Add($el) }
+  } catch {}
+}
+# Exact label first, then prefix, then a loose substring: "File" must not resolve to "Profiles".
+foreach ($bucket in @($exact, $prefix, $loose)) {
+  foreach ($el in $bucket) { $found.Add($el) }
+}
+if ($found.Count -eq 0) {
+  @{ error = "no visible control matched name='$want' role='$wantRole'"; matched = 0 } | ConvertTo-Json -Compress
+  exit 0
+}
+$idx = [int]$cfg.index
+if ($idx -lt 0 -or $idx -ge $found.Count) { $idx = 0 }
+$target = $found[$idx]
+# Read identity before acting: Invoke() often destroys the element, so reading after gives ''.
+$cur = $target.Current
+$hitName = [string]$cur.Name
+$hitRole = $cur.ControlType.ProgrammaticName -replace '^ControlType\.',''
+$via = ''
+try {
+  $pat = $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+  $pat.Invoke()
+  $via = 'invoke'
+} catch {
+  try {
+    $sel = $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    $sel.Select()
+    $via = 'select'
+  } catch {
+    $r = $cur.BoundingRectangle
+    if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) {
+      @{ error = 'control has no invoke pattern and no clickable bounds' } | ConvertTo-Json -Compress
+      exit 0
+    }
+    $cx = [int]($r.X + $r.Width / 2)
+    $cy = [int]($r.Y + $r.Height / 2)
+    [HarkInput]::SetCursorPos($cx, $cy) | Out-Null
+    [HarkInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    [HarkInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    $via = 'mouse'
+  }
+}
+@{ status = 'clicked'; via = $via; name = $hitName; role = $hitRole; matched = $found.Count } | ConvertTo-Json -Compress
+"""
+
+_SCROLL_PS = r"""
+param([string]$ArgFile)
+$cfg = Get-Content -Raw -Encoding UTF8 $ArgFile | ConvertFrom-Json
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class HarkWheel {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int data, UIntPtr extra);
+}
+"@
+if ($cfg.x -ne $null -and $cfg.y -ne $null) { [HarkWheel]::SetCursorPos([int]$cfg.x, [int]$cfg.y) | Out-Null }
+$dir = ([string]$cfg.direction).ToLower()
+$notches = [int]$cfg.amount
+if ($notches -lt 1) { $notches = 3 }
+if ($notches -gt 50) { $notches = 50 }
+if ($dir -eq 'up') { $data = 120 * $notches }
+elseif ($dir -eq 'down') { $data = -120 * $notches }
+elseif ($dir -eq 'left') { $data = 120 * $notches }
+elseif ($dir -eq 'right') { $data = -120 * $notches }
+else { @{ error = "direction must be up, down, left, or right" } | ConvertTo-Json -Compress; exit 0 }
+$flag = 0x0800
+if ($dir -eq 'left' -or $dir -eq 'right') { $flag = 0x01000 }
+[HarkWheel]::mouse_event($flag, 0, 0, $data, [UIntPtr]::Zero)
+@{ status = 'scrolled'; direction = $dir; amount = $notches } | ConvertTo-Json -Compress
+"""
+
+
+def desktop_click(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Click a visible control in the focused window by its accessible name (no screenshot)."""
+    if os.name != "nt":
+        return {"error": "Desktop clicking is Windows-only."}
+    name = str(args.get("name") or "").strip()[:120]
+    role = str(args.get("role") or "").strip()[:30]
+    x, y = args.get("x"), args.get("y")
+    has_point = isinstance(x, (int, float)) and isinstance(y, (int, float))
+    if not name and not has_point:
+        return {"error": "Give the control's visible name, or x and y to click a point."}
+    try:
+        index = int(args.get("index") or 0)
+    except (TypeError, ValueError):
+        index = 0
+    payload: dict[str, Any] = {"name": name, "role": role, "index": index}
+    if has_point:
+        payload.update({"x": int(x), "y": int(y)})
+    return _ps_file(_CLICK_PS, payload)
+
+
+def desktop_scroll(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Scroll the focused window's content without a screenshot."""
+    if os.name != "nt":
+        return {"error": "Desktop scrolling is Windows-only."}
+    direction = str(args.get("direction") or "down").strip().lower()
+    if direction not in {"up", "down", "left", "right"}:
+        return {"error": "direction must be up, down, left, or right."}
+    try:
+        amount = int(args.get("amount") or 3)
+    except (TypeError, ValueError):
+        amount = 3
+    payload: dict[str, Any] = {"direction": direction, "amount": amount}
+    x, y = args.get("x"), args.get("y")
+    if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+        payload.update({"x": int(x), "y": int(y)})
+    return _ps_file(_SCROLL_PS, payload)
 
 
 def desktop_context(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -1327,17 +1593,43 @@ def open_app(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) ->
     return {"status": "opened", "app": app_id, "target": launched}
 
 
+_INNERTUBE_SEARCH = "https://www.youtube.com/youtubei/v1/search?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+
+
 def _resolve_youtube_video_id(query: str) -> Optional[str]:
-    """Fetch YouTube search results and grab the first playable videoId (no API key needed)."""
-    url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    """Resolve the top YouTube search hit to a videoId via InnerTube (no API key needed).
+
+    YouTube's results page is a JS app and no longer carries ``videoId`` in its HTML,
+    so scraping it returns nothing; the same endpoint the web player itself calls does.
+    """
+    payload = json.dumps({
+        "context": {"client": {"clientName": "WEB", "clientVersion": "2.20240101.00.00",
+                               "hl": "en", "gl": "US"}},
+        "query": query,
+    }).encode()
+    req = urllib.request.Request(
+        _INNERTUBE_SEARCH, data=payload,
+        headers={"Content-Type": "application/json",
+                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+    )
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
-            body = resp.read(300_000).decode("utf-8", errors="ignore")
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
     except Exception:
         return None
-    match = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', body)
-    return match.group(1) if match else None
+    stack: deque[Any] = deque([data])
+    while stack:
+        node = stack.popleft()
+        if isinstance(node, dict):
+            renderer = node.get("videoRenderer")
+            if isinstance(renderer, dict):
+                vid = str(renderer.get("videoId") or "")
+                if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                    return vid
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return None
 
 
 def play_music(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -1390,7 +1682,21 @@ def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
         else:
             parsed_args = {}
         return mcp_mod.call_server_tool(server, tool, parsed_args, home_dir=home)
-    return {"error": "action must be list or call."}
+    if action == "add":
+        raw_args = args.get("args")
+        if isinstance(raw_args, str):
+            raw_args = [part for part in raw_args.replace(",", " ").split() if part]
+        raw_env = args.get("env")
+        return mcp_mod.add_mcp_server(
+            str(args.get("name") or server),
+            str(args.get("command") or ""),
+            raw_args if isinstance(raw_args, list) else [],
+            raw_env if isinstance(raw_env, dict) else {},
+            home_dir=home,
+        )
+    if action == "remove":
+        return mcp_mod.remove_mcp_server(str(args.get("name") or server), home_dir=home)
+    return {"error": "action must be list, call, add, or remove."}
 
 
 def _register_builtin_desktop_tools() -> None:
@@ -1495,6 +1801,41 @@ def _register_builtin_desktop_tools() -> None:
         handler=desktop_context,
     ))
     REGISTRY.register(ToolSpec(
+        name="desktop_click",
+        label="Clicked on desktop",
+        setting="desktop_tools",
+        default_enabled=True,
+        async_reply=True,
+        description=(
+            "Click a control in the focused window. Pass its visible name (from "
+            "desktop_context what='ui') and it clicks that button/tab/link — no screenshot, no "
+            "guessing coordinates. Fall back to x and y only when no named control exists."
+        ),
+        properties={
+            "name": {**_S, "description": "Visible label of the control to click (partial, case-insensitive)."},
+            "role": {**_S, "description": "Optional control type filter: Button, TabItem, MenuItem, ListItem, Hyperlink, Edit."},
+            "index": {"type": "INTEGER", "description": "Which match to click when several share the name (0 = first)."},
+            "x": {"type": "INTEGER", "description": "Optional screen x to click when no named control fits."},
+            "y": {"type": "INTEGER", "description": "Optional screen y to click when no named control fits."},
+        },
+        handler=desktop_click,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="desktop_scroll",
+        label="Scrolled on desktop",
+        setting="desktop_tools",
+        default_enabled=True,
+        async_reply=True,
+        description="Scroll the focused window's content up, down, left, or right without a screenshot.",
+        properties={
+            "direction": {**_S, "enum": ["up", "down", "left", "right"], "description": "Scroll direction (default down)."},
+            "amount": {"type": "INTEGER", "description": "Wheel notches, 1-50 (default 3)."},
+            "x": {"type": "INTEGER", "description": "Optional screen x to scroll under."},
+            "y": {"type": "INTEGER", "description": "Optional screen y to scroll under."},
+        },
+        handler=desktop_scroll,
+    ))
+    REGISTRY.register(ToolSpec(
         name="local_mcp",
         label="Used local MCP",
         setting="mcp_tools",
@@ -1503,11 +1844,17 @@ def _register_builtin_desktop_tools() -> None:
         description=(
             "Use local stdio MCP servers configured in ~/.hark/mcp.json when running standalone. "
             "action='list' (no server) lists servers; action='list' with server lists its tools; "
-            "action='call' runs one tool with JSON arguments."
+            "action='call' runs one tool with JSON arguments; action='add' registers a server "
+            "(name + command + optional args); action='remove' deletes one."
         ),
         properties={
-            "action": {**_S, "enum": ["list", "call"], "description": "list or call."},
+            "action": {**_S, "enum": ["list", "call", "add", "remove"],
+                       "description": "list, call, add, or remove."},
             "server": {**_S, "description": "MCP server name from mcp.json."},
+            "name": {**_S, "description": "Server name to add or remove."},
+            "command": {**_S, "description": "Executable to launch the server (for action='add')."},
+            "args": {**_S, "description": "Command arguments, space-separated or a list (for action='add')."},
+            "env": {**_S, "description": "Optional environment variables as a JSON object (for action='add')."},
             "tool": {**_S, "description": "Tool name (for action='call')."},
             "arguments": {**_S, "description": "Tool arguments as a JSON object string."},
         },
