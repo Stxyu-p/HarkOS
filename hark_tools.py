@@ -1882,32 +1882,12 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             edits=edits,
             ctx=ctx,
         )
-        if res.get("status") == "needs_approval" and core is not None and not ctx.get("mission"):
-            expected_digest = res.get("digest")
-            target_path = str(args.get("path") or "")
-
-            def _apply_cb(item: Any, approved: bool) -> None:
-                if approved:
-                    fs_mod.fs_write(
-                        path=target_path,
-                        mode=mode,
-                        old=old_txt,
-                        new=new_txt,
-                        edits=edits,
-                        ctx={**ctx, "approved": True, "expected_digest": expected_digest},
-                    )
-
-            qitem = core.APPROVAL_QUEUE.propose(
-                action="files.write",
-                summary=f"Write {Path(str(res.get('path') or target_path)).name} ({mode})",
-                detail=str(res.get("diff") or ""),
-                tier=int(res.get("tier") or 2),
-                payload={"path": res.get("path"), "mode": mode, "digest": expected_digest},
-                callback=_apply_cb,
-            )
-            res["approval_id"] = qitem.id
-            res["click_only"] = qitem.click_only
-            _emit_progress("approval", "proposed", qitem.summary, status="waiting", meta=qitem.to_dict())
+        if res.get("status") == "needs_approval":
+            # The pipeline parks this; the digest rides along so a stale file is still caught.
+            res = {**res,
+                   "summary": f"Write {Path(str(res.get('path') or args.get('path') or '')).name} ({mode})",
+                   "detail": str(res.get("diff") or ""),
+                   "approval_ctx": {"expected_digest": res.get("digest")}}
     elif action == "undo":
         res = fs_mod.fs_undo(path=str(args.get("path") or ""), ctx=ctx)
     else:

@@ -105,3 +105,33 @@ def test_the_call_is_told_to_stay_short_and_to_ask_before_a_risky_click(home, co
     text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
     assert "one or two sentences for a simple question" in text
     assert "parks for approval" in text
+
+
+def test_files_write_parks_with_its_diff_and_the_digest(home, core, monkeypatch):
+    root = home.path / "proj"
+    root.mkdir()
+    target = root / "a.md"
+    target.write_text("hello\n", encoding="utf-8")
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root), "file_tools": True})
+
+    tools = core._tools()
+    parked: list[dict] = []
+
+    class Queue:
+        def propose(self, action, summary, detail="", tier=2, payload=None, *, callback=None, test_proof=None):
+            parked.append({"action": action, "summary": summary, "detail": detail, "callback": callback})
+            return type("Item", (), {"id": "w1", "click_only": tier >= 4, "summary": summary,
+                                     "to_dict": lambda self: {"id": "w1"}})()
+
+    monkeypatch.setattr(tools.REGISTRY.pipeline(), "approval_queue", Queue())
+
+    out = core.run_server_tool("files", {"action": "write", "path": "a.md", "old": "hello", "new": "bye"})
+
+    assert out["status"] == "needs_approval" and out["approval_id"] == "w1"
+    assert "hello" in parked[0]["detail"], "the user approves a diff, not a promise"
+    assert target.read_text(encoding="utf-8") == "hello\n", "nothing is written before approval"
+
+    parked[0]["callback"](None, True)
+
+    assert target.read_text(encoding="utf-8") == "bye\n", "an approved write must actually land"

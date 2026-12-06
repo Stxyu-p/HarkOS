@@ -129,9 +129,10 @@ def _emit(bus: Any, kind: str, step: str, detail: str, *, status: str = "working
 
 
 def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], tier: int,
-             retry: Optional[Callable[[Any, bool], Any]] = None) -> dict[str, Any]:
-    summary = f"{spec.progress_label or spec.label} ({spec.name})"
-    detail = f"Tier {tier} action requested for {spec.name}"
+             retry: Optional[Callable[[Any, bool], Any]] = None,
+             summary: str = "", detail: str = "") -> dict[str, Any]:
+    summary = summary or f"{spec.progress_label or spec.label} ({spec.name})"
+    detail = detail or f"Tier {tier} action requested for {spec.name}"
     payload = {"tool": spec.name, "args": dict(args)}
     if queue is not None and callable(getattr(queue, "propose", None)):
         item = queue.propose(action=spec.name, summary=summary, detail=detail, tier=tier,
@@ -264,6 +265,26 @@ class ToolPipeline:
             _emit(self.progress_bus, "tool", step, err, status="error", meta={"tool": spec.name, "tier": tier})
             self._notify_incident(spec.name, err, call_args, call_ctx)
             return {"error": err, "code": "handler_exception", "tool": spec.name}
+
+        # 5b. A handler that previews its own change parks through the same gate
+        if result.get("status") == "needs_approval" and not call_ctx.get("approved"):
+            handler_tier = int(result.get("tier") or 2)
+            carry = dict(result.get("approval_ctx") or {})
+
+            def retry_handler(item: Any, ok: bool, _carry: dict[str, Any] = carry) -> Any:
+                if not ok:
+                    return None
+                return self.execute(spec.name, call_args,
+                                    {**call_ctx, "approved": True, "approval_source": "ui_click", **_carry})
+
+            parked = _propose(self.approval_queue, spec, call_args, handler_tier, retry_handler,
+                              summary=str(result.get("summary") or ""),
+                              detail=str(result.get("detail") or result.get("diff") or ""))
+            parked["click_only"] = bool(result.get("click_only", handler_tier >= 4))
+            _emit(self.progress_bus, "approval", spec.progress_label or spec.label,
+                  f"Waiting for Tier {handler_tier} approval", status="waiting_approval",
+                  meta={"tool": spec.name, "tier": handler_tier, "click_only": parked["click_only"]})
+            return parked
 
         # 6. Optional Verify-After-Act
         verify_hook = spec.verify or call_ctx.get("verify_after_act")
