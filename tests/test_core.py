@@ -561,6 +561,16 @@ def test_the_instructions_carry_the_previous_call(home, core, monkeypatch):
     assert "Never ask for it again" in text
 
 
+def test_a_standalone_call_is_never_told_about_tools_it_cannot_call(home, core, monkeypatch):
+    monkeypatch.setenv("HARK_STANDALONE", "1")
+    names = {t["declaration"]["name"] for t in core.tool_catalog(core.DEFAULT_SETTINGS)}
+    assert "ask_hermes" not in names, "standalone has no delegation tool"
+
+    text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
+    for tool in ("ask_hermes", "check_hermes", "list_threads", "read_thread", "message_thread", "stop_thread"):
+        assert tool not in text, f"the call is told to use {tool}, which it does not have"
+
+
 def _project(home, files):
     root = home.path / "proj"
     for rel, text in files.items():

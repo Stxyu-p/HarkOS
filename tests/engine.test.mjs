@@ -704,6 +704,36 @@ test('a job that finishes twice writes one job.end', async () => {
   await t.engine.stop()
 })
 
+test('two job objects with one id write one job.end', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const { state, finishDelegation, flushEvents } = t.engine._test
+  const first = { id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0 }
+  state.jobs = [first, { ...first }]
+  finishDelegation(state.jobs[0], { text: 'done', status: 'complete' })
+  finishDelegation(state.jobs[1], { text: 'done', status: 'complete' })
+  flushEvents()
+  await tick(10)
+  assert.equal(t.loggedEvents().filter(row => row.event === 'job.end' && row.job === 'd1').length, 1)
+  await t.engine.stop()
+})
+
+test('a refused tool call still writes a detail', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  s.serve({ toolCall: { functionCalls: [{ id: 'r1', name: 'run_readonly', args: { command: 'cat .env', why: 'peek' } }] } })
+  await tick(20)
+  t.engine._test.flushEvents()
+  await tick(10)
+  const row = t.loggedEvents().filter(r => r.event === 'tool.end' && r.tool === 'run_readonly').at(-1)
+  assert.equal(row && row.status, 'refused', JSON.stringify(t.loggedEvents().map(r => `${r.event}:${r.tool || ''}`)))
+  assert.ok(row.detail && String(row.detail).trim(), 'a refusal explains itself in the log')
+  await t.engine.stop()
+})
+
 test('a new call picks up the job the last one left running', async () => {
   installBrowserFakes()
   const t = makeEngine({

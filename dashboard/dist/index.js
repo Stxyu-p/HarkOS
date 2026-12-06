@@ -1704,6 +1704,21 @@
 
   // ── tools: everything the voice model can call ──────────────────────────────────────────────────
 
+  function harkToolOutcome(result) {
+    // A non-ok row must say why in the log, or a real call cannot be diagnosed afterwards.
+    if (!result) {
+      return { status: 'ok', detail: undefined }
+    }
+    if (result.refused) {
+      return { status: 'refused', detail: harkClip(String(result.reason || result.note || 'refused'), 200) }
+    }
+    if (result.error) {
+      return { status: 'error', detail: harkClip(String(result.error), 200) }
+    }
+
+    return { status: 'ok', detail: undefined }
+  }
+
   function harkTools(env, store, link, wire) {
     const { state, set, log, nextId, addTranscript, addActivity, finishActivity, emit } = store
     const { send, queueNotice, session: sessionInfo } = link
@@ -1773,6 +1788,8 @@
     // ── tools ────────────────────────────────────────────────────────────────────────────────────
 
     const cancelledCalls = new Set()
+    // One job id reports one end, even if the journal hands us a second object for it.
+    const finishedJobIds = new Set()
 
     // ── tool queue ───────────────────────────────────────────────────────────────────────────────
     // Gemini sends several calls in one frame and more while one runs. Running them in arrival
@@ -1968,12 +1985,14 @@
                 })
               }
               void work.then(finalResult => {
-                finishActivity(item, finalResult && finalResult.error ? 'error' : 'done', finalResult && finalResult.error ? String(finalResult.error) : item.detail)
+                const outcome = harkToolOutcome(finalResult)
+                finishActivity(item, outcome.status === 'ok' ? 'done' : 'error',
+                               outcome.status === 'ok' ? item.detail : outcome.detail)
                 harkEvent(env, {
                   event: 'tool.end',
                   tool: name,
-                  status: finalResult && finalResult.error ? 'error' : 'ok',
-                  detail: finalResult && finalResult.error ? harkClip(String(finalResult.error), 200) : undefined,
+                  status: outcome.status,
+                  detail: outcome.detail,
                   ms: harkNow() - startedAt,
                   job: (state.delegation && state.delegation.id) || ''
                 })
@@ -2004,13 +2023,15 @@
         set({ editApproval: result.edit_approval })
       }
 
+      const outcome = harkToolOutcome(result)
       if (result && result.refused) {
         orbTools.push(name === 'run_readonly' ? '!terminal' : '!read_file')
         refusedAt = Date.now()
         // A refused command is a safety outcome, not a crash: show which layer said no and why.
         finishActivity(item, 'error', `Refused (${result.layer === 'review' ? 'safety review' : 'rules'}): ${harkClip(result.reason || '', 160)}`)
       } else {
-        finishActivity(item, result && result.error ? 'error' : 'done', result && result.error ? String(result.error) : item.detail)
+        finishActivity(item, outcome.status === 'ok' ? 'done' : 'error',
+                       outcome.status === 'ok' ? item.detail : outcome.detail)
       }
 
       if (cancelledCalls.has(call.id)) {
@@ -2022,8 +2043,8 @@
       harkEvent(env, {
         event: 'tool.end',
         tool: name,
-        status: result && result.refused ? 'refused' : result && result.error ? 'error' : 'ok',
-        detail: result && result.error ? harkClip(String(result.error), 200) : undefined,
+        status: outcome.status,
+        detail: outcome.detail,
         ms: harkNow() - startedAt,
         job: (state.delegation && state.delegation.id) || ''
       })
@@ -2544,10 +2565,11 @@
     }
 
     function finishDelegation(d, payload) {
-      if (d.status === 'done' || d.status === 'failed') {
+      if (d.status === 'done' || d.status === 'failed' || finishedJobIds.has(d.id)) {
         return
       }
 
+      finishedJobIds.add(d.id)
       harkEvent(env, { event: 'job.end', job: d.id, session: d.sessionId || '', status: (payload && payload.status) || 'complete', ms: harkNow() - d.startedAt })
       const status = String(payload.status || 'complete')
       const failed = status === 'error' || status === 'failed' || Boolean(payload.error)
