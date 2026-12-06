@@ -3,7 +3,7 @@ version: 2.3.0
 manifest_version: 2
 api_version: 1
 description: "hark — full-duplex voice for Hermes: talk while the agent works."
-author: cineglobe, gugmn (hark fork)
+author: cineglobe, hark contributors
 license: MIT
 homepage: https://github.com/Stxyu-p/hark
 kind: standalone

@@ -1275,13 +1275,13 @@ test('a new session gets the request alone, a follow-up keeps the call transcrip
 
 test('a session the voice starts itself is created in the project folder', async () => {
   const gateway = fakeGateway()
-  const t = makeEngine({ gateway, projectRoot: 'C:/Users/gugmn/Workspace/lotus-6650-final' })
+  const t = makeEngine({ gateway, projectRoot: 'C:/Users/dev/Workspace/sample-project' })
   await t.engine.start({})
   await tick(5)
   const { CLIENT_TOOLS } = t.engine._test
   await CLIENT_TOOLS.ask_hermes({ request: 'update the deck', where: 'new' }, {})
   const created = gateway.calls.find(c => c.method === 'session.create')
-  assert.deepEqual(created.params, { cwd: 'C:/Users/gugmn/Workspace/lotus-6650-final', cwd_explicit: true })
+  assert.deepEqual(created.params, { cwd: 'C:/Users/dev/Workspace/sample-project', cwd_explicit: true })
   await t.engine.stop()
 })
 

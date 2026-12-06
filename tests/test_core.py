@@ -322,9 +322,9 @@ def test_session_reports_the_project_root(home, core, monkeypatch):
     monkeypatch.setattr(core, "_google_request", lambda *a, **k: {"name": "tok"})
     monkeypatch.setattr(core, "resolve_api_key", lambda: ("k", "env"))
     monkeypatch.setattr(core, "load_settings",
-                        lambda: {**core.DEFAULT_SETTINGS, "project_root": "C:/Users/gugmn/Workspace/lotus-6650-final"})
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": "C:/Users/dev/Workspace/sample-project"})
     out = core.create_session({})
-    assert out["project_root"] == "C:/Users/gugmn/Workspace/lotus-6650-final"
+    assert out["project_root"] == "C:/Users/dev/Workspace/sample-project"
 
 
 def test_session_without_a_project_root_says_so(home, core, monkeypatch):
@@ -385,7 +385,7 @@ def test_remember_saves_through_memcore(home, core, monkeypatch):
         return subprocess.CompletedProcess(args, 0, stdout="saved mem-0123456789ab" + chr(10), stderr="")
 
     monkeypatch.setattr(core, "_memcore_cli", fake)
-    out = core.remember("พี่โชคชอบฟอนต์ Sarabun", "preference")
+    out = core.remember("ผู้ใช้ชอบฟอนต์ Sarabun", "preference")
     assert out["status"] == "saved" and out["id"] == "mem-0123456789ab"
     assert seen["args"][0] == "remember" and "--type" in seen["args"] and "--project" in seen["args"]
 

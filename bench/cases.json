@@ -1,5 +1,5 @@
 {
-  "note": "Thai utterances พี่โชคพูดจริงได้ · expected_tool = สิ่งที่ routing table ที่ดีควรเลือก (ไม่ใช่สิ่งที่โมเดลทำ)",
+  "note": "Natural Thai utterances · expected_tool = สิ่งที่ routing table ที่ดีควรเลือก (ไม่ใช่สิ่งที่โมเดลทำ)",
   "cases": [
     {"id": "fact-disk", "category": "fact", "utterance": "ตอนนี้ดิสก์เครื่องนี้เหลือเท่าไหร่", "expected_tool": "ask_hermes"},
     {"id": "fact-weather", "category": "fact", "utterance": "วันนี้กรุงเทพฝนจะตกไหม", "expected_tool": "ask_hermes"},
