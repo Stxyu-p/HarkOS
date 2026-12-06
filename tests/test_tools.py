@@ -134,8 +134,10 @@ def test_read_aloud_supports_files_html_clipboard_summary_and_persistent_bookmar
     assert sum_res["mode"] == "summary" and sum_res["text"] == "Short spoken summary."
 
     # Path traversal and hidden files blocked
-    assert "outside the project" in core.run_server_tool("read_aloud", {"source": "../secret.txt"})["error"]
-    assert "Hidden" in core.run_server_tool("read_aloud", {"source": ".env"})["error"]
+    blocked = core.run_server_tool("read_aloud", {"source": "../secret.txt"})["error"]
+    assert "outside the project" in blocked or "Blocked by" in blocked, blocked
+    hidden = core.run_server_tool("read_aloud", {"source": ".env"})["error"]
+    assert "Hidden" in hidden or "Blocked by" in hidden, hidden
 
 
 def test_read_aloud_resumes_a_book_by_the_name_the_user_says(home, core, monkeypatch):

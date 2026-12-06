@@ -48,6 +48,11 @@ class ToolSpec:
     delegate_gate: bool = False
     async_reply: bool = False
     where: str = "server"
+    tier: Any = 0
+
+    def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
+        raw = self.tier(args, ctx) if callable(self.tier) else self.tier
+        return max(0, min(4, int(raw)))
 
     def declaration(self) -> dict[str, Any]:
         decl: dict[str, Any] = {"name": self.name, "description": self.description}
@@ -244,11 +249,64 @@ def register_core_tools(core: Any) -> None:
     ))
 
 
+class _CoreAttr:
+    """Resolves a core singleton on each access, so the pipeline can exist before bind_core()."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __getattr__(self, item: str) -> Any:
+        core = _core()
+        target = getattr(core, self._name, None) if core is not None else None
+        if target is None:
+            return lambda *a, **k: None
+        try:
+            return getattr(target, item)
+        except AttributeError:
+            return None
+
+
+def _core_attr(name: str) -> Any:
+    return _CoreAttr(name)
+
+
+class _SpecView:
+    """A hark_tools ToolSpec seen through what hark.tools.registry.ToolPipeline expects."""
+
+    def __init__(self, spec: "ToolSpec") -> None:
+        self._spec = spec
+        self.name = spec.name
+        self.label = spec.label
+        self.progress_label = spec.label
+        self.setting = spec.setting
+        self.default_enabled = spec.default_enabled
+        self.handler = spec.handler
+        self.verify = None
+        self.trimtok_kind = None
+
+    def is_enabled(self, settings: dict[str, Any]) -> bool:
+        return True if self._spec.delegate_gate else self._spec.is_enabled(settings)
+
+    def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
+        return self._spec.resolve_tier(args, ctx)
+
+
+class _RegistryView:
+    def __init__(self, registry: "ToolRegistry") -> None:
+        self._registry = registry
+
+    def get(self, name: str) -> Optional["_SpecView"]:
+        spec = self._registry.get(name)
+        return _SpecView(spec) if spec is not None else None
+
+
 class ToolRegistry:
     """Thread-safe registry for server tools."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._pipeline_lock = threading.Lock()
+        self._pipeline: Any = None
         self._tools: dict[str, ToolSpec] = {}
 
     def register(self, spec: ToolSpec) -> ToolSpec:
@@ -292,7 +350,23 @@ class ToolRegistry:
             return None
         if not spec.delegate_gate and not spec.is_enabled(settings):
             return {"error": f"{name} is turned off in the hark settings."}
-        return spec.handler(args, context)
+        ctx = dict(context or {})
+        ctx.setdefault("settings", settings)
+        return self.pipeline().execute(name, args, ctx)
+
+    def pipeline(self) -> Any:
+        """One ToolPipeline over this registry: enabled check, secret guard, tier, progress."""
+        with self._pipeline_lock:
+            if self._pipeline is None:
+                from hark.tools.registry import ToolPipeline
+
+                self._pipeline = ToolPipeline(
+                    _RegistryView(self),
+                    settings_provider=lambda: {},
+                    approval_queue=_core_attr("APPROVAL_QUEUE"),
+                    progress_bus=_core_attr("PROGRESS_BUS"),
+                )
+            return self._pipeline
 
 
 REGISTRY = ToolRegistry()
