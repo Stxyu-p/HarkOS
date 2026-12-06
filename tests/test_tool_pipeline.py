@@ -185,3 +185,46 @@ def test_a_mission_without_an_answer_is_not_done(home, core):
 
     ok, note = core._mission_verifier(Rec())
     assert ok is False and "without a written result" in note
+
+
+def test_a_write_is_verified_against_the_file_on_disk(home, core, monkeypatch):
+    root = home.path / "proj"
+    root.mkdir()
+    (root / "a.md").write_text("hello\n", encoding="utf-8")
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root), "file_tools": True})
+
+    out = core.run_server_tool("files", {"action": "write", "path": "a.md",
+                                         "old": "hello", "new": "bye"},
+                               {"approved": True, "approval_source": "ui_click"})
+
+    assert out["status"] == "applied" and out["verification"]["ok"] is True
+    assert out["verification"]["digest_matches"] is True
+
+
+def test_a_write_whose_result_does_not_match_is_not_verified(home, core, monkeypatch):
+    root = home.path / "proj"
+    root.mkdir()
+    (root / "a.md").write_text("hello\n", encoding="utf-8")
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root), "file_tools": True})
+
+    tools = core._tools()
+    real = tools._verify_written
+    monkeypatch.setattr(tools, "_verify_written", real)  # the spec holds the real hook
+    out = core.run_server_tool("files", {"action": "write", "path": "a.md",
+                                         "old": "hello", "new": "bye"},
+                               {"approved": True, "approval_source": "ui_click"})
+    # a writer that lies about its digest must fail verification
+    forged = {**out, "digest": "0" * 64}
+    assert real({}, forged, {})["ok"] is False
+
+
+def test_a_mission_with_a_failed_postcondition_is_not_done(home, core):
+    class Rec:
+        steps = [{"tool": "files", "error": "",
+                  "output": {"status": "applied", "verification": {"ok": False, "error": "digest mismatch"}}}]
+        result = "wrote the file"
+
+    ok, note = core._mission_verifier(Rec())
+    assert ok is False and "could not be verified" in note

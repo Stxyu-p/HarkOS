@@ -49,6 +49,7 @@ class ToolSpec:
     async_reply: bool = False
     where: str = "server"
     tier: Any = 0
+    verify: Any = None
 
     def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
         raw = self.tier(args, ctx) if callable(self.tier) else self.tier
@@ -281,7 +282,7 @@ class _SpecView:
         self.setting = spec.setting
         self.default_enabled = spec.default_enabled
         self.handler = spec.handler
-        self.verify = None
+        self.verify = spec.verify
         self.trimtok_kind = None
 
     def is_enabled(self, settings: dict[str, Any]) -> bool:
@@ -1823,6 +1824,20 @@ def _uia() -> Any:
     return _UIA_WORKER
 
 
+def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """A write is done when the text on disk hashes to what the writer said it wrote."""
+    if result.get("status") != "applied" or not result.get("digest"):
+        return None
+    import hashlib
+
+    try:
+        actual = hashlib.sha256(Path(str(result.get("path") or "")).read_text(
+            encoding="utf-8", errors="replace").encode("utf-8")).hexdigest()
+    except OSError as exc:
+        return {"ok": False, "error": f"could not re-read the file: {exc}"}
+    return {"ok": actual == result["digest"], "digest_matches": actual == result["digest"]}
+
+
 def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Canonical v3 multi-root file tool backed by hark.tools.files."""
     _ensure_hark_pkg()
@@ -2298,6 +2313,7 @@ def _register_builtin_desktop_tools() -> None:
             "depth": {"type": "INTEGER", "description": "Directory depth for list."},
         },
         required=("action",),
+        verify=_verify_written,
         handler=v3_files,
     ))
     REGISTRY.register(ToolSpec(

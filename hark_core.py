@@ -1527,6 +1527,11 @@ def _mission_verifier(rec: Any) -> tuple[bool, str]:
                        "Report what failed instead of saying it is finished.")
     if steps and steps[-1].get("error"):
         return False, f"The last action failed: {steps[-1]['error']}. Say so instead of reporting success."
+    last = steps[-1].get("output") if steps else None
+    check = last.get("verification") if isinstance(last, dict) else None
+    if isinstance(check, dict) and check.get("ok") is False:
+        return False, ("The action reported success but its result could not be verified: "
+                       f"{check.get('error') or 'postcondition failed'}. Say so instead of reporting success.")
     if not str(getattr(rec, "result", "") or "").strip():
         return False, "The mission ended without a written result, so the user cannot tell what happened."
     return True, ""
