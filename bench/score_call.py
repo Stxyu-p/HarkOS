@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,7 +43,7 @@ def calls(events: Path, log: Path, since: str) -> list[dict]:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if row.get("event") != "tool.start" or str(row.get("ts", "")) < since:
+            if row.get("event") != "tool.start" or _ts(row.get("ts")) < _ts(since):
                 continue
             found.append({"ts": str(row.get("ts", "")), "name": row.get("tool", ""),
                           "args": str(row.get("args", ""))[:160], "job": row.get("job", "")})
@@ -67,9 +68,57 @@ def durations(events: Path, since: str) -> list[str]:
             row = json.loads(line)
         except ValueError:
             continue
-        if row.get("event") == "job.end" and str(row.get("ts", "")) >= since:
+        if row.get("event") == "job.end" and _ts(row.get("ts")) >= _ts(since):
             out.append(f"  job {row.get('job', '?')}: {row.get('status', '?')} in {row.get('ms', 0)} ms")
     return out
+
+
+def _ts(value: object) -> str:
+    """Compare timestamps as text: the log writes ISO 'T', the CLI takes a space."""
+    return str(value or "").replace("T", " ")[:19]
+
+
+def _pct(values: list[float], q: float) -> float:
+    """Nearest-rank percentile, so a small sample still reports a real value."""
+    if not values:
+        return 0.0
+    s = sorted(values)
+    return s[min(len(s) - 1, int(round(q * (len(s) - 1))))]
+
+
+def summarize(rows: list[dict], since: str = "", until: str = "") -> dict:
+    """Aggregate one real call window, so a change has a number to move."""
+    rows = [r for r in rows
+            if _ts(r.get("ts")) >= _ts(since) and (not until or _ts(r.get("ts")) <= _ts(until))]
+    pick = lambda name: [r for r in rows if r.get("event") == name]
+    nums = lambda items, key: [v for v in (r.get(key) for r in items) if isinstance(v, (int, float))]
+
+    turns, starts, ends = pick("turn.end"), pick("tool.start"), pick("tool.end")
+    jobs_in, jobs_out = pick("job.start"), pick("job.end")
+    turn_ms, first_ms = nums(turns, "ms"), nums(turns, "first_audio_ms")
+    tool_ms = nums(ends, "ms")
+    failed = [r for r in ends if str(r.get("status") or "ok") != "ok"]
+    by_name: dict[str, int] = {}
+    for r in starts:
+        by_name[str(r.get("tool", "?"))] = by_name.get(str(r.get("tool", "?")), 0) + 1
+    job_ids = [str(r.get("job", "")) for r in jobs_out]
+    started_ids = [str(r.get("job", "")) for r in jobs_in]
+
+    return {
+        "window": {"since": since or (str(rows[0].get("ts", "")) if rows else ""),
+                   "until": until or (str(rows[-1].get("ts", "")) if rows else "")},
+        "turns": {"count": len(turns), "median_ms": _pct(turn_ms, 0.5), "p90_ms": _pct(turn_ms, 0.9),
+                  "no_first_audio": len(turns) - len(first_ms)},
+        "first_audio_ms": {"median": _pct(first_ms, 0.5), "p90": _pct(first_ms, 0.9)},
+        "tools": {"calls": len(starts), "errors": len(failed), "error_rate": round(len(failed) / len(starts), 3) if starts else 0.0,
+                  "errors_without_detail": sum(1 for r in failed if not r.get("detail")),
+                  "errors_by_tool": dict(sorted(Counter(str(r.get("tool", "?")) for r in failed).items())),
+                  "median_ms": _pct(tool_ms, 0.5), "p90_ms": _pct(tool_ms, 0.9), "by_name": by_name},
+        "jobs": {"started": len(jobs_in), "ended": len(jobs_out),
+                 "duplicate_end": len(job_ids) - len(set(job_ids)),
+                 "started_without_end": len(set(started_ids) - set(job_ids)),
+                 "failed": sum(1 for r in jobs_out if str(r.get("status")) not in ("ok", "done", "complete"))},
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,8 +126,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--events", default=str(_home() / "hark" / "events.jsonl"))
     ap.add_argument("--log", default=str(_home() / "logs" / "agent.log"))
     ap.add_argument("--since", required=True, help="timestamp, e.g. '2026-12-05 00:40'")
+    ap.add_argument("--until", default="", help="optional end of the window")
+    ap.add_argument("--summary", action="store_true", help="aggregate the window instead of listing calls")
+    ap.add_argument("--out", default="", help="write the summary JSON here")
     ap.add_argument("--script", default="", help="comma-separated case ids spoken in that order")
     args = ap.parse_args(argv)
+
+    if args.summary:
+        rows: list[dict] = []
+        events = Path(args.events)
+        if events.exists():
+            for line in events.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+        summary = summarize(rows, args.since, args.until)
+        text = json.dumps(summary, ensure_ascii=False, indent=2)
+        print(text)
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+        return 0
 
     found = calls(Path(args.events), Path(args.log), args.since)
     if not found:

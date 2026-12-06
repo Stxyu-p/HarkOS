@@ -1,0 +1,53 @@
+{
+  "window": {
+    "since": "2026-12-05 00:00",
+    "until": "2026-12-06T19:13:12+07:00"
+  },
+  "turns": {
+    "count": 201,
+    "median_ms": 4748,
+    "p90_ms": 8132,
+    "no_first_audio": 58
+  },
+  "first_audio_ms": {
+    "median": 21,
+    "p90": 602
+  },
+  "tools": {
+    "calls": 113,
+    "errors": 8,
+    "error_rate": 0.071,
+    "errors_without_detail": 3,
+    "errors_by_tool": {
+      "message_thread": 6,
+      "read_thread": 2
+    },
+    "median_ms": 53,
+    "p90_ms": 1536,
+    "by_name": {
+      "recall_memory": 2,
+      "list_threads": 5,
+      "read_thread": 6,
+      "ask_hermes": 50,
+      "remember": 9,
+      "change_voice": 1,
+      "switch_persona": 4,
+      "check_hermes": 10,
+      "message_thread": 15,
+      "cancel_hermes": 1,
+      "search_conversations": 1,
+      "look": 3,
+      "list_mcp_tools": 1,
+      "desktop_open": 2,
+      "grep_project": 2,
+      "read_aloud": 1
+    }
+  },
+  "jobs": {
+    "started": 25,
+    "ended": 24,
+    "duplicate_end": 4,
+    "started_without_end": 2,
+    "failed": 3
+  }
+}

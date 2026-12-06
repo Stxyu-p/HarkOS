@@ -1,0 +1,58 @@
+{
+  "window": {
+    "since": "2026-12-06 17:18",
+    "until": "2026-12-06T23:40:55+07:00"
+  },
+  "turns": {
+    "count": 216,
+    "median_ms": 6161,
+    "p90_ms": 10165,
+    "no_first_audio": 12
+  },
+  "first_audio_ms": {
+    "median": 107,
+    "p90": 567
+  },
+  "tools": {
+    "calls": 97,
+    "errors": 15,
+    "error_rate": 0.155,
+    "errors_without_detail": 0,
+    "errors_by_tool": {
+      "ask_hermes": 2,
+      "ask_web": 2,
+      "mission": 1,
+      "read_aloud": 3,
+      "read_file": 5,
+      "remember": 1,
+      "shell": 1
+    },
+    "median_ms": 197,
+    "p90_ms": 1814,
+    "by_name": {
+      "desktop_context": 8,
+      "read_aloud": 12,
+      "ask_web": 7,
+      "look": 9,
+      "set_timer": 2,
+      "read_file": 6,
+      "grep_project": 5,
+      "remember": 23,
+      "desktop_open": 4,
+      "local_mcp": 2,
+      "media_control": 6,
+      "end_call": 2,
+      "ask_hermes": 2,
+      "shell": 5,
+      "mission": 1,
+      "act": 3
+    }
+  },
+  "jobs": {
+    "started": 0,
+    "ended": 0,
+    "duplicate_end": 0,
+    "started_without_end": 0,
+    "failed": 0
+  }
+}
