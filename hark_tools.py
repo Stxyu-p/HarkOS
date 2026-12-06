@@ -1943,14 +1943,25 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
 
 
 def _act_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    """A click is as risky as the control it presses; other actions are safe by default."""
+    """Tier an action by what it can do, not by its name: a blind click and ctrl+enter count."""
     action = str(args.get("action") or "").strip().lower()
-    if action not in ("click", "double_click", "right_click"):
-        return 1
+    label = str(args.get("name") or args.get("target") or "").strip()
     from hark.core import policy as policy_mod
 
-    label = str(args.get("name") or args.get("target") or "")
-    return int(policy_mod.classify_desktop_action(action, label)["tier"])
+    if action in ("click", "double_click", "right_click"):
+        has_point = isinstance(args.get("x"), (int, float)) and isinstance(args.get("y"), (int, float))
+        if not label and has_point:
+            return 2  # nobody knows what sits under that point
+        return int(policy_mod.classify_desktop_action(action, label)["tier"])
+    if action == "hotkey":
+        keys = str(args.get("keys") or args.get("target") or "").lower()
+        if policy_mod.classify_desktop_action("hotkey", keys)["risky"] or any(
+                k in keys for k in ("enter", "return", "f4", "delete")):
+            return 3  # submit, close, or delete without naming a control
+        return 1
+    if action == "drag":
+        return 2  # moving a file or a window is a write
+    return 1
 
 
 def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:

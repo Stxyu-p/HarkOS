@@ -95,7 +95,8 @@ def test_a_mission_cannot_call_itself_done_without_one_clean_tool(home, core):
 
 def test_a_mission_that_did_work_passes_verification(home, core):
     class Rec:
-        steps = [{"tool": "shell", "error": ""}, {"tool": "read_file", "error": "missing"}]
+        steps = [{"tool": "read_file", "error": "missing"}, {"tool": "shell", "error": ""}]
+        result = "Renamed the file and left a backup."
 
     assert core._mission_verifier(Rec()) == (True, "")
 
@@ -135,3 +136,52 @@ def test_files_write_parks_with_its_diff_and_the_digest(home, core, monkeypatch)
     parked[0]["callback"](None, True)
 
     assert target.read_text(encoding="utf-8") == "bye\n", "an approved write must actually land"
+
+
+def test_a_mission_parks_its_own_approval_so_nothing_runs_twice(home, core, monkeypatch):
+    """MissionRunner re-runs the tool after approval; a pipeline callback would double it."""
+    tools = core._tools()
+    used: list[str] = []
+
+    class Queue:
+        def propose(self, *a, **k):
+            used.append("proposed")
+            return None
+
+    monkeypatch.setattr(tools.REGISTRY.pipeline(), "approval_queue", Queue())
+    monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS, "desktop_tools": True})
+
+    out = core.run_server_tool("shell", {"command": "rm -rf /tmp/x"}, {"mission": True})
+
+    assert out["status"] == "needs_approval" and "approval_id" not in out
+    assert used == [], "the runner owns the queue for a mission"
+
+
+def test_an_act_tier_follows_the_effect_not_the_name(home, core):
+    tools = core._tools()
+    tier = tools._act_tier
+
+    assert tier({"action": "click", "name": "Save"}, {}) == 1
+    assert tier({"action": "click", "name": "Delete all"}, {}) == 4
+    assert tier({"action": "click", "x": 10, "y": 20}, {}) == 2, "a blind point click must ask"
+    assert tier({"action": "hotkey", "keys": "ctrl+enter"}, {}) == 3, "ctrl+enter submits"
+    assert tier({"action": "hotkey", "keys": "ctrl+c"}, {}) == 1
+    assert tier({"action": "drag"}, {}) == 2
+
+
+def test_a_mission_that_ends_on_a_failure_is_not_done(home, core):
+    class Rec:
+        steps = [{"tool": "shell", "error": ""}, {"tool": "read_file", "error": "missing"}]
+        result = "done"
+
+    ok, note = core._mission_verifier(Rec())
+    assert ok is False and "last action failed" in note
+
+
+def test_a_mission_without_an_answer_is_not_done(home, core):
+    class Rec:
+        steps = [{"tool": "shell", "error": ""}]
+        result = "  "
+
+    ok, note = core._mission_verifier(Rec())
+    assert ok is False and "without a written result" in note

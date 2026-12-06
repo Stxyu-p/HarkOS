@@ -1519,12 +1519,17 @@ def start_mission(goal: str, *, max_steps: Optional[int] = None, brain: Any = No
 
 
 def _mission_verifier(rec: Any) -> tuple[bool, str]:
-    """A mission cannot call itself done on its own word: one tool must have run clean."""
+    """A mission cannot call itself done on its own word: work must end in a clean step and an answer."""
     steps = getattr(rec, "steps", None) or []
-    if any(s.get("tool") and not s.get("error") for s in steps):
-        return True, ""
-    return False, ("No tool ran without an error, so nothing was actually done. "
-                   "Report what failed instead of saying it is finished.")
+    clean = [s for s in steps if s.get("tool") and not s.get("error")]
+    if not clean:
+        return False, ("No tool ran without an error, so nothing was actually done. "
+                       "Report what failed instead of saying it is finished.")
+    if steps and steps[-1].get("error"):
+        return False, f"The last action failed: {steps[-1]['error']}. Say so instead of reporting success."
+    if not str(getattr(rec, "result", "") or "").strip():
+        return False, "The mission ended without a written result, so the user cannot tell what happened."
+    return True, ""
 
 
 def ambient_state() -> dict[str, Any]:

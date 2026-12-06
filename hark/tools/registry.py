@@ -241,6 +241,12 @@ class ToolPipeline:
             self._notify_incident(spec.name, err, call_args, call_ctx)
             return {"error": err, "code": "click_only_required", "tier": tier, "click_only": True, "tool": spec.name}
         if tier >= 2 and not approved:
+            if call_ctx.get("mission"):
+                # MissionRunner parks its own approval (it needs mission_id) and re-runs the
+                # tool itself; a callback here would execute the same action twice.
+                return {"status": "needs_approval", "tier": tier, "click_only": tier >= 4,
+                        "summary": f"{spec.progress_label or spec.label} ({spec.name})",
+                        "detail": f"Tier {tier} action requested for {spec.name}"}
             retry = lambda item, ok: ok and self.execute(  # noqa: E731 - one closure, no helper needed
                 spec.name, args, {**call_ctx, "approved": True, "approval_source": "ui_click"})
             parked = _propose(self.approval_queue, spec, call_args, tier, retry)
@@ -268,6 +274,8 @@ class ToolPipeline:
 
         # 5b. A handler that previews its own change parks through the same gate
         if result.get("status") == "needs_approval" and not call_ctx.get("approved"):
+            if call_ctx.get("mission"):
+                return result
             handler_tier = int(result.get("tier") or 2)
             carry = dict(result.get("approval_ctx") or {})
 
