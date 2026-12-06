@@ -238,20 +238,40 @@ def test_a_click_by_id_alone_is_accepted(tools, sent, monkeypatch):
     assert seen["element_id"] == "btnSave" and out["status"] == "clicked"
 
 
-def test_a_destructive_click_asks_before_it_runs(tools, sent, monkeypatch):
+def _fake_click_path(core, monkeypatch):
+    """Patch the module core actually calls, so no test can touch the real desktop."""
+    tools = core._tools()
+    calls: list[dict] = []
     monkeypatch.setattr(tools, "_uia", lambda: None)
-    out = tools.v3_act({"action": "click", "name": "Delete all"})
+    monkeypatch.setattr(tools, "_ps_file",
+                        lambda script, payload, timeout=15.0:
+                        calls.append(payload) or {"status": "clicked", "name": payload.get("name", "")})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "desktop_tools": True})
+    return calls
+
+
+def test_a_destructive_click_parks_at_the_pipeline(core, monkeypatch):
+    """act used to propose its own approval; the pipeline owns that gate now."""
+    calls = _fake_click_path(core, monkeypatch)
+
+    out = core.run_server_tool("act", {"action": "click", "name": "Delete all"})
+
     assert out["status"] == "needs_approval" and out["click_only"] is True
-    assert sent == [], "nothing may be clicked before the user approves"
+    assert calls == [], "nothing may be clicked before the user approves"
 
 
-def test_an_outbound_click_asks_but_allows_voice(tools, sent, monkeypatch):
-    monkeypatch.setattr(tools, "_uia", lambda: None)
-    out = tools.v3_act({"action": "click", "name": "Send"})
+def test_an_outbound_click_parks_but_allows_voice(core, monkeypatch):
+    _fake_click_path(core, monkeypatch)
+
+    out = core.run_server_tool("act", {"action": "click", "name": "Send"})
+
     assert out["status"] == "needs_approval" and out["click_only"] is False
 
 
-def test_a_safe_click_runs_without_asking(tools, sent, monkeypatch):
-    monkeypatch.setattr(tools, "_uia", lambda: None)
-    tools.v3_act({"action": "click", "name": "Save"})
-    assert sent and sent[-1][1]["name"] == "Save"
+def test_a_safe_click_runs_without_asking(core, monkeypatch):
+    calls = _fake_click_path(core, monkeypatch)
+
+    core.run_server_tool("act", {"action": "click", "name": "Save"})
+
+    assert calls and calls[-1]["name"] == "Save"

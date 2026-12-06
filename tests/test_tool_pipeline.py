@@ -82,3 +82,26 @@ def test_an_approved_shell_command_runs(home, core, monkeypatch):
                                {"approved": True, "approval_source": "ui_click"})
 
     assert out == {"ok": True} and seen == [True]
+
+
+def test_a_mission_cannot_call_itself_done_without_one_clean_tool(home, core):
+    class Rec:
+        steps = [{"tool": "shell", "error": "boom"}]
+
+    ok, note = core._mission_verifier(Rec())
+
+    assert ok is False and "nothing was actually done" in note
+
+
+def test_a_mission_that_did_work_passes_verification(home, core):
+    class Rec:
+        steps = [{"tool": "shell", "error": ""}, {"tool": "read_file", "error": "missing"}]
+
+    assert core._mission_verifier(Rec()) == (True, "")
+
+
+def test_the_call_is_told_to_stay_short_and_to_ask_before_a_risky_click(home, core, monkeypatch):
+    monkeypatch.setenv("HARK_STANDALONE", "1")
+    text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
+    assert "one or two sentences for a simple question" in text
+    assert "parks for approval" in text

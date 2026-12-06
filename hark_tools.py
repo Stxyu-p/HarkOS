@@ -1962,6 +1962,17 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     return res
 
 
+def _act_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
+    """A click is as risky as the control it presses; other actions are safe by default."""
+    action = str(args.get("action") or "").strip().lower()
+    if action not in ("click", "double_click", "right_click"):
+        return 1
+    from hark.core import policy as policy_mod
+
+    label = str(args.get("name") or args.get("target") or "")
+    return int(policy_mod.classify_desktop_action(action, label)["tier"])
+
+
 def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Canonical v3 desktop action tool: open, focus, click, double_click, right_click, drag, scroll, type, hotkey, media."""
     _ensure_hark_pkg()
@@ -1969,31 +1980,6 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
 
     action = str(args.get("action") or "").strip().lower()
     _emit_progress("act", f"act.{action}", str(args.get("target") or args.get("name") or args.get("keys") or "")[:80], pct=35)
-
-    if action in ("click", "double_click", "right_click"):
-        from hark.core import policy as policy_mod
-
-        core = _core()
-        ctx = dict(context or {})
-        label = str(args.get("name") or args.get("target") or "")
-        risk = policy_mod.classify_desktop_action(action, label)
-        if risk["risky"] and not ctx.get("approved") and not ctx.get("mission"):
-            qitem = None
-            if core is not None:
-                qitem = core.APPROVAL_QUEUE.propose(
-                    action=f"act.{action}",
-                    summary=f"{action.replace('_', ' ').title()} “{label[:60]}”",
-                    detail=risk["reason"],
-                    tier=risk["tier"],
-                    payload={"action": action, "name": label, "id": str(args.get("id") or "")},
-                    callback=lambda item, approved: approved and v3_act(dict(args), {**ctx, "approved": True}),
-                )
-            out = {"status": "needs_approval", "action": action, "target": label,
-                   "tier": risk["tier"], "click_only": risk["click_only"], "reason": risk["reason"]}
-            if qitem is not None:
-                out["approval_id"] = qitem.id
-                _emit_progress("approval", "proposed", qitem.summary, status="waiting", meta=qitem.to_dict())
-            return out
 
     if action == "open":
         res = desktop_open(args, context)
@@ -2372,6 +2358,7 @@ def _register_builtin_desktop_tools() -> None:
             "x2": {"type": "INTEGER"}, "y2": {"type": "INTEGER"},
         },
         required=("action",),
+        tier=_act_tier,
         handler=v3_act,
     ))
     REGISTRY.register(ToolSpec(

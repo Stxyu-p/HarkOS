@@ -829,6 +829,10 @@ passwords, private keys or credentials, and never offer to have anyone else do i
 - Before you call end_call, say a short goodbye out loud.
 - Speech rules: plain conversational sentences, no markdown, no lists read as symbols, no long \
 URLs, IDs or code read character by character. If you were cut off, stop and listen.
+- Keep a spoken answer short: one or two sentences for a simple question. Go longer only when the \
+user asks for detail, or when the answer is a list they asked for.
+- A click on a destructive or outbound control (delete, pay, send, login) parks for approval: say \
+in one sentence what it will press, wait, and never call it done before the update confirms.
 - The user may speak any language; reply in theirs."""
 
 # Only for a call that has the delegation tools: a call without them must not be told to use them.
@@ -1510,7 +1514,17 @@ def start_mission(goal: str, *, max_steps: Optional[int] = None, brain: Any = No
         progress_bus=PROGRESS_BUS,
         approval_queue=APPROVAL_QUEUE,
         max_steps=steps,
+        verifier=_mission_verifier,
     )
+
+
+def _mission_verifier(rec: Any) -> tuple[bool, str]:
+    """A mission cannot call itself done on its own word: one tool must have run clean."""
+    steps = getattr(rec, "steps", None) or []
+    if any(s.get("tool") and not s.get("error") for s in steps):
+        return True, ""
+    return False, ("No tool ran without an error, so nothing was actually done. "
+                   "Report what failed instead of saying it is finished.")
 
 
 def ambient_state() -> dict[str, Any]:
