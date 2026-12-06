@@ -610,6 +610,18 @@ def _load_bookmarks() -> dict[str, Any]:
     return {"last": "", "books": {}}
 
 
+def _bookmark_match(name: str) -> str:
+    """Canonical source for a bookmark whose title or source the user just said."""
+    want = str(name or "").strip().lower()
+    if not want:
+        return ""
+    for src, info in (_load_bookmarks().get("books") or {}).items():
+        title = str((info or {}).get("title") or "").strip().lower()
+        if want in (str(src).strip().lower(), title):
+            return str(src)
+    return ""
+
+
 def _save_bookmark(source: str, title: str, index: int, total: int, chars: int) -> None:
     path = _bookmark_file()
     if path is None:
@@ -715,7 +727,16 @@ def read_aloud(
             try:
                 title, full_text = _load_story_source(source, project_root)
             except (ValueError, OSError, urllib.error.URLError) as exc:
-                return {"error": str(exc)}
+                saved = _bookmark_match(source)
+                if not saved or saved == source:
+                    return {"error": str(exc),
+                            "note": "No saved reading matches that name either. Call read_aloud with "
+                                    "action='list' to see what is open."}
+                source, action = saved, "resume"
+                try:
+                    title, full_text = _load_story_source(source, project_root)
+                except (ValueError, OSError, urllib.error.URLError) as again:
+                    return {"error": str(again)}
         if mode == "summary" and len(full_text) > 600:
             summarised = _summarise_for_reading(full_text, title)
             if summarised:
@@ -1149,8 +1170,10 @@ def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> 
             return {"error": "No answer came back from page summary."}
         return {"answer": out["text"], "sources": [title or url], "model": out.get("model") or ""}
 
+    grounded = None
+    grounded_error = ""
     try:
-        out = pool_mod.generate_text(
+        grounded = pool_mod.generate_text(
             query,
             models=pool_mod.SEARCH_LADDER,
             google_search=True,
@@ -1160,14 +1183,64 @@ def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> 
             fallback_key=fallback_key or "",
         )
     except Exception as exc:
+        grounded_error = str(exc)
+    if grounded and grounded.get("text"):
+        return {
+            "answer": grounded["text"],
+            "sources": grounded.get("sources") or [],
+            "model": grounded.get("model") or "",
+        }
+
+    # Grounding is unavailable on this key tier (404/429), so search and answer from the snippets.
+    try:
+        hits = _search_snippets(query)
+    except Exception as exc:
+        return {"error": f"Web lookup failed: {grounded_error or exc}"}
+    if not hits:
+        return {"error": f"Web lookup failed: {grounded_error or 'no results'}"}
+    listing = "\n".join(f"- {h['title']}: {h['snippet']} ({h['url']})" for h in hits)
+    try:
+        out = pool_mod.generate_text(
+            f"Search results:\n{listing}\n\nQuestion: {query}",
+            models=pool_mod.FAST_TEXT_LADDER,
+            google_search=False,
+            system=system,
+            max_tokens=320,
+            timeout=20,
+            fallback_key=fallback_key or "",
+        )
+    except Exception as exc:
         return {"error": f"Web lookup failed: {exc}"}
     if not out.get("text"):
         return {"error": "No answer came back from web lookup."}
-    return {
-        "answer": out["text"],
-        "sources": out.get("sources") or [],
-        "model": out.get("model") or "",
-    }
+    return {"answer": out["text"], "sources": [h["url"] for h in hits[:3]],
+            "model": out.get("model") or "", "via": "search"}
+
+
+def _search_snippets(query: str, limit: int = 6) -> list[dict[str, str]]:
+    """DuckDuckGo lite results as title/url/snippet, for when Gemini grounding is unavailable."""
+    q = urllib.parse.quote(str(query or "")[:300])
+    req = urllib.request.Request(f"https://lite.duckduckgo.com/lite/?q={q}",
+                                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        body = resp.read(_READER_MAX_BYTES).decode("utf-8", "replace")
+    links = re.findall(r"<a[^>]*href=\"([^\"]+)\"[^>]*class='result-link'[^>]*>(.*?)</a>", body, re.S)
+    snips = re.findall(r"class='result-snippet'[^>]*>(.*?)</td>", body, re.S)
+    hits: list[dict[str, str]] = []
+    for (href, title), snippet in zip(links, snips):
+        redirect = re.search(r"uddg=([^&]+)", href)
+        hits.append({
+            "title": _plain(title),
+            "url": urllib.parse.unquote(redirect.group(1)) if redirect else href,
+            "snippet": _plain(snippet)[:400],
+        })
+        if len(hits) >= limit:
+            break
+    return [h for h in hits if h["snippet"]]
+
+
+def _plain(fragment: str) -> str:
+    return _html.unescape(re.sub(r"<[^>]+>", " ", fragment or "")).strip()
 
 
 web_brief = ask_web

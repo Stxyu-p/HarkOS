@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -121,11 +122,11 @@ def remember(text: str, kind: str = "") -> dict[str, Any]:
     kind = str(kind or "").strip().lower()
     if kind in ("fact", "decision", "preference", "note", "lesson"):
         args += ["--type", kind]
+    ensure_project(args[args.index("--project") + 1])
     done = core._memcore_cli(*args)
-    if done is None:
-        return {"error": "The memcore command is not available on this machine."}
-    if done.returncode != 0:
-        return {"error": core._clip((done.stderr or done.stdout or "").strip(), 300) or "memcore refused it."}
+    failed = memcore_error(done)
+    if failed:
+        return {"error": core._clip(failed, 300)}
     found = re.search(r"mem-[0-9a-f]{12}", done.stdout or "")
     return {"status": "saved", "id": found.group(0) if found else "", "provider": "memcore"}
 
@@ -139,6 +140,45 @@ def memcore_cli(*args: str) -> Optional[subprocess.CompletedProcess]:
                               stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def memcore_error(done: Optional[subprocess.CompletedProcess]) -> str:
+    """memcore reports ``error: …`` on stdout and still exits 0, so the exit code alone lies."""
+    if done is None:
+        return "The memcore command is not available on this machine."
+    text = ((done.stdout or "") + (done.stderr or "")).strip()
+    if done.returncode != 0 or text.startswith("error:"):
+        return text[:300] or "memcore refused it."
+    return ""
+
+
+def memcore_agent_name() -> str:
+    raw = os.environ.get("MEMCORE_AGENT", "").strip()
+    if raw:
+        return raw
+    try:
+        from hermes_cli.config import load_config_readonly
+        entries = (((load_config_readonly() or {}).get("plugins") or {}).get("entries") or {})
+        name = str(((entries.get("memcore") or {}).get("settings") or {}).get("agent_name") or "").strip()
+        if name:
+            return name
+    except Exception:
+        pass
+    return "hermes"
+
+
+_READY_PROJECTS: set[str] = set()
+
+
+def ensure_project(name: str) -> None:
+    """A fresh memcore project needs the agent as a member before it accepts a write."""
+    name = str(name or "").strip()
+    if not name or name in _READY_PROJECTS:
+        return
+    _READY_PROJECTS.add(name)
+    run = _core()._memcore_cli
+    run("project", "add", name)
+    run("member", "add", name, memcore_agent_name())
 
 
 _MEMCORE_CACHE: dict[tuple[str, str], tuple[float, list[str]]] = {}
@@ -235,12 +275,12 @@ def journal_note(payload: dict[str, Any]) -> dict[str, Any]:
     if running:
         bits.append("still running " + " | ".join(running))
     text = f"hark call {_dt.datetime.now().astimezone():%Y-%m-%d %H:%M} — " + "; ".join(bits)
-    done = core._memcore_cli("remember", text, "--project", str(settings.get("journal_project") or "hark"),
-                             "--type", "note")
-    if done is None:
-        return {"status": "memcore unavailable"}
-    if done.returncode != 0:
-        return {"status": "refused", "detail": core._clip((done.stderr or done.stdout or "").strip(), 200)}
+    project = str(settings.get("journal_project") or "hark")
+    ensure_project(project)
+    done = core._memcore_cli("remember", text, "--project", project, "--type", "note")
+    failed = memcore_error(done)
+    if failed:
+        return {"status": "refused", "detail": core._clip(failed, 200)}
     return {"status": "saved"}
 
 

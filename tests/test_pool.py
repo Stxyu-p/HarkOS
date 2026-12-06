@@ -41,6 +41,38 @@ def test_pool_rotates_on_429_and_falls_back_across_model_ladder(core):
     assert attempts == [("key-b", "m2")]
 
 
+def test_a_hung_model_moves_on_instead_of_ending_the_ladder(core):
+    pool_mod = core._pool()
+    pool = pool_mod.KeyPool(keys_loader=lambda: ["key-a"])
+    attempts: list[tuple[str, str]] = []
+
+    def fake_invoke(key: str, model: str):
+        attempts.append((key, model))
+        if model == "m1":
+            raise TimeoutError("The read operation timed out")
+        return {"ok": True, "model": model}
+
+    used_model, result = pool.call_with_fallback(("m1", "m2"), fake_invoke)
+    assert used_model == "m2" and result["ok"] is True
+    assert attempts == [("key-a", "m1"), ("key-a", "m2")]
+
+
+def test_a_search_quota_429_does_not_block_the_same_model_for_plain_text(core):
+    pool_mod = core._pool()
+    pool = pool_mod.KeyPool(keys_loader=lambda: ["key-a"])
+
+    def search_invoke(key: str, model: str):
+        raise pool_mod.PoolError(429, "search quota exhausted")
+
+    with pytest.raises(pool_mod.PoolError):
+        pool.call_with_fallback(("m1",), search_invoke, scope="search")
+
+    def text_invoke(key: str, model: str):
+        return {"ok": True}
+
+    assert pool.call_with_fallback(("m1",), text_invoke)[1] == {"ok": True}
+
+
 def test_live_setup_skips_google_search_on_gemini_3_and_4(home, core):
     setup3, _ = core.build_setup(
         {**core.DEFAULT_SETTINGS, "google_search": True},
@@ -92,6 +124,36 @@ def test_ask_web_searches_and_summarises_direct_urls(home, core, monkeypatch):
     assert res_url["sources"] == ["Release Notes"]
     assert seen["google_search"] is False
     assert seen["models"] == pool_mod.FAST_TEXT_LADDER
+
+
+def test_ask_web_falls_back_to_search_snippets_when_grounding_is_gone(home, core, monkeypatch):
+    pool_mod = core._pool()
+    tools_mod = core._tools()
+    seen: dict = {}
+
+    def fake_generate(prompt, **kwargs):
+        seen.update(kwargs)
+        if kwargs.get("google_search"):
+            raise RuntimeError('{"error": {"code": 429, "message": "You exceeded your current quota"}}')
+        seen["prompt"] = prompt
+        return {"model": "gemini-3.5-flash-lite", "text": "Thailand has about 71 million people."}
+
+    monkeypatch.setattr(pool_mod, "generate_text", fake_generate)
+    monkeypatch.setattr(tools_mod, "_search_snippets", lambda q, limit=6: [
+        {"title": "Thailand Population", "url": "https://example.com/th", "snippet": "about 71 million"},
+    ])
+
+    res = core.run_server_tool("ask_web", {"query": "population of Thailand"})
+    assert res["via"] == "search"
+    assert res["answer"] == "Thailand has about 71 million people."
+    assert res["sources"] == ["https://example.com/th"]
+    assert seen["google_search"] is False and seen["models"] == pool_mod.FAST_TEXT_LADDER
+    assert "about 71 million" in seen["prompt"] and "population of Thailand" in seen["prompt"]
+
+
+def test_the_search_ladder_only_names_models_that_still_answer(home, core):
+    retired = {"gemini-2.5-flash-lite", "gemini-2.5-flash"}
+    assert not retired & set(core._pool().SEARCH_LADDER)
 
 
 def test_condense_carry_over_summarises_long_transcripts_and_falls_back(home, core, monkeypatch):

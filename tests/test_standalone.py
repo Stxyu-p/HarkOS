@@ -42,6 +42,20 @@ def test_standalone_catalog_omits_hermes_tools_and_keeps_universal_tools(tmp_pat
     assert "lightweight standalone mode" in inst
 
 
+def test_standalone_never_tells_the_voice_to_delegate_to_hermes(tmp_path, core, monkeypatch):
+    monkeypatch.setenv("HARK_STANDALONE", "1")
+    monkeypatch.setenv("HARK_HOME", str(tmp_path / "hark_home"))
+
+    inst = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
+    assert "ask_hermes" not in inst and "[Hermes update]" not in inst
+    assert "Tier 0 (auto-run immediately, no confirmation)" in inst
+    assert "3-tier autonomy" in inst
+
+    monkeypatch.setenv("HARK_STANDALONE", "0")
+    hosted = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
+    assert "ask_hermes" in hosted and "[Hermes update]" in hosted
+
+
 def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch):
     import importlib.util
 

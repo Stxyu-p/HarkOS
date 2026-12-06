@@ -138,6 +138,26 @@ def test_read_aloud_supports_files_html_clipboard_summary_and_persistent_bookmar
     assert "Hidden" in core.run_server_tool("read_aloud", {"source": ".env"})["error"]
 
 
+def test_read_aloud_resumes_a_book_by_the_name_the_user_says(home, core, monkeypatch):
+    tools = core._tools()
+    root = home.path / "novels"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "web.html").write_text("<html><head><title>Ep 1</title></head>"
+                                   "<body><p>Hello reader.</p></body></html>", encoding="utf-8")
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "desktop_tools": True, "project_root": str(root)})
+
+    core.run_server_tool("read_aloud", {"source": "web.html"})
+    with tools._READER_LOCK:
+        tools._READER_STATE.clear()
+
+    resumed = core.run_server_tool("read_aloud", {"source": "Ep 1"})
+    assert resumed["status"] == "reading" and resumed["title"] == "Ep 1"
+
+    missing = core.run_server_tool("read_aloud", {"source": "nothing-here.txt"})
+    assert "error" in missing and "action='list'" in missing["note"]
+
+
 def test_desktop_context_and_local_timer(home, core, monkeypatch):
     tools = core._tools()
     monkeypatch.setattr(core, "load_settings",

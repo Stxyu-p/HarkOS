@@ -505,8 +505,33 @@ def test_the_journal_note_goes_to_its_own_project(home, core, monkeypatch):
     monkeypatch.setattr(core, "_memcore_cli", fake)
     out = core.journal_note({"asked": ["check the build"], "running": ["build it"]})
     assert out["status"] == "saved"
-    assert seen and seen[0][0] == "remember"
-    assert seen[0][seen[0].index("--project") + 1] == "hark"
+    saved = next(args for args in seen if args[0] == "remember")
+    assert saved[saved.index("--project") + 1] == "hark"
+
+
+def test_a_missing_journal_project_is_created_before_the_note(home, core, monkeypatch):
+    memory = core._memory()
+    monkeypatch.setattr(memory, "_READY_PROJECTS", set())
+    seen = []
+
+    def fake(*args):
+        seen.append(args)
+        return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(core, "_memcore_cli", fake)
+    core.journal_note({"asked": ["note it"]})
+    assert seen[0][:3] == ("project", "add", "hark")
+    assert seen[1][:3] == ("member", "add", "hark")
+    assert seen[2][0] == "remember"
+
+
+def test_an_error_line_on_stdout_is_not_a_saved_note(home, core, monkeypatch):
+    memory = core._memory()
+    monkeypatch.setattr(memory, "_READY_PROJECTS", {"hark"})
+    monkeypatch.setattr(core, "_memcore_cli", lambda *a: type(
+        "Done", (), {"returncode": 0, "stdout": "error: missing_project:hark\n", "stderr": ""})())
+    out = core.journal_note({"asked": ["note it"]})
+    assert out["status"] == "refused" and "missing_project" in out["detail"]
 
 
 def test_the_instructions_carry_the_previous_call(home, core, monkeypatch):

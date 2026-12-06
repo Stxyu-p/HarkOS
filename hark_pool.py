@@ -25,8 +25,8 @@ COOLDOWN_429_SECONDS = 60.0
 COOLDOWN_5XX_SECONDS = 15.0
 
 # Workhorse-first ladders tuned to free-tier RPD/RPM quotas (avoiding peak-hour 429s on small-RPD models).
-SEARCH_LADDER: tuple[str, ...] = ("gemini-2.5-flash-lite", "gemini-2.5-flash")
-FAST_TEXT_LADDER: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it")
+SEARCH_LADDER: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest")
+FAST_TEXT_LADDER: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 DECISION_LADDER: tuple[str, ...] = ("gemini-decision-1", "gemini-3.5-flash-lite")
 
 
@@ -82,7 +82,7 @@ class KeyPool:
     def __init__(self, keys_loader: Optional[Callable[[], list[str]]] = None) -> None:
         self._lock = threading.Lock()
         self._keys_loader = keys_loader
-        self._cooldowns: dict[tuple[str, str], float] = {}
+        self._cooldowns: dict[tuple[str, str, str], float] = {}
         self._sticky: dict[str, str] = {}
         self._stats: dict[str, int] = {"ok": 0, "rotations": 0, "fallbacks": 0}
 
@@ -91,7 +91,7 @@ class KeyPool:
             return list(self._keys_loader())
         return load_pool_keys(fallback_key=fallback_key)
 
-    def _ordered_keys(self, keys: list[str], model: str, now: float) -> list[str]:
+    def _ordered_keys(self, keys: list[str], model: str, now: float, scope: str = "") -> list[str]:
         if not keys:
             return []
         with self._lock:
@@ -100,7 +100,7 @@ class KeyPool:
             cooling: list[tuple[float, str]] = []
             for key in keys:
                 fp = _fingerprint(key)
-                until = self._cooldowns.get((fp, model), 0.0)
+                until = self._cooldowns.get((fp, model, scope), 0.0)
                 if until <= now:
                     ready.append(key)
                 else:
@@ -110,19 +110,19 @@ class KeyPool:
         # Try ready keys first; if every key is cooling, do not hammer them.
         return ready
 
-    def mark_cooldown(self, key: str, model: str, seconds: float) -> None:
+    def mark_cooldown(self, key: str, model: str, seconds: float, scope: str = "") -> None:
         fp = _fingerprint(key)
         with self._lock:
-            self._cooldowns[(fp, model)] = time.monotonic() + seconds
+            self._cooldowns[(fp, model, scope)] = time.monotonic() + seconds
             if self._sticky.get(model) == fp:
                 self._sticky.pop(model, None)
             self._stats["rotations"] += 1
 
-    def mark_ok(self, key: str, model: str) -> None:
+    def mark_ok(self, key: str, model: str, scope: str = "") -> None:
         fp = _fingerprint(key)
         with self._lock:
             self._sticky[model] = fp
-            self._cooldowns.pop((fp, model), None)
+            self._cooldowns.pop((fp, model, scope), None)
             self._stats["ok"] += 1
 
     def call_with_fallback(
@@ -131,6 +131,7 @@ class KeyPool:
         invoke: Callable[[str, str], Any],
         *,
         fallback_key: str = "",
+        scope: str = "",
     ) -> tuple[str, Any]:
         """Try each model in order across all non-cooling keys; rotate on 429/5xx."""
         keys = self._get_keys(fallback_key=fallback_key)
@@ -142,25 +143,29 @@ class KeyPool:
             if idx > 0:
                 with self._lock:
                     self._stats["fallbacks"] += 1
-            candidates = self._ordered_keys(keys, model, time.monotonic())
+            candidates = self._ordered_keys(keys, model, time.monotonic(), scope)
             for key in candidates:
                 try:
                     result = invoke(key, model)
-                    self.mark_ok(key, model)
+                    self.mark_ok(key, model, scope)
                     return model, result
                 except PoolError as exc:
                     last_err = exc
                     if exc.status == 429:
-                        self.mark_cooldown(key, model, COOLDOWN_429_SECONDS)
+                        self.mark_cooldown(key, model, COOLDOWN_429_SECONDS, scope)
                         continue
                     if exc.status >= 500:
-                        self.mark_cooldown(key, model, COOLDOWN_5XX_SECONDS)
+                        self.mark_cooldown(key, model, COOLDOWN_5XX_SECONDS, scope)
                         continue
                     # 4xx (not 429) is a bad request / auth error; try next key only on 401/403.
                     if exc.status in (401, 403):
-                        self.mark_cooldown(key, model, COOLDOWN_429_SECONDS)
+                        self.mark_cooldown(key, model, COOLDOWN_429_SECONDS, scope)
                         continue
                     raise
+                except OSError as exc:  # a hung or unreachable model must not end the ladder
+                    last_err = PoolError(503, f"{model} did not answer: {exc}")
+                    self.mark_cooldown(key, model, COOLDOWN_5XX_SECONDS, scope)
+                    continue
         if isinstance(last_err, PoolError):
             raise last_err
         raise PoolError(429, "All Gemini API keys are currently cooling down. Try again in a moment.")
@@ -250,6 +255,7 @@ def generate_text(
     used_model, raw = use_pool.call_with_fallback(
         models,
         lambda key, model: call_fn(key, model, payload, timeout),
+        scope="search" if google_search else "",
         fallback_key=fallback_key,
     )
     text, sources = _extract_text_and_sources(raw)
