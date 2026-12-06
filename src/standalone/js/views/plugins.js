@@ -123,11 +123,13 @@ export function createPluginsView(ctx) {
     const brain = st.brain || {}
     const brainLabel = brain.active_label || brain.model || s.brain_model || (s.brain_mode || 'auto')
     el.statBrain.textContent = brainLabel
+    el.statBrain.title = brainLabel
 
     const pool = st.pool || {}
     const total = Number(pool.keys || 0)
     const avail = Number(pool.available != null ? pool.available : total)
     el.statPool.textContent = total > 0 ? `${avail}/${total} ready` : (st.configured ? '1 key' : 'No key')
+    el.statPool.title = el.statPool.textContent
 
     const tr = state.trinity || (st.trinity && (st.trinity.plugins || st.trinity)) || {}
     const trKeys = ['memcore', 'skill_proof', 'trimtok']

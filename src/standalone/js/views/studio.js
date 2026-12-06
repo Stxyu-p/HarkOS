@@ -18,7 +18,7 @@ export function createStudioView(ctx) {
     stageWrap: $('stageWrap'), ambientPill: $('ambientPill'), ambientWindow: $('ambientWindow'),
     ambientClip: $('ambientClip'), ambientMissions: $('ambientMissions'),
     mouseBanner: $('mouseOverrideBanner'), mouseResumeBtn: $('mouseResumeBtn'),
-    capPills: $('capPills'), orbCanvas: $('orb'), meter: $('meter'),
+    capPills: $('capPills'), orbHalo: $('orbHalo'), orbCanvas: $('orb'), meter: $('meter'),
     phase: $('stagePhase'), subtitle: $('stageSubtitle'), error: $('stageError'),
     progressPill: $('liveProgressPill'), progressStep: $('progressStep'),
     progressDetail: $('progressDetail'), progressBar: $('progressBarFill'),
@@ -32,6 +32,7 @@ export function createStudioView(ctx) {
     muteBtn: $('muteBtn'), sayInput: $('sayInput'), sendBtn: $('sendBtn'),
     modelSelect: $('modelSelect'), voiceSelect: $('voiceSelect'),
     personaSelect: $('personaSelect'), skinSelect: $('orbSkinQuick'),
+    drawerBackdrop: $('drawerBackdrop'), drawerCloseBtn: $('drawerCloseBtn'),
     transcriptCount: $('transcriptCount'), transcriptBody: $('transcriptBody')
   }
 
@@ -134,7 +135,8 @@ export function createStudioView(ctx) {
   }
 
   function renderTranscript(snap) {
-    const items = (snap && snap.transcript) || []
+    const base = (snap && snap.transcript) || []
+    const items = (state.localNotes && state.localNotes.length) ? base.concat(state.localNotes) : base
     el.transcriptCount.textContent = `${items.length} ${items.length === 1 ? 'turn' : 'turns'}`
     if (!items.length) {
       el.transcriptBody.innerHTML = '<div class="empty-state">Live transcript will appear here as you talk.</div>'
@@ -143,7 +145,7 @@ export function createStudioView(ctx) {
     const nearBottom = el.transcriptBody.scrollHeight - el.transcriptBody.scrollTop - el.transcriptBody.clientHeight < 64
     el.transcriptBody.innerHTML = items.map(row => {
       const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'assistant' : 'system'
-      const who = role === 'user' ? 'You' : role === 'assistant' ? (snap.agentName || 'hark') : 'System'
+      const who = role === 'user' ? 'You' : role === 'assistant' ? ((snap && snap.agentName) || 'hark') : 'System'
       const text = role === 'system' && window.harkNoticeShown ? window.harkNoticeShown(row.text) : row.text
       return `<div class="msg msg--${role}"><span class="msg__who">${esc(who)}</span><span>${esc(text)}</span></div>`
     }).join('')
@@ -194,6 +196,80 @@ export function createStudioView(ctx) {
       meterBars[i].style.height = `${live ? Math.max(4, Math.round(4 + energy * 16 * (1 - dist * 0.45) * wave)) : 4}px`
     }
   }
+
+  // Drag-and-drop file onto Studio Orb -> POST /api/plugins/hark/orb/drop
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => {
+        const res = String(reader.result || '')
+        const idx = res.indexOf(',')
+        resolve(idx >= 0 ? res.slice(idx + 1) : res)
+      }
+      reader.onerror = () => reject(new Error('Could not read dropped file'))
+      reader.readAsDataURL(file)
+    })
+  }
+
+  async function handleOrbDropFile(file) {
+    if (!file) return
+    if (file.size > 15 * 1024 * 1024) {
+      toast('Dropped file exceeds 15 MB limit')
+      return
+    }
+    state.latestProgress = { kind: 'drop', step: 'Scanning dropped file…', detail: file.name, pct: 35, status: 'working' }
+    renderProgressPill()
+    try {
+      const content_b64 = await readFileAsBase64(file)
+      const res = await api.orbDrop({
+        name: file.name,
+        content_b64,
+        mime: file.type || 'application/octet-stream'
+      })
+      const summary = (res && res.summary) || `Analyzed ${file.name}`
+      state.latestProgress = { kind: 'drop', step: 'File analyzed', detail: summary, pct: 100, status: 'done', ts: Date.now() }
+      state.progressLog.push(state.latestProgress)
+      if (state.progressLog.length > 60) state.progressLog.shift()
+      if (ctx.pulseGesture) ctx.pulseGesture('pass', 1000)
+      state.localNotes.push({ role: 'system', text: `Dropped ${file.name}: ${summary}` })
+      if (state.localNotes.length > 20) state.localNotes.shift()
+      renderProgressPill()
+      renderTranscript(ctx.engine.snapshot())
+      if (ctx.engine.snapshot().phase === 'idle') el.subtitle.textContent = summary
+      toast(summary.length > 72 ? summary.slice(0, 71) + '…' : summary)
+      if (res && res.mission_id && ctx.refreshMissions) ctx.refreshMissions()
+    } catch (err) {
+      const msg = (err && err.message) || 'Orb drop failed'
+      state.latestProgress = { kind: 'drop', step: 'Drop failed', detail: msg, pct: 100, status: 'error', ts: Date.now() }
+      if (ctx.pulseGesture) ctx.pulseGesture('fail', 650)
+      renderProgressPill()
+      toast(msg)
+    }
+  }
+
+  if (el.orbHalo) {
+    el.orbHalo.addEventListener('dragenter', e => {
+      e.preventDefault()
+      el.orbHalo.classList.add('orb-halo--dragover')
+    })
+    el.orbHalo.addEventListener('dragover', e => {
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+      el.orbHalo.classList.add('orb-halo--dragover')
+    })
+    el.orbHalo.addEventListener('dragleave', e => {
+      if (!el.orbHalo.contains(e.relatedTarget)) el.orbHalo.classList.remove('orb-halo--dragover')
+    })
+    el.orbHalo.addEventListener('drop', e => {
+      e.preventDefault()
+      el.orbHalo.classList.remove('orb-halo--dragover')
+      const files = e.dataTransfer && e.dataTransfer.files
+      if (files && files.length) handleOrbDropFile(files[0])
+    })
+  }
+
+  if (el.drawerCloseBtn) el.drawerCloseBtn.addEventListener('click', () => ctx.applyFocusMode(true))
+  if (el.drawerBackdrop) el.drawerBackdrop.addEventListener('click', () => ctx.applyFocusMode(true))
 
   // Event wiring
   el.callBtn.addEventListener('click', ctx.toggleCall)

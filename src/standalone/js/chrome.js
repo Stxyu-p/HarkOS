@@ -45,6 +45,37 @@ export function renderTier4Banner(el) {
   if (proof) el.tier4Proof.textContent = `Tests: ${typeof proof === 'string' ? proof : 'passed'}`
 }
 
+const SCAN_RE = /web|search|fetch|file|read|grep|find|screen|look|vision|scan|drop|point_ask|browser/i
+const TYPE_RE = /act|shell|terminal|bash|edit|write|patch|type|click|dictate/i
+
+function resolveOrbGesture(now, snap, vis) {
+  const s = (state.status && state.status.settings) || {}
+  const gesturesEnabled = s.orb_gestures !== false
+  const activeM = (state.missions || []).find(m => !['done', 'failed', 'cancelled'].includes(m.state)) || null
+  let missionStep = 0
+  let missionTotal = 0
+  if (activeM) {
+    const steps = Array.isArray(activeM.steps) ? activeM.steps : []
+    missionTotal = Number(activeM.total_steps || activeM.planned_steps || (steps.length > 0 ? Math.max(steps.length, 3) : 0))
+    missionStep = Number(activeM.current_step || steps.filter(st => st.status === 'done' || st.ok === true).length)
+  }
+
+  let gesture = ''
+  if (hasTier4Pending()) {
+    gesture = 'waiting'
+  } else if (state.orbGestureUntil > now && state.orbGesture) {
+    gesture = state.orbGesture
+  } else {
+    const prog = state.latestProgress && state.latestProgress.status === 'working' ? state.latestProgress : null
+    const probe = String((vis && vis.tool) || (snap && snap.activeTool) || (prog && (prog.kind || prog.step)) || '')
+    if (probe && SCAN_RE.test(probe)) gesture = 'scanning'
+    else if (probe && TYPE_RE.test(probe)) gesture = 'typing'
+    else if (probe || (snap && snap.thinking) || activeM) gesture = 'thinking'
+  }
+
+  return { gesture, missionStep, missionTotal, gesturesEnabled }
+}
+
 export function createOrbLoop({ engine, orb, studio, topbarMeta }) {
   const orbCtx = studio.el.orbCanvas.getContext('2d')
   const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -73,6 +104,7 @@ export function createOrbLoop({ engine, orb, studio, topbarMeta }) {
     if (orbCtx && state.activeView === 'studio') {
       const pal = orbColors(snap)
       const mood = hasTier4Pending() ? 'tier4' : state.dictate.recording ? 'dictate' : ''
+      const gInfo = resolveOrbGesture(now, snap, vis)
       orb.draw(orbCtx, studio.el.orbCanvas.width, Object.assign({}, snap, lv, vis, pal, {
         now,
         reduced: reducedMotion,
@@ -80,7 +112,11 @@ export function createOrbLoop({ engine, orb, studio, topbarMeta }) {
         mood,
         theme: state.theme,
         pointerX: state.pointerX,
-        pointerY: state.pointerY
+        pointerY: state.pointerY,
+        gesture: gInfo.gesture,
+        missionStep: gInfo.missionStep,
+        missionTotal: gInfo.missionTotal,
+        gesturesEnabled: gInfo.gesturesEnabled
       }))
       studio.updateMeter(now, snap, lv)
     }

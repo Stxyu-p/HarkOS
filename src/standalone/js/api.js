@@ -61,6 +61,13 @@ export const api = {
   dictateDelDict: spoken => rest(`/dictate/dictionary/${encodeURIComponent(spoken)}`, { method: 'DELETE' }),
   savePersona: payload => rest('/persona', { method: 'POST', body: payload }),
   deletePersona: id => rest(`/persona/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  hotkeys: () => rest('/hotkeys'),
+  saveHotkeys: payload => rest('/hotkeys', { method: 'POST', body: payload }),
+  exportSettings: () => rest('/settings/export'),
+  importSettings: settings => rest('/settings/import', { method: 'POST', body: { settings } }),
+  orbDrop: payload => rest('/orb/drop', { method: 'POST', body: payload }),
+  orbPointAsk: (prompt = '') => rest('/orb/point_ask', { method: 'POST', body: prompt ? { prompt } : {} }),
+  orbOverlayToggle: enabled => rest('/orb/overlay/toggle', { method: 'POST', body: typeof enabled === 'boolean' ? { enabled } : {} }),
   commands: since => rest(`/commands?since=${Number(since) || 0}`),
   progress: since => rest(`/progress?since=${Number(since) || 0}`)
 }

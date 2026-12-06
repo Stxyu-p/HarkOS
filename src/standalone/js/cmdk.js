@@ -18,10 +18,14 @@ export function createCmdk(ctx) {
     const active = snap.phase !== 'idle' && snap.phase !== 'error'
     const s = (state.status && state.status.settings) || {}
     const cmds = [
-      { label: active ? 'End voice call' : 'Start voice call', hint: 'Alt+Shift+H', run: ctx.toggleCall },
-      { label: snap.muted ? 'Unmute microphone' : 'Mute microphone', hint: 'Alt+Shift+M', run: () => { if (snap.phase === 'live') ctx.engine.toggleMute() } },
-      { label: state.dictate.recording ? 'Stop Dictation & Paste' : 'Start Dictation (Smart Clean)', hint: 'Alt+Shift+D', run: () => { ctx.switchView('dictate'); ctx.toggleDictate('smart') } },
-      { label: 'Dictate · Translate to English', hint: 'Alt+Shift+T', run: () => { ctx.switchView('dictate'); ctx.toggleDictate('translate_en') } },
+      { label: active ? 'End voice call' : 'Start voice call', hint: s.hotkey_call || 'Alt+Shift+H', run: ctx.toggleCall },
+      { label: snap.muted ? 'Unmute microphone' : 'Mute microphone', hint: s.hotkey_mute || 'Alt+Shift+M', run: () => { if (snap.phase === 'live') ctx.engine.toggleMute() } },
+      { label: state.dictate.recording ? 'Stop Dictation & Paste' : 'Start Dictation (Smart Clean)', hint: s.hotkey_dictate || 'Alt+Shift+D', run: () => { ctx.switchView('dictate'); ctx.toggleDictate('smart') } },
+      { label: 'Dictate · Translate to English', hint: s.hotkey_translate || 'Alt+Shift+T', run: () => { ctx.switchView('dictate'); ctx.toggleDictate('translate_en') } },
+      { label: 'Toggle Floating Desktop Orb', hint: s.hotkey_orb || 'Alt+Shift+O', run: ctx.toggleFloatingOrb },
+      { label: 'Point & Ask (Cursor Crop)', hint: s.hotkey_point_ask || 'Alt+Shift+A', run: ctx.runPointAsk },
+      { label: 'Open OBS Broadcast Overlay', hint: '/overlay', run: ctx.openObsOverlay },
+      { label: 'Switch to Mika Persona', hint: 'Mika · Callirrhoe', run: ctx.activateMika },
       { label: 'Go to Studio', hint: 'View', run: () => ctx.switchView('studio') },
       { label: 'Go to Dictate', hint: 'View', run: () => ctx.switchView('dictate') },
       { label: 'Go to Activity (Missions & Evolution)', hint: 'View', run: () => ctx.switchView('activity') },

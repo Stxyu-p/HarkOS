@@ -4,7 +4,7 @@ import { api, createEventStream, rest } from './api.js'
 import { createFaviconUpdater, createOrbLoop, renderTier4Banner } from './chrome.js'
 import { createCmdk } from './cmdk.js'
 import {
-  FOCUS_KEY, SKIN_KEY, THEME_KEY, VIEW_ALIASES, VIEW_TITLES,
+  FOCUS_KEY, MIKA_PRESET, SKIN_KEY, THEME_KEY, VIEW_ALIASES, VIEW_TITLES,
   formatDuration, hasTier4Pending, normalizeApprovals, state, toast
 } from './state.js'
 import { createActivityView } from './views/activity.js'
@@ -44,12 +44,66 @@ export function bootApp(deps = {}) {
 
   const toggleTheme = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true)
 
-  function applyFocusMode(enabled) {
+  function applyFocusMode(enabled, persist = true) {
     state.focusMode = Boolean(enabled)
     const layout = $('studioLayout')
     if (layout) layout.classList.toggle('studio--focus', state.focusMode)
-    el.focusLabel.textContent = state.focusMode ? 'Show Transcript' : 'Transcript'
-    try { localStorage.setItem(FOCUS_KEY, state.focusMode ? '1' : '0') } catch {}
+    el.focusLabel.textContent = state.focusMode ? 'Transcript' : 'Hide Transcript'
+    el.focusBtn.setAttribute('aria-expanded', String(!state.focusMode))
+    if (persist && window.innerWidth > 1120) {
+      try { localStorage.setItem(FOCUS_KEY, state.focusMode ? '1' : '0') } catch {}
+    }
+  }
+
+  function pulseGesture(kind, ms = 900) {
+    state.orbGesture = kind
+    state.orbGestureUntil = performance.now() + ms
+  }
+
+  async function toggleFloatingOrb(explicitEnabled) {
+    try {
+      const res = await api.orbOverlayToggle(explicitEnabled)
+      state.orbOverlayRunning = Boolean(res && res.running)
+      toast(state.orbOverlayRunning ? 'Floating Desktop Orb ON' : 'Floating Desktop Orb OFF')
+      if (state.activeView === 'settings') settings.render()
+      return res
+    } catch (err) {
+      toast(err.message || 'Floating Orb toggle failed')
+      return null
+    }
+  }
+
+  async function runPointAsk() {
+    state.latestProgress = { kind: 'point_ask', step: 'Point & Ask · Cursor Crop…', detail: 'Capturing region around cursor', pct: 35, status: 'working' }
+    studio.renderProgressPill()
+    try {
+      const res = await api.orbPointAsk()
+      const win = (res && res.window) || 'cursor region'
+      const detail = `Captured ${win}${res && res.bytes ? ` (${Math.round(res.bytes / 1024)} KB)` : ''}`
+      state.latestProgress = { kind: 'point_ask', step: 'Point & Ask captured', detail, pct: 100, status: 'done', ts: Date.now() }
+      state.progressLog.push(state.latestProgress)
+      pulseGesture('pass', 1000)
+      studio.renderProgressPill()
+      state.localNotes.push({ role: 'system', text: `Point & Ask: ${detail}` })
+      if (state.localNotes.length > 20) state.localNotes.shift()
+      studio.render(engine.snapshot())
+      toast(`Point & Ask · ${win}`)
+    } catch (err) {
+      pulseGesture('fail', 650)
+      state.latestProgress = { kind: 'point_ask', step: 'Point & Ask failed', detail: err.message || '', pct: 100, status: 'error', ts: Date.now() }
+      studio.renderProgressPill()
+      toast(err.message || 'Point & Ask failed')
+    }
+  }
+
+  function openObsOverlay() {
+    window.open('/overlay', '_blank', 'noopener')
+  }
+
+  async function activateMika() {
+    engine.switchPersona('mika')
+    engine.switchVoice('Callirrhoe')
+    await saveSettings(MIKA_PRESET, 'Loaded Mika (มิกะ) · Callirrhoe')
   }
 
   async function setOrbSkin(skinId) {
@@ -77,7 +131,10 @@ export function bootApp(deps = {}) {
     if (view === 'dictate') dictate.refresh()
     if (view === 'activity') activity.refresh()
     if (view === 'tools') plugins.refresh()
-    if (view === 'settings') settings.render()
+    if (view === 'settings') {
+      settings.render()
+      if (settings.refreshHotkeys) settings.refreshHotkeys()
+    }
   }
 
   function startCall() {
@@ -210,6 +267,7 @@ export function bootApp(deps = {}) {
   const ctx = {
     engine, switchView, toggleCall, submitSay, saveSettings, loadStatus,
     applyTheme, toggleTheme, applyFocusMode, setOrbSkin, answerQueueApproval,
+    pulseGesture, toggleFloatingOrb, runPointAsk, openObsOverlay, activateMika,
     refreshAmbient: () => stream.refreshNow(),
     refreshMissions: () => activity.refresh(),
     toggleDictate: mode => dictate.toggleRecord(mode)
@@ -228,6 +286,8 @@ export function bootApp(deps = {}) {
       state.latestProgress = ev
       state.progressLog.push(ev)
       if (state.progressLog.length > 60) state.progressLog.shift()
+      if (ev && (ev.status === 'done' || ev.status === 'ok')) pulseGesture('pass', 950)
+      else if (ev && (ev.status === 'error' || ev.status === 'failed')) pulseGesture('fail', 600)
       studio.renderProgressPill()
       if (state.activeView === 'activity') activity.render()
     },
@@ -251,6 +311,8 @@ export function bootApp(deps = {}) {
       else if (action === 'toggle_mute' && snap.phase === 'live') engine.toggleMute()
       else if (action === 'toggle_dictate' || action === 'dictate_toggle') dictate.toggleRecord('smart')
       else if (action === 'toggle_translate' || action === 'translate_toggle') dictate.toggleRecord('translate_en')
+      else if (action === 'toggle_orb') toggleFloatingOrb()
+      else if (action === 'point_ask') runPointAsk()
     }
   })
 
@@ -270,7 +332,8 @@ export function bootApp(deps = {}) {
 
   try {
     applyTheme(localStorage.getItem(THEME_KEY) || 'dark')
-    applyFocusMode(localStorage.getItem(FOCUS_KEY) === '1')
+    const narrow = window.innerWidth <= 1120
+    applyFocusMode(narrow ? true : localStorage.getItem(FOCUS_KEY) === '1', false)
     state.orbSkin = localStorage.getItem(SKIN_KEY) || 'obsidian-mist'
   } catch { applyTheme('dark') }
 

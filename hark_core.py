@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 _PKG_ROOT = str(Path(__file__).resolve().parent)
 if _PKG_ROOT not in sys.path:
     sys.path.insert(0, _PKG_ROOT)
+_HARK_SUBPKG = str(Path(__file__).resolve().parent / "hark")
+_existing_hark = sys.modules.get("hark")
+if _existing_hark is not None and hasattr(_existing_hark, "__path__") and _HARK_SUBPKG not in _existing_hark.__path__:
+    _existing_hark.__path__.append(_HARK_SUBPKG)
 
 from hark.core.events import PROGRESS_BUS  # noqa: E402
 from hark.core.approvals import APPROVAL_QUEUE  # noqa: E402
@@ -123,7 +127,24 @@ PERSONAS: dict[str, dict[str, str]] = {
         "style": ("You are Hermes giving status briefings. Lead with the headline, then the "
                   "two or three facts that matter, then what needs the user's decision."),
     },
+    "mika": {
+        "label": "Mika (มิกะ)",
+        "self_name": "มิกะ",
+        "default_voice": "Callirrhoe",
+        "style": (
+            "You are มิกะ (Mika), a sharp, warm, playfully candid Thai-first female voice partner "
+            "speaking with {user_name}. Use natural casual Thai female endings (นะ, เนอะ, อ่ะ, เลย) "
+            "with zero stiff formal endings and zero male pronouns. Keep speech crisp, concrete, and "
+            "conversational: lead with the answer, treat rough drafts with a warm mirror before critiquing, "
+            "and surface real risks calmly without drama. Anchor claims to verified evidence — never fake "
+            "tool confirmations or invent results; if something is not found or unverified, say so plainly. "
+            "When asked for ideas, a plan, or a review, give the whole list, one item per sentence, instead "
+            "of one line. When something needs doing, call the tool in the same turn and say in a few words "
+            "that it is running."
+        ),
+    },
 }
+BUILTIN_PERSONAS = PERSONAS
 
 # ── settings ────────────────────────────────────────────────────────────────────────────────────
 
@@ -174,13 +195,26 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "persona_pushback": "candid",
     "persona_verbosity": "natural",
     "persona_playfulness": "subtle",
-    # A live persona ships as data, not as a code path: edit or delete it like any other.
-    "custom_personas": {"mika": "You are Mika, a sharp, warm, Thai-first voice on a live call. "
-                                "Speak in short spoken sentences and lead with the answer. Be direct and a "
-                                "little playful, never flattering. When the user asks for ideas, a plan or a "
-                                "review, give the whole list, one item per sentence, instead of one line. When "
-                                "something needs doing, call the tool in the same turn and say in a few words "
-                                "that it is running. Never claim a result before a tool confirms it."},
+    # Wave 3A: Identity, Global Hotkeys, Dictate & TTS, Missions & Evolution, Floating Orb
+    "user_name": "",
+    "agent_name": "",
+    "primary_language": "auto",
+    "hotkeys_enabled": True,
+    "hotkey_call": "alt+shift+h",
+    "hotkey_mute": "alt+shift+m",
+    "hotkey_dictate": "alt+shift+d",
+    "hotkey_translate": "alt+shift+t",
+    "hotkey_orb": "alt+shift+o",
+    "hotkey_point_ask": "alt+shift+a",
+    "dictate_default_mode": "smart",
+    "dictate_restore_clipboard": True,
+    "tts_voice": "auto",
+    "mission_max_steps": 20,
+    "evolution_auto_capture": True,
+    "orb_floating": False,
+    "orb_gestures": True,
+    # User-defined personas (str or {label, style, self_name?}); Mika is now first-class built-in.
+    "custom_personas": {},
 }
 TURN_DETECTION = ("patient", "balanced", "snappy")
 BRAIN_MODES = ("auto", "hermes", "openai_compat", "gemini")
@@ -191,6 +225,15 @@ PERSONA_WARMTH = ("cool", "balanced", "warm")
 PERSONA_PUSHBACK = ("gentle", "candid", "sharp")
 PERSONA_VERBOSITY = ("terse", "natural", "detailed")
 PERSONA_PLAYFULNESS = ("serious", "subtle", "playful")
+PRIMARY_LANGUAGES = ("auto", "th", "en")
+DICTATE_DEFAULT_MODES = ("smart", "verbatim", "translate_en", "rewrite")
+TTS_VOICES = (
+    "auto",
+    "th-TH-PremwadeeNeural",
+    "th-TH-NiwatNeural",
+    "en-US-AriaNeural",
+    "en-US-GuyNeural",
+)
 _ENUM_SETTINGS: dict[str, tuple[str, ...]] = {
     "turn_detection": TURN_DETECTION,
     "memory_provider": ("auto", "native", "memcore", "off"),
@@ -202,9 +245,18 @@ _ENUM_SETTINGS: dict[str, tuple[str, ...]] = {
     "persona_pushback": PERSONA_PUSHBACK,
     "persona_verbosity": PERSONA_VERBOSITY,
     "persona_playfulness": PERSONA_PLAYFULNESS,
+    "primary_language": PRIMARY_LANGUAGES,
+    "dictate_default_mode": DICTATE_DEFAULT_MODES,
+    "tts_voice": TTS_VOICES,
 }
 # Bounds for the number settings the screen may write.
-_INT_RANGES = {"tool_queue_depth": (1, 32), "journal_window_minutes": (1, 120), "job_history": (1, 20)}
+_INT_RANGES = {
+    "tool_queue_depth": (1, 32),
+    "journal_window_minutes": (1, 120),
+    "job_history": (1, 20),
+    "mission_max_steps": (5, 40),
+}
+_SECRET_SETTING_KEYS = frozenset({"api_key", "brain_api_key"})
 MEMORY_PROVIDERS = ("auto", "native", "memcore", "off")
 # Everything the UI may change: derived directly from DEFAULT_SETTINGS so it never drifts.
 WRITABLE = tuple(DEFAULT_SETTINGS)
@@ -220,10 +272,15 @@ def load_settings() -> dict[str, Any]:
     out = copy.deepcopy(DEFAULT_SETTINGS)
     for key, default in DEFAULT_SETTINGS.items():
         if key in raw and raw[key] is not None and isinstance(raw[key], type(default)):
+            if type(default) is int and isinstance(raw[key], bool):
+                continue
             out[key] = raw[key]
     for key, allowed in _ENUM_SETTINGS.items():
         if out.get(key) not in allowed:
             out[key] = DEFAULT_SETTINGS[key]
+    for key, (low, high) in _INT_RANGES.items():
+        if key in out:
+            out[key] = max(low, min(int(out[key]), high))
     return out
 
 
@@ -260,8 +317,30 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
     return load_settings()
 
 
-def set_persona(name: str, style: str) -> dict[str, Any]:
-    """Add or replace one custom persona, keeping the built-ins untouched."""
+def export_settings(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Return a clean JSON-safe settings snapshot with secret keys strictly stripped."""
+    src = copy.deepcopy(settings if isinstance(settings, dict) else load_settings())
+    for secret_key in _SECRET_SETTING_KEYS:
+        src.pop(secret_key, None)
+    return json.loads(json.dumps(src, ensure_ascii=False))
+
+
+def import_settings(data: dict[str, Any]) -> dict[str, Any]:
+    """Import a validated subset of settings, ignoring unknown and secret keys."""
+    if not isinstance(data, dict):
+        raise ValueError("settings payload must be an object")
+    clean: dict[str, Any] = {}
+    for key, value in data.items():
+        if key in _SECRET_SETTING_KEYS or key not in WRITABLE:
+            continue
+        clean[key] = value
+    if not clean:
+        return load_settings()
+    return save_settings(clean)
+
+
+def set_persona(name: str, style: str, *, label: str = "", self_name: str = "") -> dict[str, Any]:
+    """Add or replace one custom persona (preserving built-ins), with optional ``label`` and ``self_name``."""
     slug = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").strip().lower()).strip("-")[:40]
     text = str(style or "").strip()[:2000]
     if not slug or not text:
@@ -269,7 +348,15 @@ def set_persona(name: str, style: str) -> dict[str, Any]:
     if slug in PERSONAS:
         raise ValueError(f"{slug} is a built-in persona")
     current = dict(load_settings().get("custom_personas") or {})
-    current[slug] = text
+    clean_label = str(label or "").strip()[:40]
+    clean_self = _clean_identity(self_name)
+    if clean_label or clean_self:
+        entry: dict[str, str] = {"label": clean_label or str(name).strip()[:40], "style": text}
+        if clean_self:
+            entry["self_name"] = clean_self
+        current[slug] = entry
+    else:
+        current[slug] = text
     return save_settings({"custom_personas": current})
 
 
@@ -301,19 +388,61 @@ def agent_name() -> str:
     return name or "Hermes"
 
 
+def _clean_identity(raw: Any) -> str:
+    """Sanitize a user or agent display name (Unicode/Thai safe, single-line, <= 60 chars)."""
+    text = re.sub(r"[\r\n\t]+", " ", str(raw or "")).strip()
+    text = re.sub(r"\s{2,}", " ", text)
+    return text[:60]
+
+
+def effective_agent_name(settings: Optional[dict[str, Any]] = None, persona: str = "") -> str:
+    """Resolve active agent self-name: persona.self_name -> settings.agent_name -> agent_name()."""
+    s = settings if isinstance(settings, dict) else load_settings()
+    table = personas(s)
+    p_key = str(persona or s.get("persona") or "hermes").strip().lower()
+    p_entry = table.get(p_key) or {}
+    p_self = _clean_identity(p_entry.get("self_name"))
+    if p_self:
+        return p_self
+    s_name = _clean_identity(s.get("agent_name"))
+    if s_name:
+        return s_name
+    return agent_name()
+
+
 def _named(text: str, name: str) -> str:
     """Puts the agent's name into voice text. ``[Hermes update]`` is a protocol tag, so it stays."""
     return text.replace("[Hermes update]", "\0").replace("Hermes", name).replace("\0", "[Hermes update]")
 
 
 def personas(settings: Optional[dict[str, Any]] = None) -> dict[str, dict[str, str]]:
-    """Built-in personas plus the user's ``custom_personas`` (name → instructions)."""
+    """Built-in personas plus the user's ``custom_personas`` (str or ``{label, style, self_name?}``)."""
     merged = {k: dict(v) for k, v in PERSONAS.items()}
     custom = (settings or load_settings()).get("custom_personas") or {}
-    for name, style in custom.items():
+    for name, raw in custom.items():
         slug = re.sub(r"[^a-z0-9_-]+", "-", str(name).strip().lower()).strip("-")[:40]
-        if slug and isinstance(style, str) and style.strip():
-            merged[slug] = {"label": str(name).strip()[:40], "style": style.strip()[:2000]}
+        if not slug:
+            continue
+        base = dict(merged.get(slug) or {})
+        if isinstance(raw, str) and raw.strip():
+            merged[slug] = {
+                **base,
+                "label": base.get("label") or str(name).strip()[:40],
+                "style": raw.strip()[:2000],
+            }
+        elif isinstance(raw, dict):
+            style = str(raw.get("style") or "").strip()[:2000]
+            if not style:
+                continue
+            label = str(raw.get("label") or base.get("label") or name).strip()[:40]
+            entry: dict[str, str] = {**base, "label": label, "style": style}
+            self_name = _clean_identity(raw.get("self_name"))
+            if self_name:
+                entry["self_name"] = self_name
+            default_voice = str(raw.get("default_voice") or "").strip()[:40]
+            if default_voice:
+                entry["default_voice"] = default_voice
+            merged[slug] = entry
     return merged
 
 
@@ -735,15 +864,26 @@ def _policy(settings: dict[str, Any]) -> str:
 def build_system_instruction(settings: dict[str, Any], *, persona: str, context: dict[str, Any],
                              phone: bool = False) -> str:
     table = personas(settings)
-    style = table.get(persona, table["hermes"])["style"]
-    name = agent_name()
-    parts = [_named(style, name), _named(_policy(settings), name)]
+    entry = table.get(persona, table["hermes"])
+    user_name = _clean_identity(settings.get("user_name"))
+    raw_style = str(entry["style"]).replace("{user_name}", user_name or "the user")
+    name = effective_agent_name(settings, persona)
+    parts = [_named(raw_style, name), _named(_policy(settings), name)]
     if name == "Hermes":
         parts.append("Your name is Hermes, said HER-meez. Say it that way every time.")
     else:
         parts.append(f"Your name is {name}, and the agent doing the background work is also {name}. "
                      f"Handing work to it is you delegating to yourself, so speak of that work as your own, as in "
                      f"\"I've set that\", and never call it Hermes.")
+    if user_name:
+        parts.append(f'Address the user as "{user_name}".')
+    primary_lang = str(settings.get("primary_language") or "auto").strip().lower()
+    if primary_lang == "th":
+        parts.append("Primary language: Thai-first with English technical terms kept natural where clearer.")
+    elif primary_lang == "en":
+        parts.append("Primary language: English-first unless the user explicitly switches languages.")
+    else:
+        parts.append("Primary language: auto — mirror whichever language the user speaks.")
     if phone:
         parts.append("The user's iPhone is paired. Use your mobile_ tools directly for its alarms, timers and "
                      "reminders. Say something was done only when the tool's status is succeeded. If it is "
@@ -878,7 +1018,7 @@ def build_setup(settings: dict[str, Any], *, model: str, voice: str, persona: st
                 context: dict[str, Any], resume_handle: str = "",
                 noise: float = 0.0) -> tuple[dict[str, Any], list[dict]]:
     catalog = tool_catalog(settings)
-    name = agent_name()
+    name = effective_agent_name(settings, persona)
     declarations = [json.loads(_named(json.dumps(t["declaration"]), name))
                     if t["declaration"]["name"] in _DELEGATION_TOOLS else t["declaration"] for t in catalog]
     tools: list[dict[str, Any]] = [{"functionDeclarations": declarations}]
@@ -1345,9 +1485,10 @@ def trinity_info(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     return {"plugins": raw, "any_available": any_avail}
 
 
-def start_mission(goal: str, *, max_steps: int = 20, brain: Any = None, tool_executor: Any = None) -> str:
+def start_mission(goal: str, *, max_steps: Optional[int] = None, brain: Any = None, tool_executor: Any = None) -> str:
     """Start a background autonomous mission via MISSION_RUNNER."""
     settings = load_settings()
+    steps = max(5, min(int(max_steps if max_steps is not None else settings.get("mission_max_steps", 20)), 40))
     use_brain = brain or get_brain_client(settings)
     trinity = get_trinity(settings)
 
@@ -1368,7 +1509,7 @@ def start_mission(goal: str, *, max_steps: int = 20, brain: Any = None, tool_exe
         skill_loader=_load_skill,
         progress_bus=PROGRESS_BUS,
         approval_queue=APPROVAL_QUEUE,
-        max_steps=max_steps,
+        max_steps=steps,
     )
 
 
@@ -1403,11 +1544,22 @@ def status() -> dict[str, Any]:
     active_missions = [
         m for m in MISSION_RUNNER.list_missions() if m["state"] not in ("done", "failed", "cancelled")
     ]
+    persona_table = personas(settings)
+    persona_rows = [
+        {
+            "id": k,
+            "label": _persona_label(k, settings),
+            "builtin": k in PERSONAS,
+            **({"self_name": v["self_name"]} if v.get("self_name") else {}),
+            **({"default_voice": v["default_voice"]} if v.get("default_voice") else {}),
+        }
+        for k, v in persona_table.items()
+    ]
     return {"ok": True, "version": VERSION, "configured": bool(key), "key_source": source,
             "model": settings["model"], "voice": settings["voice"], "persona": settings["persona"],
             "settings": settings,
-            "personas": [{"id": k, "label": _persona_label(k, settings)} for k in personas(settings)],
-            "agent_name": agent_name(),
+            "personas": persona_rows,
+            "agent_name": effective_agent_name(settings, settings["persona"]),
             "voices": list(VOICES), "memory_provider": effective_memory_provider(),
             "memory": memory_state(), "pool": _pool().POOL.status(fallback_key=key or ""),
             "host_mode": _host().mode(),
@@ -1429,5 +1581,8 @@ def status() -> dict[str, Any]:
                 "recording": dictate_eng.recorder.is_recording,
                 "mode": _DICTATE_MODE,
                 "modes": sorted(DICTATE_MODES),
-                "hotkeys": {"dictate": "alt+shift+d", "translate": "alt+shift+t"},
+                "hotkeys": {
+                    "dictate": str(settings.get("hotkey_dictate") or "alt+shift+d"),
+                    "translate": str(settings.get("hotkey_translate") or "alt+shift+t"),
+                },
             }}

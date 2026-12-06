@@ -1590,6 +1590,135 @@ test('Living Orb renders all 4 skins, liquid RGB transitions, cursor parallax, a
   assert.notEqual(nextColor, 'rgb(242,108,114)', 'color lerps smoothly instead of snapping in 1 frame')
 })
 
+test('Living Orb semantic gestures: scanning, typing, mission rim dots, waiting bob, pass/fail pulses, and gesturesEnabled=false', () => {
+  const { harkCreateOrb } = loadEngine()
+  const makeRec = () => {
+    const rec = { lines: [], arcs: [], ellipses: [], strokes: [], fills: [] }
+    let lastMove = null
+    const g = {
+      clearRect() {},
+      beginPath() {},
+      moveTo(x, y) { lastMove = [x, y] },
+      lineTo(x, y) { if (lastMove) rec.lines.push([lastMove[0], lastMove[1], x, y]); lastMove = [x, y] },
+      arc(x, y, r, s, e) { rec.arcs.push({ x, y, r, s, e }) },
+      ellipse(x, y, rx, ry) { rec.ellipses.push({ x, y, rx, ry }) },
+      fill() { rec.fills.push({ style: g.fillStyle, alpha: g.globalAlpha }) },
+      stroke() { rec.strokes.push({ style: g.strokeStyle, alpha: g.globalAlpha, lw: g.lineWidth }) },
+      createRadialGradient() { return { addColorStop() {} } },
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1
+    }
+    return { g, rec }
+  }
+  const base = { input: 0, output: 0, phase: 'idle', working: false, tools: 0, names: [], color: '#e4e7ee', skin: 'obsidian-mist', mood: 'idle', reduced: false }
+
+  // 1. scanning: draws horizontal luminous scan line sweeping top-to-bottom.
+  {
+    const orb = harkCreateOrb()
+    const a = makeRec()
+    orb.draw(a.g, 280, { ...base, gesture: 'scanning', now: 0 })
+    const b = makeRec()
+    orb.draw(b.g, 280, { ...base, gesture: 'scanning', now: 500 })
+    assert.ok(a.rec.lines.length >= 2, 'scanning draws horizontal scan strokes')
+    assert.ok(a.rec.lines.every(([, y1, , y2]) => Math.abs(y1 - y2) < 1e-6), 'scan line is horizontal')
+    assert.notEqual(a.rec.lines[0][1], b.rec.lines[0][1], 'scan line sweeps vertically over time')
+    assert.ok(a.rec.strokes.some(st => st.style === 'rgb(110,232,246)'), 'scan line uses cyan luminous glow')
+  }
+
+  // 2. typing: draws directional right-hemisphere ripple arcs.
+  {
+    const orb = harkCreateOrb()
+    const r = makeRec()
+    orb.draw(r.g, 280, { ...base, gesture: 'typing', now: 200 })
+    const rightArcs = r.rec.arcs.filter(a => a.x > 140 && Math.abs(a.s + 0.78) < 0.05 && Math.abs(a.e - 0.78) < 0.05)
+    assert.ok(rightArcs.length >= 1, 'typing draws directional right-hemisphere ripple arcs')
+    assert.ok(r.rec.strokes.length >= 1, 'typing strokes directional ripples')
+  }
+
+  // 3. missionStep / missionTotal rim dots along lower outer arc.
+  {
+    const orbPlain = harkCreateOrb()
+    const plain = makeRec()
+    orbPlain.draw(plain.g, 280, { ...base, now: 100 })
+
+    const orbMission = harkCreateOrb()
+    const m = makeRec()
+    orbMission.draw(m.g, 280, { ...base, missionStep: 3, missionTotal: 5, now: 100 })
+    const extraArcs = m.rec.arcs.length - plain.rec.arcs.length
+    assert.equal(extraArcs, 5, 'renders 5 mission rim dots for missionTotal=5')
+    assert.ok(m.rec.ellipses.length > plain.rec.ellipses.length, 'active mission dot gets subtle outer ring')
+    assert.ok(m.rec.strokes.length >= 2, 'pending dots and active ring use strokes')
+  }
+
+  // 4. waiting / tier4: gentle vertical nudge/bob + warm amber double lock ring.
+  {
+    const orb = harkCreateOrb()
+    const f0 = makeRec()
+    orb.draw(f0.g, 280, { ...base, gesture: 'waiting', now: 0 })
+    let now = 0
+    for (let i = 0; i < 15; i += 1) {
+      now += 40
+      orb.draw(makeRec().g, 280, { ...base, gesture: 'waiting', now })
+    }
+    const f1 = makeRec()
+    orb.draw(f1.g, 280, { ...base, gesture: 'waiting', now: now + 40 })
+    const lockRings = f1.rec.ellipses.filter(e => e.rx > 90 && e.rx < 140)
+    assert.ok(lockRings.length >= 2, 'waiting draws warm amber double lock ring')
+    assert.ok(Math.abs(lockRings[0].y - 140) > 0.5, 'waiting applies vertical bob offset')
+    assert.ok(Math.abs(lockRings[0].y - 140) <= 280 * 0.012 + 0.01, 'bob amplitude bounded by w * 0.012')
+  }
+
+  // 5. pass: brief 900ms emerald bloom ring that expires cleanly.
+  {
+    const orb = harkCreateOrb()
+    const r0 = makeRec()
+    orb.draw(r0.g, 280, { ...base, gesture: 'pass', now: 0 })
+    assert.ok(r0.rec.strokes.some(st => st.style === 'rgb(61,214,140)'), 'pass draws emerald bloom ring')
+    let now = 0
+    for (let i = 0; i < 25; i += 1) {
+      now += 45
+      orb.draw(makeRec().g, 280, { ...base, gesture: 'pass', now })
+    }
+    const after = makeRec()
+    orb.draw(after.g, 280, { ...base, gesture: 'pass', now: now + 45 })
+    assert.ok(!after.rec.strokes.some(st => st.style === 'rgb(61,214,140)'), 'emerald bloom finishes after 900ms')
+  }
+
+  // 6. fail: brief 550ms 2-beat horizontal crimson micro-shake that expires cleanly.
+  {
+    const orb = harkCreateOrb()
+    orb.draw(makeRec().g, 280, { ...base, gesture: 'fail', now: 0 })
+    const r1 = makeRec()
+    orb.draw(r1.g, 280, { ...base, gesture: 'fail', now: 50 })
+    assert.ok(r1.rec.strokes.some(st => st.style === 'rgb(241,106,106)'), 'fail draws crimson pulse ring')
+    const failRing = r1.rec.ellipses.find(e => e.rx > 85)
+    assert.ok(failRing && Math.abs(failRing.x - 140) > 0.5, 'fail applies horizontal micro-shake offset')
+    let now = 50
+    for (let i = 0; i < 16; i += 1) {
+      now += 45
+      orb.draw(makeRec().g, 280, { ...base, gesture: 'fail', now })
+    }
+    const after = makeRec()
+    orb.draw(after.g, 280, { ...base, gesture: 'fail', now: now + 45 })
+    assert.ok(!after.rec.strokes.some(st => st.style === 'rgb(241,106,106)'), 'crimson pulse finishes after 550ms')
+  }
+
+  // 7. gesturesEnabled: false skips all gesture overlays cleanly.
+  {
+    const orbDisabled = harkCreateOrb()
+    const off = makeRec()
+    orbDisabled.draw(off.g, 280, { ...base, gesture: 'scanning', missionStep: 2, missionTotal: 5, gesturesEnabled: false, now: 100 })
+    const orbClean = harkCreateOrb()
+    const clean = makeRec()
+    orbClean.draw(clean.g, 280, { ...base, now: 100 })
+    assert.equal(off.rec.lines.length, 0, 'no scan line when gesturesEnabled=false')
+    assert.equal(off.rec.strokes.length, clean.rec.strokes.length, 'no gesture strokes when gesturesEnabled=false')
+    assert.equal(off.rec.arcs.length, clean.rec.arcs.length, 'no mission rim dots when gesturesEnabled=false')
+  }
+})
+
 test('Tier 4 / click_only edit strictly ignores voice approval and only accepts ui_click', async () => {
   installBrowserFakes()
   const t = makeEngine({ voiceApproval: true })

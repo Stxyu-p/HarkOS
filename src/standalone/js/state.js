@@ -46,6 +46,15 @@ export const DICTATE_MODES = [
   { id: 'rewrite', label: 'Rewrite Selection', hint: 'Transform selected text by voice instruction' }
 ]
 
+export const MIKA_PRESET = {
+  persona: 'mika',
+  voice: 'Callirrhoe',
+  persona_warmth: 'warm',
+  persona_pushback: 'candid',
+  persona_verbosity: 'natural',
+  persona_playfulness: 'playful'
+}
+
 export const PRESETS = {
   handsfree: {
     label: 'Hands-Free Secretary',
@@ -91,12 +100,17 @@ export const state = {
   status: null,
   models: [],
   activeView: 'studio',
-  activeSettingsTab: 'brain',
+  activeSettingsTab: 'identity',
   activeActivityTab: 'missions',
   activeDictateTab: 'history',
   focusMode: false,
   theme: 'dark',
   orbSkin: 'obsidian-mist',
+  orbGesture: '',
+  orbGestureUntil: 0,
+  orbOverlayRunning: false,
+  hotkeys: { enabled: true, bindings: {}, registered: {}, failed: {} },
+  localNotes: [],
   sseConnected: false,
   pointerX: 0,
   pointerY: 0,

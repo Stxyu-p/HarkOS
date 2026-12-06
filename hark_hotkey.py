@@ -53,6 +53,8 @@ VALID_COMMANDS = frozenset({
     "stop_call",
     "toggle_dictate",
     "toggle_translate",
+    "toggle_orb",
+    "point_ask",
 })
 
 
@@ -111,18 +113,30 @@ class GlobalHotkeyListener:
         bindings: dict[str, str],
         on_action: Callable[[str], None],
     ) -> None:
-        self._bindings = dict(bindings)
+        self._bindings = {k: str(v or "").strip() for k, v in (bindings or {}).items()}
         self._on_action = on_action
+        self._op_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._thread_id: int = 0
         self._ready = threading.Event()
         self.registered: dict[str, str] = {}
+        self.failed: dict[str, str] = {}
 
     def start(self) -> dict[str, str]:
+        with self._op_lock:
+            return self._start_locked()
+
+    def _start_locked(self) -> dict[str, str]:
         if os.name != "nt":
+            self.registered = {}
+            self.failed = {}
             return {}
         if self._thread and self._thread.is_alive():
             return dict(self.registered)
+        self.registered = {}
+        self.failed = {}
+        if not any(v for v in self._bindings.values()):
+            return {}
         self._ready.clear()
         self._thread = threading.Thread(target=self._run, name="hark-hotkeys", daemon=True)
         self._thread.start()
@@ -130,31 +144,67 @@ class GlobalHotkeyListener:
         return dict(self.registered)
 
     def stop(self) -> None:
-        if os.name == "nt" and self._thread_id:
+        with self._op_lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
+        thread = self._thread
+        tid = self._thread_id
+        if os.name == "nt" and tid and thread is not None and thread.is_alive():
             try:
-                ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+                ctypes.windll.user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
             except Exception:
                 pass
-        if self._thread:
-            self._thread.join(timeout=1.0)
-            self._thread = None
+        if thread is not None:
+            thread.join(timeout=1.5)
+        self._thread = None
+        self._thread_id = 0
+
+    def rebind(self, new_bindings: dict[str, str]) -> dict[str, Any]:
+        """Stop the old listener thread cleanly and re-register with ``new_bindings`` live."""
+        with self._op_lock:
+            self._stop_locked()
+            self._bindings = {k: str(v or "").strip() for k, v in (new_bindings or {}).items()}
+            self.registered = {}
+            self.failed = {}
+            if any(v for v in self._bindings.values()):
+                self._start_locked()
+            return {"registered": dict(self.registered), "failed": dict(self.failed)}
+
+    def status(self) -> dict[str, Any]:
+        with self._op_lock:
+            return {
+                "bindings": dict(self._bindings),
+                "registered": dict(self.registered),
+                "failed": dict(self.failed),
+            }
 
     def _run(self) -> None:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
         self._thread_id = int(kernel32.GetCurrentThreadId())
         id_to_action: dict[int, str] = {}
+        bindings_snapshot = dict(self._bindings)
         try:
-            for idx, (action, spec) in enumerate(self._bindings.items(), start=1):
+            for idx, (action, spec) in enumerate(bindings_snapshot.items(), start=1):
+                if not spec:
+                    continue
+                if action not in VALID_COMMANDS:
+                    msg = f"Unknown hotkey command '{action}'."
+                    self.failed[action] = msg
+                    logger.warning("hark_hotkey: %s", msg)
+                    continue
                 try:
                     mods, vk = parse_hotkey(spec)
                 except ValueError as exc:
+                    self.failed[action] = str(exc)
                     logger.warning("hark_hotkey: %s", exc)
                     continue
                 if user32.RegisterHotKey(None, idx, mods, vk):
                     id_to_action[idx] = action
                     self.registered[action] = spec
                 else:
+                    self.failed[action] = f"Conflict or unavailable: {spec}"
                     logger.warning("hark_hotkey: could not register %s (%s) — already in use?", spec, action)
             self._ready.set()
             if not id_to_action:
@@ -174,4 +224,5 @@ class GlobalHotkeyListener:
                     user32.UnregisterHotKey(None, hk_id)
                 except Exception:
                     pass
+            self._thread_id = 0
             self._ready.set()

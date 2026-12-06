@@ -667,6 +667,12 @@ def test_every_writable_setting_has_a_field_on_the_screen(home, core):
         "fs_access_mode", "orb_skin", "auto_vision", "vision_crop",
         "trinity_memcore", "trinity_skill_proof", "trinity_trimtok",
         "persona_warmth", "persona_pushback", "persona_verbosity", "persona_playfulness",
+        "user_name", "agent_name", "primary_language",
+        "hotkeys_enabled", "hotkey_call", "hotkey_mute", "hotkey_dictate",
+        "hotkey_translate", "hotkey_orb", "hotkey_point_ask",
+        "dictate_default_mode", "dictate_restore_clipboard", "tts_voice",
+        "mission_max_steps", "evolution_auto_capture",
+        "orb_floating", "orb_gestures",
     }
     missing = set(core.WRITABLE) - shown - elsewhere
     assert not missing, f"settings with no field on the screen: {sorted(missing)}"

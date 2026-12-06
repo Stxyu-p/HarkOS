@@ -545,6 +545,11 @@
     }
   }
 
+  const GL_GESTURE_EMERALD = [61, 214, 140]
+  const GL_GESTURE_CRIMSON = [241, 106, 106]
+  const GL_GESTURE_SCAN = [110, 232, 246]
+  const GL_GESTURE_AMBER = [248, 196, 86]
+
   function harkParseRgb(str) {
     const s = String(str || '').trim()
     const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s)
@@ -783,6 +788,9 @@
     let curBack = null
     let curGlow = null
     let prevMood = 'idle'
+    let prevGesture = ''
+    let passAge = -1
+    let failAge = -1
     let ripples = []
     let lastRippleAt = -9
     let seen = 0
@@ -1025,7 +1033,7 @@
       lastRippleAt = t
     }
 
-    function drawHalosAndRipples(g, c, radius, unit, mood, reduced, canStroke) {
+    function drawHalosAndRipples(g, cx, cy, radius, unit, mood, gesture, reduced, canStroke) {
       if (!canStroke) {
         return
       }
@@ -1040,28 +1048,155 @@
           g.strokeStyle = harkRgb(rp.rgb)
           g.lineWidth = Math.max(0.6, 1.15 * unit * (1 - rp.age * 0.4))
           g.globalAlpha = 0.28 * fade
-          harkStrokeCircle(g, c, c, rp.r0 + rp.age * radius * 0.62)
+          harkStrokeCircle(g, cx, cy, rp.r0 + rp.age * radius * 0.62)
         }
       }
-      // Calm pulsing amber-gold double halo ring for Tier 4 click-only lock.
-      if (mood === 'tier4') {
+      // Calm pulsing amber-gold double halo ring for Tier 4 click-only lock or waiting gesture.
+      if (mood === 'tier4' || gesture === 'waiting') {
         const pulse = reduced ? 0 : 0.5 + 0.5 * Math.sin(t * 2.6)
-        g.strokeStyle = harkRgb(curFront)
+        const innerRgb = mood === 'tier4' ? curFront : GL_GESTURE_AMBER
+        const outerRgb = mood === 'tier4' ? curGlow : GL_GESTURE_AMBER
+        g.strokeStyle = harkRgb(innerRgb)
         g.lineWidth = Math.max(0.9, 1.4 * unit)
         g.globalAlpha = 0.34 + pulse * 0.24
-        harkStrokeCircle(g, c, c, radius * (1.16 + pulse * 0.035))
-        g.strokeStyle = harkRgb(curGlow)
+        harkStrokeCircle(g, cx, cy, radius * (1.16 + pulse * 0.035))
+        g.strokeStyle = harkRgb(outerRgb)
         g.lineWidth = Math.max(0.6, 0.85 * unit)
         g.globalAlpha = 0.18 + (1 - pulse) * 0.18
-        harkStrokeCircle(g, c, c, radius * (1.28 + (1 - pulse) * 0.04))
+        harkStrokeCircle(g, cx, cy, radius * (1.28 + (1 - pulse) * 0.04))
       }
     }
 
-    function drawCoreAura(g, c, radius, alphaScale) {
+    function drawSemanticGestures(g, cx, cy, radius, unit, gesture, mStep, mTotal, reduced, canStroke) {
+      // 1. Scanning: clean horizontal luminous scan line sweeping top-to-bottom across the sphere.
+      if (gesture === 'scanning' && canStroke && typeof g.moveTo === 'function' && typeof g.lineTo === 'function') {
+        const scanNorm = reduced ? 0 : Math.sin(t * 2.4)
+        const scanY = cy + scanNorm * radius * 0.86
+        const halfW = Math.sqrt(Math.max(0.08, 1 - scanNorm * scanNorm * 0.74)) * radius * 0.96
+        g.strokeStyle = harkRgb(GL_GESTURE_SCAN)
+        g.lineWidth = Math.max(2.0, 4.0 * unit)
+        g.globalAlpha = 0.22
+        g.beginPath()
+        g.moveTo(cx - halfW, scanY)
+        g.lineTo(cx + halfW, scanY)
+        g.stroke()
+        g.strokeStyle = harkRgb(curFront)
+        g.lineWidth = Math.max(0.9, 1.35 * unit)
+        g.globalAlpha = 0.8
+        g.beginPath()
+        g.moveTo(cx - halfW, scanY)
+        g.lineTo(cx + halfW, scanY)
+        g.stroke()
+      }
+
+      // 2. Typing: subtle rhythmic directional ripple pulse on the right/front hemisphere.
+      if (gesture === 'typing' && canStroke && typeof g.arc === 'function') {
+        for (let k = 0; k < 2; k += 1) {
+          const p = reduced ? 0.32 + k * 0.32 : (t * 2.6 + k * 0.5) % 1
+          const rArc = radius * (0.74 + p * 0.54)
+          const alpha = (1 - p) * (1 - p) * 0.54
+          if (alpha <= 0.02) {
+            continue
+          }
+          g.strokeStyle = harkRgb(k === 0 ? curFront : curGlow)
+          g.lineWidth = Math.max(0.85, (1.45 - p * 0.45) * unit)
+          g.globalAlpha = alpha
+          g.beginPath()
+          g.arc(cx + radius * 0.14, cy, rArc, -0.78, 0.78)
+          g.stroke()
+        }
+      }
+
+      // 3. Thinking: subtle orbital focus arc around perimeter.
+      if (gesture === 'thinking' && canStroke && typeof g.arc === 'function') {
+        const a0 = reduced ? -0.6 : t * 1.4
+        g.strokeStyle = harkRgb(curGlow)
+        g.lineWidth = Math.max(0.8, 1.2 * unit)
+        g.globalAlpha = 0.38
+        g.beginPath()
+        g.arc(cx, cy, radius * 1.12, a0, a0 + 1.15)
+        g.stroke()
+      }
+
+      // 4. Pass: brief 900ms emerald bloom ring.
+      if (passAge >= 0 && passAge < 0.9 && canStroke) {
+        const p = passAge / 0.9
+        const ease = 1 - (1 - p) * (1 - p)
+        const fade = Math.sin((0.12 + p * 0.88) * Math.PI)
+        g.strokeStyle = harkRgb(GL_GESTURE_EMERALD)
+        g.lineWidth = Math.max(1.2, (2.5 - p * 1.3) * unit)
+        g.globalAlpha = Math.max(0.04, fade * 0.78)
+        harkStrokeCircle(g, cx, cy, radius * (0.96 + ease * 0.4))
+        g.lineWidth = Math.max(0.7, 1.0 * unit)
+        g.globalAlpha = Math.max(0.02, fade * 0.36)
+        harkStrokeCircle(g, cx, cy, radius * (1.02 + ease * 0.22))
+      }
+
+      // 5. Fail: brief 550ms crimson flash ring (paired with 2-beat horizontal micro-shake).
+      if (failAge >= 0 && failAge < 0.55 && canStroke) {
+        const p = failAge / 0.55
+        const fade = 1 - p
+        g.strokeStyle = harkRgb(GL_GESTURE_CRIMSON)
+        g.lineWidth = Math.max(1.1, (2.2 - p * 0.9) * unit)
+        g.globalAlpha = Math.max(0.04, fade * 0.74)
+        harkStrokeCircle(g, cx, cy, radius * (1.04 + p * 0.14))
+      }
+
+      // 6. Mission Progress Rim Dots along the lower/outer arc (zero array allocations).
+      if (mTotal > 0 && typeof g.arc === 'function') {
+        const rimR = radius * 1.24
+        const span = mTotal === 1 ? 0 : Math.min(1.48, (mTotal - 1) * 0.21)
+        const startA = Math.PI / 2 + span / 2
+        const stepA = mTotal === 1 ? 0 : span / (mTotal - 1)
+        for (let i = 0; i < mTotal; i += 1) {
+          const a = startA - i * stepA
+          const dx = cx + Math.cos(a) * rimR
+          const dy = cy + Math.sin(a) * rimR
+          const done = i < mStep
+          const current = i === mStep && mStep < mTotal
+          if (done) {
+            g.fillStyle = harkRgb(curFront)
+            g.globalAlpha = 0.92
+            g.beginPath()
+            g.arc(dx, dy, Math.max(1.8, 2.5 * unit), 0, GL_TAU)
+            g.fill()
+          } else if (current) {
+            const pulse = reduced ? 0 : 0.5 + 0.5 * Math.sin(t * 4.2)
+            g.fillStyle = harkRgb(curGlow)
+            g.globalAlpha = 0.72 + pulse * 0.26
+            g.beginPath()
+            g.arc(dx, dy, Math.max(2.0, (2.6 + pulse * 0.55) * unit), 0, GL_TAU)
+            g.fill()
+            if (canStroke) {
+              g.strokeStyle = harkRgb(curFront)
+              g.lineWidth = Math.max(0.7, 0.95 * unit)
+              g.globalAlpha = 0.45 + pulse * 0.35
+              harkStrokeCircle(g, dx, dy, Math.max(3.2, (4.4 + pulse * 0.7) * unit))
+            }
+          } else {
+            g.globalAlpha = 0.42
+            if (canStroke) {
+              g.strokeStyle = harkRgb(curBack)
+              g.lineWidth = Math.max(0.8, 1.05 * unit)
+              g.beginPath()
+              g.arc(dx, dy, Math.max(1.6, 2.1 * unit), 0, GL_TAU)
+              g.stroke()
+            } else {
+              g.fillStyle = harkRgb(curBack)
+              g.beginPath()
+              g.arc(dx, dy, Math.max(1.4, 1.9 * unit), 0, GL_TAU)
+              g.fill()
+            }
+          }
+        }
+      }
+    }
+
+    function drawCoreAura(g, cx, cy, radius, alphaScale) {
       if (typeof g.createRadialGradient !== 'function' || radius < 20 || alphaScale <= 0.02) {
         return
       }
-      const grad = g.createRadialGradient(c, c, radius * 0.06, c, c, radius * 1.18)
+      const grad = g.createRadialGradient(cx, cy, radius * 0.06, cx, cy, radius * 1.18)
       grad.addColorStop(0, harkRgb(curGlow, 0.22 * alphaScale))
       grad.addColorStop(0.55, harkRgb(curBack, 0.08 * alphaScale))
       grad.addColorStop(1, harkRgb(curBack, 0))
@@ -1069,7 +1204,7 @@
       g.fillStyle = grad
       g.beginPath()
       if (typeof g.ellipse === 'function') {
-        g.ellipse(c, c, radius * 1.18, radius * 1.18, 0, 0, GL_TAU)
+        g.ellipse(cx, cy, radius * 1.18, radius * 1.18, 0, 0, GL_TAU)
         g.fill()
       }
     }
@@ -1102,7 +1237,7 @@
       }
     }
 
-    function drawLiquidAuroraSkin(g, c, radius, unit, reduced, vis) {
+    function drawLiquidAuroraSkin(g, cx, cy, radius, unit, reduced, vis) {
       if (vis <= 0.02) {
         return
       }
@@ -1117,8 +1252,8 @@
         for (let i = 0; i < lobeCount; i += 1) {
           const ang = t * (0.48 + i * 0.16) * (reduced ? 0.25 : 1) + (i * GL_TAU) / lobeCount
           const dist = radius * (0.24 + voice * 0.12 - mic * 0.06)
-          const lx = c + pxOff * 0.7 + Math.cos(ang) * dist
-          const ly = c + pyOff * 0.7 + Math.sin(ang * 1.15) * dist
+          const lx = cx + pxOff * 0.7 + Math.cos(ang) * dist
+          const ly = cy + pyOff * 0.7 + Math.sin(ang * 1.15) * dist
           const lr = radius * (0.76 + 0.12 * Math.sin(t * 1.4 + i * 2.1))
           const col = i === 0 ? curFront : i === 1 ? curGlow : curBack
           const grad = g.createRadialGradient(lx, ly, lr * 0.05, lx, ly, lr)
@@ -1144,8 +1279,8 @@
           const freqA = 2 + (rIdx % 3)
           const freqB = 3 + ((rIdx + 1) % 3)
           const amp = reduced ? 0.03 : 0.075 + voice * 0.11 + mic * 0.05
-          const ox = c + pxOff * (0.4 + ratio * 0.6)
-          const oy = c + pyOff * (0.4 + ratio * 0.6)
+          const ox = cx + pxOff * (0.4 + ratio * 0.6)
+          const oy = cy + pyOff * (0.4 + ratio * 0.6)
           g.beginPath()
           for (let k = 0; k <= segs; k += 1) {
             const a = (k / segs) * GL_TAU
@@ -1171,7 +1306,7 @@
       }
     }
 
-    function drawAcousticRingsSkin(g, c, radius, unit, reduced, vis) {
+    function drawAcousticRingsSkin(g, cx, cy, radius, unit, reduced, vis) {
       if (vis <= 0.02) {
         return
       }
@@ -1187,8 +1322,8 @@
         for (let i = 0; i < rings; i += 1) {
           const f = i / (rings - 1)
           const ringR = radius * (0.28 + f * 0.82)
-          const ox = c + pxOff * (0.25 + f * 0.75)
-          const oy = c + pyOff * (0.25 + f * 0.75)
+          const ox = cx + pxOff * (0.25 + f * 0.75)
+          const oy = cy + pyOff * (0.25 + f * 0.75)
           const harm = 2 + (i % 4)
           const deform = reduced ? 0 : (voice * 0.095 + mic * 0.055 + 0.012) * (0.45 + f * 0.7)
           const spin = t * (i % 2 === 0 ? 0.55 : -0.42) * (reduced ? 0.2 : 1) + i * 0.9
@@ -1229,7 +1364,7 @@
       g.fillStyle = harkRgb(curFront)
       g.globalAlpha = 0.9 * vis
       g.beginPath()
-      g.arc(c + pxOff * 0.2, c + pyOff * 0.2, Math.max(2.2, (3.8 + voice * 3.2 - mic * 1.2) * unit), 0, GL_TAU)
+      g.arc(cx + pxOff * 0.2, cy + pyOff * 0.2, Math.max(2.2, (3.8 + voice * 3.2 - mic * 1.2) * unit), 0, GL_TAU)
       g.fill()
     }
 
@@ -1309,6 +1444,48 @@
 
       const c = w / 2
       const unit = w / 280
+
+      // Semantic action gestures (zero per-frame allocations; skipped cleanly when gesturesEnabled === false).
+      const gesturesOn = s.gesturesEnabled !== false
+      const gesture = gesturesOn && typeof s.gesture === 'string' ? s.gesture : ''
+      const mTotal = gesturesOn ? Math.min(24, Math.max(0, Math.floor(Number(s.missionTotal) || 0))) : 0
+      const mStep = gesturesOn ? Math.min(mTotal, Math.max(0, Math.floor(Number(s.missionStep) || 0))) : 0
+      if (!gesturesOn) {
+        passAge = -1
+        failAge = -1
+        prevGesture = ''
+      } else {
+        if (gesture === 'pass' && prevGesture !== 'pass') {
+          passAge = 0
+        } else if (passAge >= 0) {
+          passAge += dt
+          if (passAge >= 0.9) {
+            passAge = -1
+          }
+        }
+        if (gesture === 'fail' && prevGesture !== 'fail') {
+          failAge = 0
+        } else if (failAge >= 0) {
+          failAge += dt
+          if (failAge >= 0.55) {
+            failAge = -1
+          }
+        }
+        prevGesture = gesture
+      }
+
+      let cx = c
+      let cy = c
+      if (gesturesOn && !s.reduced) {
+        if (gesture === 'waiting' || mood === 'tier4') {
+          cy += Math.sin(t * 2.1) * w * 0.012
+        }
+        if (failAge >= 0 && failAge < 0.55) {
+          const failP = failAge / 0.55
+          cx += Math.sin(failP * GL_TAU * 2) * (1 - failP) * w * 0.022
+        }
+      }
+
       // Gentle 4.5s tidal breathing + mood-responsive radius modulation.
       const breathe = s.reduced ? 0 : Math.sin(t * (GL_TAU / 4.5)) * 0.022
       const listenPull = mood === 'listening' ? 0.025 : 0
@@ -1355,14 +1532,14 @@
       g.clearRect(0, 0, w, w)
 
       if (w >= 80 && (skin === 'obsidian-mist' || skin === 'constellation')) {
-        drawCoreAura(g, c, radius, (1 - morph * 0.7) * (mood === 'muted' ? 0.55 : 1))
+        drawCoreAura(g, cx, cy, radius, (1 - morph * 0.7) * (mood === 'muted' ? 0.55 : 1))
       }
-      drawHalosAndRipples(g, c, radius, unit, mood, Boolean(s.reduced), canStroke)
+      drawHalosAndRipples(g, cx, cy, radius, unit, mood, gesture, Boolean(s.reduced), canStroke)
 
       if (skin === 'liquid-aurora') {
-        drawLiquidAuroraSkin(g, c, radius, unit, Boolean(s.reduced), 1 - morph)
+        drawLiquidAuroraSkin(g, cx, cy, radius, unit, Boolean(s.reduced), 1 - morph)
       } else if (skin === 'acoustic-rings') {
-        drawAcousticRingsSkin(g, c, radius, unit, Boolean(s.reduced), 1 - morph)
+        drawAcousticRingsSkin(g, cx, cy, radius, unit, Boolean(s.reduced), 1 - morph)
       }
 
       const particleSkin = skin === 'obsidian-mist' || skin === 'constellation'
@@ -1395,8 +1572,8 @@
           }
         }
         const depth = Math.max(0, Math.min(1, (pz + 1) / 2))
-        const sx = c + px * radius * wave
-        const sy = c + py * radius * wave
+        const sx = cx + px * radius * wave
+        const sy = cy + py * radius * wave
         const k = Math.min(1, Math.max(0, morph * 1.5 - d.delay * 0.5))
         const m = k * k * (3 - 2 * k)
         let size
@@ -1477,8 +1654,8 @@
         const home = d.role === 'echo' ? d.node : active
         const driftX = d.qx + wobble * 0.0065 * Math.sin(t * 0.9 + home * 1.7)
         const driftY = d.qy + wobble * 0.0065 * Math.cos(t * 0.75 + home * 2.3)
-        const fx = sx + (c + (d.rx + driftX + shiver) * w - sx) * m
-        const fy = sy + (c + (d.ry + driftY) * w - sy) * m
+        const fx = sx + (cx + (d.rx + driftX + shiver) * w - sx) * m
+        const fy = sy + (cy + (d.ry + driftY) * w - sy) * m
 
         if (collectFilaments && d.role !== 'core' && pz > (skin === 'constellation' ? 0.14 : 0.3)) {
           frontIdx += 1
@@ -1515,6 +1692,9 @@
           1 - morph,
           unit
         )
+      }
+      if (gesturesOn) {
+        drawSemanticGestures(g, cx, cy, radius, unit, gesture, mStep, mTotal, Boolean(s.reduced), canStroke)
       }
       g.globalAlpha = 1
     }

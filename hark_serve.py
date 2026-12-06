@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 import webbrowser
 
 ROOT = Path(__file__).resolve().parent
@@ -152,10 +152,10 @@ def launch_desktop_app(
     return "browser"
 
 
-def create_app() -> FastAPI:
+def create_app(api_mod: Any = None) -> FastAPI:
     """Build the standalone FastAPI application sharing dashboard/plugin_api.py."""
     os.environ.setdefault("HARK_STANDALONE", "1")
-    api = _load_plugin_api()
+    api = api_mod if api_mod is not None else _load_plugin_api()
     core = api._core()
     core.COMMAND_BUS = COMMAND_BUS
 
@@ -165,6 +165,13 @@ def create_app() -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:
         return _standalone_asset("index.html")
+
+    @app.get("/overlay", response_class=HTMLResponse)
+    async def overlay_page() -> str:
+        try:
+            return _standalone_asset("overlay.html")
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Overlay page not found") from None
 
     @app.get("/app.css")
     async def app_css() -> PlainTextResponse:
@@ -211,54 +218,137 @@ def create_app() -> FastAPI:
     return app
 
 
-def _handle_hotkey_action(action: str, api_mod) -> None:
-    """Push hotkey action to COMMAND_BUS + SSE and trigger DictateEngine when applicable."""
+def _hotkey_bindings_from_settings(
+    settings: dict[str, Any],
+    overrides: Optional[dict[str, Optional[str]]] = None,
+) -> dict[str, str]:
+    """Build the 6 global hotkey bindings from saved settings with optional CLI overrides."""
+    mapping = {
+        "toggle_call": str(settings.get("hotkey_call") or "alt+shift+h").strip(),
+        "toggle_mute": str(settings.get("hotkey_mute") or "alt+shift+m").strip(),
+        "toggle_dictate": str(settings.get("hotkey_dictate") or "alt+shift+d").strip(),
+        "toggle_translate": str(settings.get("hotkey_translate") or "alt+shift+t").strip(),
+        "toggle_orb": str(settings.get("hotkey_orb") or "alt+shift+o").strip(),
+        "point_ask": str(settings.get("hotkey_point_ask") or "alt+shift+a").strip(),
+    }
+    if overrides:
+        for cmd, val in overrides.items():
+            if cmd in mapping and val is not None:
+                mapping[cmd] = str(val).strip()
+    return mapping
+
+
+def attach_hotkey_listener(api_mod: Any, listener: Any) -> None:
+    """Wire live rebind & status hooks between ``GlobalHotkeyListener`` and ``dashboard/plugin_api.py``."""
+    def _rebind(enabled: bool, new_bindings: dict[str, str]) -> dict[str, Any]:
+        if not enabled:
+            listener.stop()
+            listener.registered = {}
+            listener.failed = {}
+            return {"registered": {}, "failed": {}}
+        return listener.rebind(new_bindings)
+
+    def _status() -> dict[str, Any]:
+        return listener.status()
+
+    api_mod.register_hotkey_hooks(rebind_fn=_rebind, status_fn=_status)
+
+
+def _handle_hotkey_action(action: str, api_mod: Any) -> None:
+    """Push hotkey action to COMMAND_BUS + SSE and trigger Dictate/Orb/Point-Ask when applicable."""
     item = COMMAND_BUS.push(action, source="hotkey")
     core = api_mod._core()
     core.PROGRESS_BUS.emit("command", action, "hotkey", meta=item)
     if action in ("toggle_dictate", "toggle_translate"):
-        mode = "translate_en" if action == "toggle_translate" else "smart"
+        default_mode = str(core.load_settings().get("dictate_default_mode") or "smart")
+        mode = "translate_en" if action == "toggle_translate" else default_mode
         threading.Thread(
             target=api_mod._toggle_dictate_sync,
             args=(core, mode, True),
             name=f"hark-{action}",
             daemon=True,
         ).start()
+    elif action == "toggle_orb":
+        threading.Thread(
+            target=api_mod._toggle_overlay_sync,
+            args=(core, None),
+            name="hark-toggle-orb",
+            daemon=True,
+        ).start()
+    elif action == "point_ask":
+        overlay_mod = sys.modules.get("hark.overlay")
+        ctrl = getattr(overlay_mod, "OVERLAY", None) if overlay_mod is not None else None
+        if ctrl is not None and ctrl.is_running():
+            try:
+                ctrl.snap_near_cursor()
+            except Exception:
+                pass
+        threading.Thread(
+            target=api_mod._point_ask_sync,
+            args=(core, {}),
+            name="hark-point-ask",
+            daemon=True,
+        ).start()
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run hark as a lightweight standalone voice server.")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("HARK_PORT", "7865")), help="Port (default 7865)")
     parser.add_argument("--open", action="store_true", help="Open the voice console in your default browser")
     parser.add_argument("--app", action="store_true", help="Launch in frameless Edge/Chrome Desktop App window")
-    parser.add_argument("--hotkey", default="alt+shift+h", help="Global call toggle hotkey (default alt+shift+h)")
-    parser.add_argument("--mute-hotkey", default="alt+shift+m", help="Global mute toggle hotkey (default alt+shift+m)")
-    parser.add_argument("--dictate-hotkey", default="alt+shift+d", help="Global Dictate toggle hotkey (default alt+shift+d)")
-    parser.add_argument("--translate-hotkey", default="alt+shift+t", help="Global Translate EN dictate hotkey (default alt+shift+t)")
+    parser.add_argument("--overlay", action="store_true", help="Launch Floating Desktop Orb overlay on startup (default off)")
+    parser.add_argument("--hotkey", default=None, help="Override global call toggle hotkey (default from settings)")
+    parser.add_argument("--mute-hotkey", default=None, help="Override global mute toggle hotkey (default from settings)")
+    parser.add_argument("--dictate-hotkey", default=None, help="Override global Dictate toggle hotkey (default from settings)")
+    parser.add_argument("--translate-hotkey", default=None, help="Override global Translate EN dictate hotkey (default from settings)")
+    parser.add_argument("--orb-hotkey", default=None, help="Override Floating Desktop Orb toggle hotkey (default from settings)")
+    parser.add_argument("--point-ask-hotkey", default=None, help="Override Point & Ask cursor crop hotkey (default from settings)")
     parser.add_argument("--no-hotkey", action="store_true", help="Disable Windows global hotkeys")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
 
     os.environ.setdefault("HARK_STANDALONE", "1")
     url = f"http://{args.host}:{args.port}"
     api_mod = _load_plugin_api()
-    app = create_app()
+    app = create_app(api_mod=api_mod)
+    core = api_mod._core()
+    settings = core.load_settings()
 
     listener = None
     if not args.no_hotkey and os.name == "nt":
-        listener = _HOTKEY_MOD.GlobalHotkeyListener(
-            {
+        bindings = _hotkey_bindings_from_settings(
+            settings,
+            overrides={
                 "toggle_call": args.hotkey,
                 "toggle_mute": args.mute_hotkey,
                 "toggle_dictate": args.dictate_hotkey,
                 "toggle_translate": args.translate_hotkey,
+                "toggle_orb": args.orb_hotkey,
+                "point_ask": args.point_ask_hotkey,
             },
+        )
+        listener = _HOTKEY_MOD.GlobalHotkeyListener(
+            bindings,
             lambda act: _handle_hotkey_action(act, api_mod),
         )
-        bound = listener.start()
-        if bound:
-            desc = ", ".join(f"{k}={v}" for k, v in bound.items())
-            print(f"hark global hotkeys active: {desc}")
+        attach_hotkey_listener(api_mod, listener)
+        if bool(settings.get("hotkeys_enabled", True)):
+            bound = listener.start()
+            if bound:
+                desc = ", ".join(f"{k}={v}" for k, v in bound.items())
+                print(f"hark global hotkeys active: {desc}")
+
+    overlay_started = False
+    if args.overlay:
+        res = api_mod._toggle_overlay_sync(core, True)
+        overlay_started = bool(res.get("running"))
+        if overlay_started:
+            print("hark floating desktop orb overlay active")
+
     print(f"hark standalone listening on {url} (Ctrl+C to stop)")
     if args.app:
         launched = launch_desktop_app(url)
@@ -269,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
         uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     finally:
+        if overlay_started:
+            api_mod._toggle_overlay_sync(core, False)
         if listener is not None:
             listener.stop()
     return 0
