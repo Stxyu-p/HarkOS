@@ -571,6 +571,25 @@ def test_a_standalone_call_is_never_told_about_tools_it_cannot_call(home, core, 
         assert tool not in text, f"the call is told to use {tool}, which it does not have"
 
 
+def test_the_catalog_offers_one_door_per_desktop_action(home, core, monkeypatch):
+    monkeypatch.setenv("HARK_STANDALONE", "1")
+    names = {t["declaration"]["name"] for t in core.tool_catalog(core.DEFAULT_SETTINGS)}
+    assert "act" in names
+    for gone in ("desktop_click", "desktop_scroll"):
+        assert gone not in names, f"{gone} duplicates an act action and only widens the schema"
+
+
+def test_a_wrong_path_says_where_the_file_really_is(home, core, monkeypatch):
+    root = _project(home, {"hark/README.md": "hello\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    got = core.read_project_file({"path": "README.md"})
+    assert "No file at README.md" in got["error"]
+    assert "hark/README.md" in got["error"], "the near miss is named so the next call can fix itself"
+    assert "Pass one of those" in got["error"]
+
+
 def _project(home, files):
     root = home.path / "proj"
     for rel, text in files.items():

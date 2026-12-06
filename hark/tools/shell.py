@@ -156,6 +156,16 @@ def win_run(
     cap = max(512, min(int(max_output), 100_000))
     argv = _build_argv(cmd, shell)
 
+    if run_cwd and not os.path.isdir(run_cwd):
+        root = str(Path(c.get("project_root") or "").expanduser()) if c.get("project_root") else ""
+        return {
+            "ok": False,
+            "error": f"Working folder does not exist: {run_cwd}."
+                     + (f" Run it in the project folder instead: {root}." if root else " Pass cwd as an existing folder."),
+            "tier": tier,
+            "command": cmd,
+        }
+
     env = dict(os.environ)
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")

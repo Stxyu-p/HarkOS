@@ -577,6 +577,12 @@ def _load_story_source(source: str, project_root: Optional[Path]) -> tuple[str, 
     if target != project_root and project_root not in target.parents:
         raise ValueError("That path is outside the project folder.")
     if not target.is_file():
+        near = _core()._files()._near_miss(source)
+        if near:
+            raise ValueError(f"No file at {source}. Closest matches: {near}. Pass one of those as source.")
+        if "/" not in raw and "." not in Path(raw).name:
+            raise ValueError(f"No file at {source}, and that looks like a title rather than a path. "
+                             "Find the file with grep_project first, then pass its path, or pass an http(s) URL.")
         raise ValueError(f"No file at {source}.")
     data = target.read_bytes()[:_READER_MAX_BYTES]
     if b"\x00" in data[:4096]:
@@ -2108,41 +2114,6 @@ def _register_builtin_desktop_tools() -> None:
         handler=desktop_context,
     ))
     REGISTRY.register(ToolSpec(
-        name="desktop_click",
-        label="Clicked on desktop",
-        setting="desktop_tools",
-        default_enabled=True,
-        async_reply=True,
-        description=(
-            "Click a control in the focused window. Pass its visible name (from "
-            "desktop_context what='ui') and it clicks that button/tab/link — no screenshot, no "
-            "guessing coordinates. Fall back to x and y only when no named control exists."
-        ),
-        properties={
-            "name": {**_S, "description": "Visible label of the control to click (partial, case-insensitive)."},
-            "role": {**_S, "description": "Optional control type filter: Button, TabItem, MenuItem, ListItem, Hyperlink, Edit."},
-            "index": {"type": "INTEGER", "description": "Which match to click when several share the name (0 = first)."},
-            "x": {"type": "INTEGER", "description": "Optional screen x to click when no named control fits."},
-            "y": {"type": "INTEGER", "description": "Optional screen y to click when no named control fits."},
-        },
-        handler=desktop_click,
-    ))
-    REGISTRY.register(ToolSpec(
-        name="desktop_scroll",
-        label="Scrolled on desktop",
-        setting="desktop_tools",
-        default_enabled=True,
-        async_reply=True,
-        description="Scroll the focused window's content up, down, left, or right without a screenshot.",
-        properties={
-            "direction": {**_S, "enum": ["up", "down", "left", "right"], "description": "Scroll direction (default down)."},
-            "amount": {"type": "INTEGER", "description": "Wheel notches, 1-50 (default 3)."},
-            "x": {"type": "INTEGER", "description": "Optional screen x to scroll under."},
-            "y": {"type": "INTEGER", "description": "Optional screen y to scroll under."},
-        },
-        handler=desktop_scroll,
-    ))
-    REGISTRY.register(ToolSpec(
         name="local_mcp",
         label="Used local MCP",
         setting="mcp_tools",
@@ -2237,7 +2208,9 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         description=(
             "Desktop actuator: open app/URL/music, focus window, click/double_click/right_click, "
-            "drag, scroll, type (Thai+English Unicode), hotkey, or media control."
+            "drag, scroll, type (Thai+English Unicode), hotkey, or media control. For click, pass the "
+            "visible name of the control (from desktop_context what='ui') and it clicks that "
+            "button/tab/link with no coordinates; use x/y only when no named control exists."
         ),
         properties={
             "action": {**_S, "enum": ["open", "focus", "click", "double_click", "right_click",

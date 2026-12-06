@@ -40,6 +40,7 @@ _FILE_MAX_BYTES = 200_000
 _FILE_MAX_LINES = 400
 _GREP_MAX_HITS = 50
 _GREP_MAX_FILES = 2000
+_NEAR_MISS_FILES = 4000
 _GREP_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".mypy_cache"}
 
 
@@ -75,6 +76,39 @@ def project_file(relative: Any) -> Path:
     return target
 
 
+def _near_miss(raw: Any) -> str:
+    """Same file name elsewhere in the project, so a wrong path fixes itself in one turn."""
+    root = project_root()
+    want = str(raw or "").strip().replace("\\", "/").split("/")[-1].lower()
+    if root is None or not want:
+        return ""
+    found: list[str] = []
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in _GREP_SKIP_DIRS)
+        for fname in sorted(filenames):
+            if fname.lower() != want:
+                continue
+            try:
+                rel = (Path(dirpath) / fname).relative_to(root)
+            except ValueError:
+                continue
+            found.append(str(rel).replace("\\", "/"))
+            if len(found) >= 3:
+                return ", ".join(found)
+        seen += len(filenames)
+        if seen > _NEAR_MISS_FILES:
+            break
+    return ", ".join(found)
+
+
+def _missing(raw: Any) -> dict[str, Any]:
+    near = _near_miss(raw)
+    if near:
+        return {"error": f"No file at {raw}. Closest matches: {near}. Pass one of those as path."}
+    return {"error": f"No file at {raw}."}
+
+
 def _int_arg(value: Any, default: int, low: int, high: int) -> int:
     try:
         number = int(value)
@@ -92,7 +126,7 @@ def read_project_file(args: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         return {"error": str(exc)}
     if not path.is_file():
-        return {"error": f"No file at {args.get('path')}."}
+        return _missing(args.get("path"))
     try:
         size = path.stat().st_size
         with path.open("rb") as fh:
@@ -233,7 +267,7 @@ def edit_project_file(args: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         return {"error": str(exc)}
     if not path.is_file():
-        return {"error": f"No file at {args.get('path')}."}
+        return _missing(args.get("path"))
     try:
         if path.stat().st_size > _FILE_MAX_BYTES:
             return {"error": "That file is too big for a spoken edit. Change it with ask_hermes."}
@@ -323,7 +357,7 @@ def undo_project_file(args: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         return {"error": str(exc)}
     if not path.is_file():
-        return {"error": f"No file at {args.get('path')}."}
+        return _missing(args.get("path"))
     backups = [b for b in sorted(path.parent.glob(f"{path.name}.bak-*")) if not b.name.endswith(".used")]
     if not backups:
         return {"error": "There is no backup to undo for that file."}
