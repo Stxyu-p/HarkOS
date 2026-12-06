@@ -43,7 +43,7 @@ def test_click_needs_a_name_or_a_point(tools, sent):
 def test_click_sends_name_role_and_index(tools, sent):
     tools.desktop_click({"name": "ปิด", "role": "Button", "index": "2"})
     script, payload = sent[-1]
-    assert payload == {"name": "ปิด", "role": "Button", "index": 2}
+    assert payload == {"name": "ปิด", "role": "Button", "index": 2, "id": ""}
     assert script is tools._CLICK_PS
 
 
@@ -129,8 +129,8 @@ class FakeWorker:
         self.calls.append(("inspect", hwnd, limit))
         return {"ok": True, "elements": self.elements}
 
-    def invoke(self, hwnd, name, role="", verify=False):
-        self.calls.append(("invoke", name, role, verify))
+    def invoke(self, hwnd, name, role="", verify=False, element_id=""):
+        self.calls.append(("invoke", name, role, verify, element_id))
         return {"ok": self.ok, "name": name, "via": "invoke", "verification": self.verification}
 
 
@@ -140,7 +140,7 @@ def test_a_named_click_goes_through_the_worker_and_is_verified(tools, sent, monk
 
     out = tools.desktop_click({"name": "Save", "role": "Button"})
 
-    assert ("invoke", "Save", "Button", True) in worker.calls, "the worker must verify after the click"
+    assert ("invoke", "Save", "Button", True, "") in worker.calls, "the worker must verify after the click"
     assert out["via"] == "invoke" and out["verification"]["changed"] is True
     assert sent == [], "the one-shot PowerShell path is not used when the worker answers"
 
@@ -184,3 +184,55 @@ def test_the_ui_tree_prefers_the_worker_and_hides_secrets(tools, sent, monkeypat
 
     assert out["via"] == "worker" and out["elements"] == [{"role": "Button", "name": "Save"}]
     assert sent == []
+
+
+def test_the_worker_script_matches_exact_before_loose(tools):
+    """'File' must not resolve to 'Profiles': id, exact, prefix, then loose."""
+    from hark.tools.desktop import _UIA_WORKER_PS as script
+    assert "$exact.Add($e)" in script and "$prefix.Add($e)" in script and "$loose.Add($e)" in script
+    assert "$id -and [string]$c.AutomationId -eq $id" in script
+    order = script.index("foreach($bucket in @($exact,$prefix,$loose))")
+    assert order > script.index("$loose.Add($e)")
+
+
+def test_the_worker_script_reads_identity_before_invoking(tools):
+    from hark.tools.desktop import _UIA_WORKER_PS as script
+    assert script.index("$hitName=[string]$hit.Current.Name") < script.index("$hit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()")
+
+
+def test_a_hung_worker_is_restarted_instead_of_blocking_forever(tools):
+    import threading
+    from hark.tools.desktop import _UiaWorker
+
+    class HungProc:
+        def __init__(self):
+            self.stdin = type("S", (), {"write": lambda *a: None, "flush": lambda *a: None, "close": lambda *a: None})()
+            self.stdout = type("S", (), {"readline": lambda *a: threading.Event().wait()})()
+            self.killed = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.killed = True
+
+    proc = HungProc()
+    worker = _UiaWorker(idle_timeout_s=60, proc_factory=lambda: proc)
+    out = worker.request({"op": "inspect"}, timeout_s=0.15)
+
+    assert out["ok"] is False and "did not answer" in out["error"]
+    assert worker.is_running is False, "the dead worker must not be reused"
+
+
+def test_a_click_by_id_alone_is_accepted(tools, sent, monkeypatch):
+    worker = FakeWorker(verification={"changed": True, "added": [], "removed": []})
+    seen = {}
+    worker.invoke = lambda hwnd, name, role="", verify=False, element_id="": (
+        seen.update(name=name, role=role, element_id=element_id) or
+        {"ok": True, "name": "Save", "via": "invoke", "verification": {"changed": True}}
+    )
+    monkeypatch.setattr(tools, "_uia", lambda: worker)
+
+    out = tools.desktop_click({"id": "btnSave"})
+
+    assert seen["element_id"] == "btnSave" and out["status"] == "clicked"

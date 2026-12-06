@@ -259,13 +259,16 @@ _UIA_WORKER_PS = (
     "$nm=([string]$c.Name).Trim();if(-not $nm){continue};$rl=$c.ControlType.ProgrammaticName -replace '^ControlType\\.','';"
     "$out.Add([pscustomobject]@{role=$rl;name=$nm.Substring(0,[Math]::Min($nm.Length,120));id=[string]$c.AutomationId})}catch{}}"
     "$arr=$out.ToArray();(ConvertTo-Json -InputObject @{ok=$true;hwnd=[int64]$h;elements=$arr} -Compress -Depth 4)}"
-    "else{$w=[string]$q.name;$rf=[string]$q.role;$hit=$null;foreach($e in $all){try{$c=$e.Current;if($c.IsOffscreen -or $c.IsPassword){continue}"
+    "else{$w=[string]$q.name;$rf=[string]$q.role;$id=[string]$q.id;$exact=New-Object Collections.Generic.List[object];$prefix=New-Object Collections.Generic.List[object];$loose=New-Object Collections.Generic.List[object];"
+    "foreach($e in $all){try{$c=$e.Current;if($c.IsOffscreen -or $c.IsPassword){continue}"
     "$rl=$c.ControlType.ProgrammaticName -replace '^ControlType\\.','';if($rf -and $rl -ne $rf){continue}"
-    "if(([string]$c.Name).IndexOf($w,[StringComparison]::OrdinalIgnoreCase) -ge 0){$hit=$e;break}}catch{}}"
+    "$nm=([string]$c.Name).Trim();if(-not $nm){continue}"
+    "if($id -and [string]$c.AutomationId -eq $id){$exact.Add($e)}elseif([string]::Equals($nm,$w,[StringComparison]::OrdinalIgnoreCase)){$exact.Add($e)}elseif($nm.StartsWith($w,[StringComparison]::OrdinalIgnoreCase)){$prefix.Add($e)}elseif($nm.IndexOf($w,[StringComparison]::OrdinalIgnoreCase) -ge 0){$loose.Add($e)}}catch{}}"
+    "$hit=$null;foreach($bucket in @($exact,$prefix,$loose)){if($bucket.Count -gt 0){$hit=$bucket[0];break}}"
     "if($null -eq $hit){(@{ok=$false;error=\"not found: $w\"}|ConvertTo-Json -Compress);continue}"
-    "if($q.op -eq 'invoke'){try{$hit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke();$via='InvokePattern'}"
+    "if($q.op -eq 'invoke'){$hitName=[string]$hit.Current.Name;$hitId=[string]$hit.Current.AutomationId;try{$hit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke();$via='InvokePattern'}"
     "catch{$hit.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select();$via='SelectionItemPattern'}"
-    "(@{ok=$true;via=$via;hwnd=[int64]$h;name=[string]$hit.Current.Name}|ConvertTo-Json -Compress)}"
+    "(@{ok=$true;via=$via;hwnd=[int64]$h;name=$hitName;id=$hitId}|ConvertTo-Json -Compress)}"
     "elseif($q.op -eq 'set_value'){$hit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue([string]$q.value);"
     "(@{ok=$true;via='ValuePattern';hwnd=[int64]$h;name=[string]$hit.Current.Name}|ConvertTo-Json -Compress)}"
     "else{(@{ok=$false;error='unknown op'}|ConvertTo-Json -Compress)}}}catch{(@{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress)}}"
@@ -318,18 +321,24 @@ class _UiaWorker:
     @property
     def is_running(self) -> bool:
         with self._lock: return self._proc is not None and self._proc.poll() is None
-    def request(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def request(self, payload: dict[str, Any], timeout_s: float = 20.0) -> dict[str, Any]:
         with self._lock:
             try:
                 proc = self._spawn_locked()
                 proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n"); proc.stdin.flush()
-                line, self._last_used = proc.stdout.readline(), time.monotonic()
+                box: list[str] = []
+                reader = threading.Thread(target=lambda: box.append(proc.stdout.readline()), daemon=True)
+                reader.start()
+                reader.join(timeout_s)
+                if reader.is_alive() or not box or not box[0]:
+                    # A hung PowerShell would block every later call while holding this lock.
+                    self._stop_locked()
+                    return {"ok": False, "error": f"UIA worker did not answer within {timeout_s:.0f}s; it was restarted."}
+                line, self._last_used = box[0], time.monotonic()
             except Exception as exc:
                 self._stop_locked(); return {"ok": False, "error": f"UIA worker failed: {exc}"}
-            if not line:
-                self._stop_locked(); return {"ok": False, "error": "UIA worker closed unexpectedly."}
-            try: return json.loads(line)
-            except ValueError: return {"ok": False, "error": line.strip()[:300]}
+        try: return json.loads(line)
+        except ValueError: return {"ok": False, "error": line.strip()[:300]}
     def inspect(self, hwnd: Optional[int] = None, limit: int = 40) -> dict[str, Any]:
         return self.request({"op": "inspect", "hwnd": hwnd, "limit": limit})
     def _act(self, payload: dict[str, Any], hwnd: Optional[int], verify: bool) -> dict[str, Any]:
@@ -338,7 +347,8 @@ class _UiaWorker:
         if verify and res.get("ok"):
             res["verification"] = verify_uia_diff(before, self.inspect(hwnd).get("elements", []))
         return res
-    def invoke(self, hwnd: Optional[int], name: str, role: str = "", *, verify: bool = False) -> dict[str, Any]:
-        return self._act({"op": "invoke", "hwnd": hwnd, "name": name, "role": role}, hwnd, verify)
+    def invoke(self, hwnd: Optional[int], name: str, role: str = "", *, verify: bool = False,
+               element_id: str = "") -> dict[str, Any]:
+        return self._act({"op": "invoke", "hwnd": hwnd, "name": name, "role": role, "id": element_id}, hwnd, verify)
     def set_value(self, hwnd: Optional[int], name: str, value: str, role: str = "", *, verify: bool = False) -> dict[str, Any]:
         return self._act({"op": "set_value", "hwnd": hwnd, "name": name, "value": value, "role": role}, hwnd, verify)

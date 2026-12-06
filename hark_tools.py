@@ -1157,7 +1157,11 @@ def _clean_tree(rows: Any, limit: int) -> list[dict[str, str]]:
         key = (role, name)
         if key not in seen:
             seen.add(key)
-            clean.append({"role": role, "name": name})
+            item = {"role": role, "name": name}
+            ident = str(row.get("id") or "").strip()[:80]
+            if ident:
+                item["id"] = ident
+            clean.append(item)
     return clean[:limit]
 
 
@@ -1344,22 +1348,23 @@ def desktop_click(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
         return {"error": "Desktop clicking is Windows-only."}
     name = str(args.get("name") or "").strip()[:120]
     role = str(args.get("role") or "").strip()[:30]
+    element_id = str(args.get("id") or "").strip()[:80]
     x, y = args.get("x"), args.get("y")
     has_point = isinstance(x, (int, float)) and isinstance(y, (int, float))
-    if not name and not has_point:
-        return {"error": "Give the control's visible name, or x and y to click a point."}
+    if not name and not has_point and not element_id:
+        return {"error": "Give the control's visible name or id, or x and y to click a point."}
     try:
         index = int(args.get("index") or 0)
     except (TypeError, ValueError):
         index = 0
-    payload: dict[str, Any] = {"name": name, "role": role, "index": index}
+    payload: dict[str, Any] = {"name": name, "role": role, "index": index, "id": element_id}
     if has_point:
         payload.update({"x": int(x), "y": int(y)})
     elif index == 0:
         # The persistent worker verifies the click; a one-shot process only reports that it ran.
         worker = _uia()
         if worker is not None:
-            out = worker.invoke(None, name, role, verify=True)
+            out = worker.invoke(None, name, role, verify=True, element_id=element_id)
             if out.get("ok"):
                 res = {"status": "clicked", "name": out.get("name") or name, "role": role,
                        "via": out.get("via") or "invoke", "verification": out.get("verification")}
@@ -2269,6 +2274,7 @@ def _register_builtin_desktop_tools() -> None:
             "kind": {**_S, "enum": ["auto", "app", "music", "url", "search"]},
             "site": {**_S, "enum": ["youtube", "spotify", "google", "web"]},
             "name": {**_S, "description": "Control name to click."},
+            "id": {**_S, "description": "AutomationId of the control, from desktop_context what='ui'; exact, so prefer it over name."},
             "text": {**_S, "description": "Unicode text to type."},
             "keys": {**_S, "description": "Hotkey combo, e.g. ctrl+s."},
             "direction": {**_S, "enum": ["up", "down", "left", "right"]},
