@@ -24,8 +24,22 @@ DEVDEPS = ROOT / ".devdeps"
 if DEVDEPS.is_dir() and str(DEVDEPS) not in sys.path:
     sys.path.insert(0, str(DEVDEPS))
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
+
+
+def _load_hotkey_mod():
+    path = ROOT / "hark_hotkey.py"
+    spec = importlib.util.spec_from_file_location("hark_hotkey", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_HOTKEY_MOD = _load_hotkey_mod()
+COMMAND_BUS = _HOTKEY_MOD.CommandBus()
 
 
 def _load_plugin_api():
@@ -187,8 +201,34 @@ _INDEX_HTML = """<!doctype html>
 
   rest('/status').then(s => {
     const keys = (s.pool && s.pool.keys) || 0
-    metaEl.textContent = `${s.host_mode || 'standalone'} · ${s.model} · ${keys} keys`
+    metaEl.textContent = `${s.host_mode || 'standalone'} · ${s.model} · ${keys} keys · Alt+Shift+H`
   }).catch(() => { metaEl.textContent = 'offline' })
+
+  // Poll global hotkey / remote command bus so Alt+Shift+H and Alt+Shift+M work from any window.
+  let cmdSeq = 0
+  function handleCommand(action) {
+    const live = snap.phase === 'live' || snap.phase === 'connecting' || snap.phase === 'reconnecting'
+    if (action === 'toggle_call') {
+      if (live) engine.stop(); else engine.start()
+    } else if (action === 'start_call' && !live) {
+      engine.start()
+    } else if (action === 'stop_call' && live) {
+      engine.stop()
+    } else if (action === 'toggle_mute' && live) {
+      engine.setMuted(!snap.muted)
+    }
+  }
+  async function pollCommands() {
+    try {
+      const res = await rest('/commands?since=' + cmdSeq)
+      if (res && typeof res.seq === 'number') cmdSeq = res.seq
+      for (const item of (res && res.commands) || []) {
+        handleCommand(item.action)
+      }
+    } catch {}
+  }
+  rest('/commands?since=0').then(r => { if (r && typeof r.seq === 'number') cmdSeq = r.seq }).catch(() => {})
+  window.setInterval(pollCommands, 350)
   render()
 })()
 </script>
@@ -211,6 +251,19 @@ def create_app() -> FastAPI:
     @app.get("/engine.js")
     async def engine_js() -> PlainTextResponse:
         return PlainTextResponse(_engine_source(), media_type="application/javascript; charset=utf-8")
+
+    @app.get("/api/plugins/hark/commands")
+    async def get_commands(since: int = 0) -> dict:
+        seq, items = COMMAND_BUS.poll(since)
+        return {"ok": True, "seq": seq, "commands": items}
+
+    @app.post("/api/plugins/hark/commands")
+    async def post_command(body: dict) -> dict:
+        try:
+            item = COMMAND_BUS.push(str((body or {}).get("action") or ""), source="api")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, "command": item}
 
     return app
 
@@ -274,6 +327,17 @@ def _run_stdlib_server(host: str, port: int) -> None:
                     out = asyncio.run(api.get_look())
                 elif method == "GET" and sub == "/memory":
                     out = asyncio.run(api.get_memory())
+                elif method == "GET" and sub == "/commands":
+                    since = int(qs.get("since", ["0"])[0] or 0)
+                    seq, items = COMMAND_BUS.poll(since)
+                    out = {"ok": True, "seq": seq, "commands": items}
+                elif method == "POST" and sub == "/commands":
+                    try:
+                        item = COMMAND_BUS.push(str(body.get("action") or ""), source="api")
+                    except ValueError as exc:
+                        self._json(400, {"detail": str(exc)})
+                        return
+                    out = {"ok": True, "command": item}
                 elif method == "POST" and sub == "/session":
                     out = asyncio.run(api.create_session(body))
                 elif method == "POST" and sub == "/tool":
@@ -317,18 +381,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("HARK_PORT", "7865")), help="Port (default 7865)")
     parser.add_argument("--open", action="store_true", help="Open the voice console in your default browser")
+    parser.add_argument("--hotkey", default="alt+shift+h", help="Global call toggle hotkey (default alt+shift+h)")
+    parser.add_argument("--mute-hotkey", default="alt+shift+m", help="Global mute toggle hotkey (default alt+shift+m)")
+    parser.add_argument("--no-hotkey", action="store_true", help="Disable Windows global hotkeys")
     args = parser.parse_args(argv)
 
     os.environ.setdefault("HARK_STANDALONE", "1")
     url = f"http://{args.host}:{args.port}"
+    listener = None
+    if not args.no_hotkey and os.name == "nt":
+        listener = _HOTKEY_MOD.GlobalHotkeyListener(
+            {"toggle_call": args.hotkey, "toggle_mute": args.mute_hotkey},
+            lambda act: COMMAND_BUS.push(act, source="hotkey"),
+        )
+        bound = listener.start()
+        if bound:
+            desc = ", ".join(f"{k}={v}" for k, v in bound.items())
+            print(f"hark global hotkeys active: {desc}")
     print(f"hark standalone listening on {url} (Ctrl+C to stop)")
     if args.open:
         webbrowser.open(url, new=2)
     try:
-        import uvicorn
-        uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
-    except ImportError:
-        _run_stdlib_server(args.host, args.port)
+        try:
+            import uvicorn
+            uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
+        except ImportError:
+            _run_stdlib_server(args.host, args.port)
+    finally:
+        if listener is not None:
+            listener.stop()
     return 0
 
 
