@@ -104,7 +104,29 @@ def _edge_tts_to_file(voice: str, txt_file: Path, mp3: Path, *,
     return False, last
 
 
-def _play(cmd: list[str]) -> subprocess.Popen:
+class _MutedProc:
+    """A player that never starts, so a test run makes no sound."""
+
+    def poll(self) -> int:
+        return 0
+
+    def terminate(self) -> None:
+        pass
+
+    def wait(self, timeout: Optional[float] = None) -> int:
+        return 0
+
+
+def _muted() -> bool:
+    """Under pytest nothing is played unless HARK_TTS_LIVE=1 asks for it."""
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    return os.environ.get("HARK_TTS_LIVE", "").strip().lower() not in ("1", "true", "yes")
+
+
+def _play(cmd: list[str]) -> Any:
+    if _muted():
+        return _MutedProc()
     return subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )

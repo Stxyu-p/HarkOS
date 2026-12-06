@@ -258,7 +258,7 @@ _UIA_WORKER_PS = (
     "foreach($e in $all){if($out.Count -ge $lim){break}try{$c=$e.Current;if($c.IsOffscreen -or $c.IsPassword){continue}"
     "$nm=([string]$c.Name).Trim();if(-not $nm){continue};$rl=$c.ControlType.ProgrammaticName -replace '^ControlType\\.','';"
     "$out.Add([pscustomobject]@{role=$rl;name=$nm.Substring(0,[Math]::Min($nm.Length,120));id=[string]$c.AutomationId})}catch{}}"
-    "(@{ok=$true;hwnd=[int64]$h;elements=@($out)}|ConvertTo-Json -Compress -Depth 4)}"
+    "$arr=$out.ToArray();(ConvertTo-Json -InputObject @{ok=$true;hwnd=[int64]$h;elements=$arr} -Compress -Depth 4)}"
     "else{$w=[string]$q.name;$rf=[string]$q.role;$hit=$null;foreach($e in $all){try{$c=$e.Current;if($c.IsOffscreen -or $c.IsPassword){continue}"
     "$rl=$c.ControlType.ProgrammaticName -replace '^ControlType\\.','';if($rf -and $rl -ne $rf){continue}"
     "if(([string]$c.Name).IndexOf($w,[StringComparison]::OrdinalIgnoreCase) -ge 0){$hit=$e;break}}catch{}}"

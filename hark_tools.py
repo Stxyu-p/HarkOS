@@ -982,6 +982,14 @@ def _save_timers_locked() -> None:
         pass
 
 
+def _tts_muted() -> bool:
+    """A test run must not speak or beep; hark_tts owns the same rule."""
+    try:
+        return bool(_core()._tts()._muted())
+    except Exception:
+        return bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
 def _notify_timer(label: str, seconds: float = 0) -> dict[str, Any]:
     """Alert the user a timer fired: speak the label, beep only if speech failed."""
     thai = bool(re.search(r"[\u0E00-\u0E7F]", label))
@@ -994,7 +1002,7 @@ def _notify_timer(label: str, seconds: float = 0) -> dict[str, Any]:
         tts_res = {"error": f"{type(exc).__name__}: {exc}"}
     if "error" in tts_res:
         result["speech_error"] = tts_res["error"]
-        if os.name == "nt":
+        if os.name == "nt" and not _tts_muted():
             try:
                 import winsound
                 winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
@@ -1135,20 +1143,11 @@ ConvertTo-Json -Compress -InputObject @($out | ForEach-Object { $_ }) -Depth 3
 """
 
 
-def _get_active_ui_tree(limit: int = 40) -> dict[str, Any]:
-    """Read visible, non-password UI elements of the focused window via Windows UI Automation."""
-    title = _get_active_window_title()
-    if os.name != "nt":
-        return {"window": title or "(none)", "elements": [], "note": "UI tree reading is Windows-only; use look for vision."}
-    limit = max(5, min(int(limit), 80))
-    payload = {"limit": limit}
-    raw = _ps_file(_UI_TREE_PS, payload, timeout=15.0)
-    if isinstance(raw, dict) and "error" in raw:
-        return {"window": title or "(none)", "elements": [], "error": raw["error"]}
-    rows = raw if isinstance(raw, list) else []
+def _clean_tree(rows: Any, limit: int) -> list[dict[str, str]]:
+    """Visible, non-secret elements, one per role+name."""
     clean: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    for row in rows:
+    for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
         role = str(row.get("role") or "")[:30]
@@ -1159,7 +1158,28 @@ def _get_active_ui_tree(limit: int = 40) -> dict[str, Any]:
         if key not in seen:
             seen.add(key)
             clean.append({"role": role, "name": name})
-    return {"window": title or "(none)", "elements": clean[:limit], "count": len(clean[:limit])}
+    return clean[:limit]
+
+
+def _get_active_ui_tree(limit: int = 40) -> dict[str, Any]:
+    """Read visible, non-password UI elements of the focused window via Windows UI Automation."""
+    title = _get_active_window_title()
+    if os.name != "nt":
+        return {"window": title or "(none)", "elements": [], "note": "UI tree reading is Windows-only; use look for vision."}
+    limit = max(5, min(int(limit), 80))
+    worker = _uia()
+    if worker is not None:
+        out = worker.inspect(limit=limit)
+        if out.get("ok"):
+            clean = _clean_tree(out.get("elements"), limit)
+            return {"window": title or "(none)", "elements": clean, "count": len(clean), "via": "worker"}
+        # A dead worker is replaced on the next call; this one still answers from a fresh process.
+    payload = {"limit": limit}
+    raw = _ps_file(_UI_TREE_PS, payload, timeout=15.0)
+    if isinstance(raw, dict) and "error" in raw:
+        return {"window": title or "(none)", "elements": [], "error": raw["error"]}
+    clean = _clean_tree(raw, limit)
+    return {"window": title or "(none)", "elements": clean, "count": len(clean)}
 def _ps_file(script_body: str, payload: dict[str, Any], timeout: float = 15.0) -> Any:
     """Run a PowerShell script file with a JSON payload, sidestepping CP874 quoting damage.
 
@@ -1335,6 +1355,19 @@ def desktop_click(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
     payload: dict[str, Any] = {"name": name, "role": role, "index": index}
     if has_point:
         payload.update({"x": int(x), "y": int(y)})
+    elif index == 0:
+        # The persistent worker verifies the click; a one-shot process only reports that it ran.
+        worker = _uia()
+        if worker is not None:
+            out = worker.invoke(None, name, role, verify=True)
+            if out.get("ok"):
+                res = {"status": "clicked", "name": out.get("name") or name, "role": role,
+                       "via": out.get("via") or "invoke", "verification": out.get("verification")}
+                changed = (out.get("verification") or {}).get("changed")
+                if changed is False:
+                    res["note"] = ("The window looks unchanged after the click. Check with "
+                                   "desktop_context what='ui' or look before clicking again.")
+                return res
     return _ps_file(_CLICK_PS, payload)
 
 
@@ -1692,6 +1725,23 @@ _ensure_hark_pkg()
 from hark.tools.desktop import MouseGuard as _MouseGuard  # noqa: E402
 
 MOUSE_GUARD = _MouseGuard()
+
+_UIA_WORKER: Any = None
+_UIA_LOCK = threading.Lock()
+
+
+def _uia() -> Any:
+    """One persistent UI Automation worker per process; None where it cannot run."""
+    global _UIA_WORKER
+    if os.name != "nt":
+        return None
+    if _UIA_WORKER is None:
+        with _UIA_LOCK:
+            if _UIA_WORKER is None:
+                from hark.tools.desktop import _UiaWorker
+
+                _UIA_WORKER = _UiaWorker()
+    return _UIA_WORKER
 
 
 def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:

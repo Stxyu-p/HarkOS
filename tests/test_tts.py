@@ -81,3 +81,18 @@ def test_edge_tts_retries_then_reports_success(core, monkeypatch):
     assert result["status"] == "speaking_local", result
     assert calls["n"] == 2
     tts.SPEAKER.stop()
+
+
+def test_a_test_run_never_plays_audio(core, monkeypatch):
+    """A suite that speaks on every run is unusable; HARK_TTS_LIVE=1 opts back in."""
+    tts = core._tts()
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/test_tts.py::x (call)")
+    monkeypatch.delenv("HARK_TTS_LIVE", raising=False)
+
+    proc = tts._play(["ffplay", "nope.mp3"])
+
+    assert tts._muted() is True
+    assert proc.poll() == 0, "a muted player reports itself finished instead of opening a device"
+
+    monkeypatch.setenv("HARK_TTS_LIVE", "1")
+    assert tts._muted() is False

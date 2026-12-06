@@ -29,6 +29,8 @@ def sent(monkeypatch, tools):
         return {"status": "clicked", "name": payload.get("name", ""), "via": "invoke"}
 
     monkeypatch.setattr(tools, "_ps_file", fake_ps_file)
+    # These tests pin the one-shot script; the persistent worker has its own tests below.
+    monkeypatch.setattr(tools, "_uia", lambda: None)
     return calls
 
 
@@ -114,3 +116,71 @@ def test_powershell_bridge_forces_utf8_stdout(tmp_path, tools, monkeypatch):
     assert "[Console]::OutputEncoding" in captured["script"]
     # param() must stay the first statement, or PowerShell refuses the script
     assert captured["script"].lstrip().startswith("param")
+
+
+class FakeWorker:
+    """Stands in for the persistent UIA worker so no PowerShell is spawned."""
+
+    def __init__(self, ok=True, verification=None, elements=None):
+        self.ok, self.verification, self.elements = ok, verification, elements or []
+        self.calls = []
+
+    def inspect(self, hwnd=None, limit=40):
+        self.calls.append(("inspect", hwnd, limit))
+        return {"ok": True, "elements": self.elements}
+
+    def invoke(self, hwnd, name, role="", verify=False):
+        self.calls.append(("invoke", name, role, verify))
+        return {"ok": self.ok, "name": name, "via": "invoke", "verification": self.verification}
+
+
+def test_a_named_click_goes_through_the_worker_and_is_verified(tools, sent, monkeypatch):
+    worker = FakeWorker(verification={"changed": True, "added": [{"role": "Text", "name": "Saved"}], "removed": []})
+    monkeypatch.setattr(tools, "_uia", lambda: worker)
+
+    out = tools.desktop_click({"name": "Save", "role": "Button"})
+
+    assert ("invoke", "Save", "Button", True) in worker.calls, "the worker must verify after the click"
+    assert out["via"] == "invoke" and out["verification"]["changed"] is True
+    assert sent == [], "the one-shot PowerShell path is not used when the worker answers"
+
+
+def test_an_unchanged_window_after_a_click_says_so(tools, sent, monkeypatch):
+    monkeypatch.setattr(tools, "_uia", lambda: FakeWorker(verification={"changed": False, "added": [], "removed": []}))
+
+    out = tools.desktop_click({"name": "Login"})
+
+    assert out["verification"]["changed"] is False
+    assert "unchanged" in out["note"], "the model must be told the click may not have landed"
+
+
+def test_a_dead_worker_falls_back_to_the_one_shot_script(tools, sent, monkeypatch):
+    monkeypatch.setattr(tools, "_uia", lambda: FakeWorker(ok=False))
+
+    out = tools.desktop_click({"name": "Save"})
+
+    assert out["status"] == "clicked" and sent[-1][1]["name"] == "Save"
+
+
+def test_a_point_or_an_index_never_uses_the_worker(tools, sent, monkeypatch):
+    worker = FakeWorker()
+    monkeypatch.setattr(tools, "_uia", lambda: worker)
+
+    tools.desktop_click({"x": 10, "y": 20})
+    tools.desktop_click({"name": "Row", "index": 3})
+
+    assert worker.calls == [] and len(sent) == 2
+
+
+def test_the_ui_tree_prefers_the_worker_and_hides_secrets(tools, sent, monkeypatch):
+    worker = FakeWorker(elements=[
+        {"role": "Button", "name": "Save"},
+        {"role": "Edit", "name": "sk-abcdefghijklmnopqrstuvwx"},
+        {"role": "Button", "name": "Save"},
+    ])
+    monkeypatch.setattr(tools, "_uia", lambda: worker)
+
+    out = tools._get_active_ui_tree(20)
+
+    assert out["via"] == "worker" and out["elements"] == [{"role": "Button", "name": "Save"}]
+    assert sent == []
