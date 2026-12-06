@@ -59,7 +59,14 @@ def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch):
     client = TestClient(mod.create_app())
     r_index = client.get("/")
     assert r_index.status_code == 200 and "hark · Voice Secretary" in r_index.text
-    assert "/style.css" in r_index.text and "panelSettings" in r_index.text
+    assert "/app.css" in r_index.text and "/app.js" in r_index.text
+    assert "app-shell" in r_index.text and "cmdkBackdrop" in r_index.text and "view-tools" in r_index.text
+
+    r_app_css = client.get("/app.css")
+    assert r_app_css.status_code == 200 and ".app-shell" in r_app_css.text
+
+    r_app_js = client.get("/app.js")
+    assert r_app_js.status_code == 200 and "createGeminiLiveEngine" in r_app_js.text
 
     r_css = client.get("/style.css")
     assert r_css.status_code == 200 and ".hark-page" in r_css.text
