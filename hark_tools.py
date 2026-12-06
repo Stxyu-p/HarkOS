@@ -973,8 +973,75 @@ def set_timer(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
     return {"status": "set", "id": tid, "label": label, "seconds": round(secs)}
 
 
+def _get_active_ui_tree(limit: int = 40) -> dict[str, Any]:
+    """Read visible, non-password UI elements of the focused window via Windows UI Automation."""
+    title = _get_active_window_title()
+    if os.name != "nt":
+        return {"window": title or "(none)", "elements": [], "note": "UI tree reading is Windows-only; use look for vision."}
+    limit = max(5, min(int(limit), 80))
+    script = f"""
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class HarkWin32 {{
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}}
+"@
+$hwnd = [HarkWin32]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{ Write-Output '[]'; exit 0 }}
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if ($null -eq $root) {{ Write-Output '[]'; exit 0 }}
+$cond = [System.Windows.Automation.Condition]::TrueCondition
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$wanted = @('Button','Text','Edit','TabItem','MenuItem','Hyperlink','ListItem','Document')
+$out = New-Object System.Collections.Generic.List[object]
+foreach ($el in $all) {{
+    if ($out.Count -ge {limit}) {{ break }}
+    try {{
+        $cur = $el.Current
+        if ($cur.IsOffscreen -or $cur.IsPassword) {{ continue }}
+        $role = $cur.ControlType.ProgrammaticName -replace '^ControlType\\.',''
+        if ($wanted -notcontains $role) {{ continue }}
+        $name = [string]$cur.Name
+        if ([string]::IsNullOrWhiteSpace($name)) {{ continue }}
+        $name = ($name -replace '\\s+',' ').Trim()
+        if ($name.Length -gt 120) {{ $name = $name.Substring(0, 120) }}
+        $out.Add([pscustomobject]@{{ role = $role; name = $name }})
+    }} catch {{}}
+}}
+$out | ConvertTo-Json -Compress
+"""
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True, text=True, timeout=6, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+    )
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        return {"window": title or "(none)", "elements": []}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {"window": title or "(none)", "elements": []}
+    rows = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+    clean: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        role = str(row.get("role") or "")[:30]
+        name = str(row.get("name") or "").strip()[:120]
+        if not name or _SECRET_CLIP_RE.search(name):
+            continue
+        key = (role, name)
+        if key not in seen:
+            seen.add(key)
+            clean.append({"role": role, "name": name})
+    return {"window": title or "(none)", "elements": clean[:limit], "count": len(clean[:limit])}
+
+
 def desktop_context(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Universal fast desktop sensing (<10ms, no screenshot): window, clipboard, time, or all."""
+    """Universal fast desktop sensing (no screenshot): window, clipboard, time, ui tree, or all."""
     what = str(args.get("what") or "all").strip().lower()
     if what == "window":
         res = active_window({})
@@ -984,6 +1051,12 @@ def desktop_context(args: dict[str, Any], _context: Optional[dict[str, Any]] = N
     if what == "time":
         import datetime as _dt
         return {"status": "ok", "time": _dt.datetime.now().astimezone().strftime("%A %d %B %Y, %H:%M:%S %Z")}
+    if what == "ui":
+        try:
+            tree = _get_active_ui_tree(int(args.get("limit") or 40))
+        except Exception as exc:
+            return {"error": f"Could not inspect UI tree: {exc}"}
+        return {"status": "ok", **tree}
     if what == "all":
         import datetime as _dt
         win = active_window({})
@@ -1003,7 +1076,7 @@ def desktop_context(args: dict[str, Any], _context: Optional[dict[str, Any]] = N
             "clipboard_chars": clip_chars,
             "time": _dt.datetime.now().astimezone().strftime("%A %d %B %Y, %H:%M"),
         }
-    return {"error": "what must be all, window, clipboard, or time."}
+    return {"error": "what must be all, window, clipboard, ui, or time."}
 
 
 def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -1275,13 +1348,15 @@ def _register_builtin_desktop_tools() -> None:
         setting="desktop_tools",
         default_enabled=True,
         description=(
-            "Fast desktop sensing (<10ms, no screenshot): check the focused window title, read "
-            "copied clipboard text (secret-guarded), or current time. Use what='all' (default) for a "
-            "quick overview before deciding whether look (screenshot) is even needed."
+            "Fast desktop sensing (no screenshot): check the focused window title, read copied "
+            "clipboard text (secret-guarded), read the focused window's UI accessibility tree "
+            "(what='ui': visible buttons/tabs/labels without sending an image), or current time. "
+            "Prefer desktop_context before look (screenshot) to save latency and tokens."
         ),
         properties={
-            "what": {**_S, "enum": ["all", "window", "clipboard", "time"],
-                     "description": "all (default: window + clipboard preview + time), window, clipboard (full text), or time."},
+            "what": {**_S, "enum": ["all", "window", "clipboard", "ui", "time"],
+                     "description": "all (default: window + clipboard preview + time), window, clipboard, ui (accessibility tree), or time."},
+            "limit": {"type": "INTEGER", "description": "For what='ui', max UI elements to return (5-80, default 40)."},
         },
         handler=desktop_context,
     ))

@@ -157,6 +157,14 @@ def test_desktop_context_and_local_timer(home, core, monkeypatch):
     assert core.run_server_tool("desktop_context", {})["clipboard_preview"] == "[redacted secret]"
     assert core.run_server_tool("desktop_context", {"what": "clipboard"}).get("refused") is True
 
+    # UI Accessibility Tree (what='ui')
+    monkeypatch.setattr(tools, "_get_active_ui_tree", lambda limit=40: {
+        "window": "Spotify", "elements": [{"role": "Button", "name": "Play"}, {"role": "Text", "name": "Lofi Beats"}], "count": 2
+    })
+    ui = core.run_server_tool("desktop_context", {"what": "ui", "limit": 20})
+    assert ui["status"] == "ok" and ui["window"] == "Spotify" and ui["count"] == 2
+    assert ui["elements"][0] == {"role": "Button", "name": "Play"}
+
     # Local timer set -> list -> cancel
     monkeypatch.setattr(tools, "_notify_timer", lambda label: None)
     t_set = core.run_server_tool("set_timer", {"minutes": 10, "label": "Standup"})
