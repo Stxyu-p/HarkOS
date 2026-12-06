@@ -495,6 +495,7 @@ def run_phone_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 _HERMES_ONLY_SERVER_TOOLS = {"search_conversations"}
+_STANDALONE_ONLY_SERVER_TOOLS = {"local_mcp"}
 
 
 def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
@@ -565,6 +566,8 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
     server_catalog = _tools().REGISTRY.catalog(settings)
     if standalone:
         server_catalog = [t for t in server_catalog if t["declaration"]["name"] not in _HERMES_ONLY_SERVER_TOOLS]
+    else:
+        server_catalog = [t for t in server_catalog if t["declaration"]["name"] not in _STANDALONE_ONLY_SERVER_TOOLS]
     tools += server_catalog
     if settings.get("screen_look", False):
         tools.append(_fn(
@@ -946,6 +949,10 @@ def _shell():
 
 def _pool():
     return _load_sibling("hermes_hark_pool", "hark_pool.py")
+
+
+def _mcp():
+    return _load_sibling("hermes_hark_mcp", "hark_mcp.py")
 
 
 def _tools():

@@ -1,0 +1,60 @@
+"""End-to-end tests for hark_mcp.py (real stdio JSON-RPC 2.0 subprocess)."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+
+_FAKE_MCP_SERVER = """
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}}}), flush=True)
+    elif method == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+            {"name": "echo_note", "description": "Echo a note back in uppercase."}
+        ]}}), flush=True)
+    elif method == "tools/call":
+        args = (msg.get("params") or {}).get("arguments") or {}
+        text = str(args.get("text") or "").upper()
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"ECHO: {text}"}]}}), flush=True)
+"""
+
+
+def test_local_mcp_lists_and_calls_stdio_server_in_standalone_mode(tmp_path, core, monkeypatch):
+    srv_script = tmp_path / "fake_mcp.py"
+    srv_script.write_text(_FAKE_MCP_SERVER, encoding="utf-8")
+
+    hark_home = tmp_path / "hark_home"
+    hark_home.mkdir()
+    (hark_home / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"demo": {"command": sys.executable, "args": [str(srv_script)]}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HARK_STANDALONE", "1")
+    monkeypatch.setenv("HARK_HOME", str(hark_home))
+
+    # local_mcp is offered in standalone catalog
+    names = {t["declaration"]["name"] for t in core.tool_catalog(core.DEFAULT_SETTINGS)}
+    assert "local_mcp" in names
+
+    # 1. List servers
+    r_servers = core.run_server_tool("local_mcp", {"action": "list"})
+    assert r_servers["status"] == "ok" and r_servers["servers"] == ["demo"]
+
+    # 2. List tools on 'demo' over real stdio JSON-RPC
+    r_tools = core.run_server_tool("local_mcp", {"action": "list", "server": "demo"})
+    assert r_tools["status"] == "ok" and r_tools["tools"][0]["name"] == "echo_note"
+
+    # 3. Call tool on 'demo'
+    r_call = core.run_server_tool("local_mcp", {
+        "action": "call", "server": "demo", "tool": "echo_note", "arguments": json.dumps({"text": "hello hark"})
+    })
+    assert r_call["status"] == "ok" and r_call["text"] == "ECHO: HELLO HARK"

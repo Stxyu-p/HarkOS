@@ -1262,6 +1262,31 @@ def play_music(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
     return {"status": mode if opened else "requested", "platform": "youtube", "query": query, "url": target}
 
 
+def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Standalone local MCP client: list configured stdio MCP servers/tools or call one."""
+    core = _core()
+    mcp_mod = core._mcp()
+    home = core._home()
+    action = str(args.get("action") or "list").strip().lower()
+    server = str(args.get("server") or "").strip()
+    if action == "list":
+        return mcp_mod.list_server_tools(server, home_dir=home)
+    if action == "call":
+        tool = str(args.get("tool") or "").strip()
+        raw_args = args.get("arguments")
+        if isinstance(raw_args, str) and raw_args.strip():
+            try:
+                parsed_args = json.loads(raw_args)
+            except ValueError:
+                return {"error": "arguments must be a valid JSON object."}
+        elif isinstance(raw_args, dict):
+            parsed_args = raw_args
+        else:
+            parsed_args = {}
+        return mcp_mod.call_server_tool(server, tool, parsed_args, home_dir=home)
+    return {"error": "action must be list or call."}
+
+
 def _register_builtin_desktop_tools() -> None:
     REGISTRY.register(ToolSpec(
         name="ask_web",
@@ -1359,6 +1384,26 @@ def _register_builtin_desktop_tools() -> None:
             "limit": {"type": "INTEGER", "description": "For what='ui', max UI elements to return (5-80, default 40)."},
         },
         handler=desktop_context,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="local_mcp",
+        label="Used local MCP",
+        setting="mcp_tools",
+        default_enabled=True,
+        async_reply=True,
+        description=(
+            "Use local stdio MCP servers configured in ~/.hark/mcp.json when running standalone. "
+            "action='list' (no server) lists servers; action='list' with server lists its tools; "
+            "action='call' runs one tool with JSON arguments."
+        ),
+        properties={
+            "action": {**_S, "enum": ["list", "call"], "description": "list or call."},
+            "server": {**_S, "description": "MCP server name from mcp.json."},
+            "tool": {**_S, "description": "Tool name (for action='call')."},
+            "arguments": {**_S, "description": "Tool arguments as a JSON object string."},
+        },
+        required=("action",),
+        handler=local_mcp,
     ))
     REGISTRY.register(ToolSpec(
         name="set_timer",
