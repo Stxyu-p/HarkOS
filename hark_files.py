@@ -340,26 +340,33 @@ def undo_project_file(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def capture_windows(out: Path, max_width: int) -> None:
-    """System.Drawing capture + downscale to JPEG (q=75): ~10x smaller than PNG, zero extra packages."""
-    script = f"""
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-$scale = [Math]::Min(1.0, {int(max_width)}.0 / $b.Width)
-$w = [int]($b.Width * $scale); $h = [int]($b.Height * $scale)
-$small = New-Object System.Drawing.Bitmap $w, $h
-$g2 = [System.Drawing.Graphics]::FromImage($small)
-$g2.InterpolationMode = 'HighQualityBicubic'
-$g2.DrawImage($bmp, 0, 0, $w, $h)
-$enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object {{ $_.MimeType -eq 'image/jpeg' }} | Select-Object -First 1
-$ep = New-Object System.Drawing.Imaging.EncoderParameters 1
-$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 75L
-$small.Save('{str(out).replace(chr(92), "/")}', $enc, $ep)
-"""
-    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                   check=True, timeout=20, stdin=subprocess.DEVNULL, capture_output=True)
+    """Capture primary screen to JPEG using PIL.ImageGrab or ffmpeg gdigrab (avoids PowerShell AMSI blocks)."""
+    try:
+        from PIL import ImageGrab  # type: ignore[import-not-found]
+        img = ImageGrab.grab()
+        if img.width > max_width:
+            ratio = max_width / float(img.width)
+            img = img.resize((int(max_width), max(1, int(img.height * ratio))))
+        img.convert("RGB").save(str(out), format="JPEG", quality=75)
+        return
+    except ImportError:
+        pass
+
+    ff = shutil.which("ffmpeg")
+    if ff:
+        subprocess.run(
+            [
+                ff, "-hide_banner", "-loglevel", "error",
+                "-f", "gdigrab", "-i", "desktop",
+                "-frames:v", "1",
+                "-vf", f"scale='min({int(max_width)},iw)':-2",
+                "-q:v", "5", "-y", str(out),
+            ],
+            check=True, timeout=10, stdin=subprocess.DEVNULL, capture_output=True,
+        )
+        return
+
+    raise RuntimeError("No Windows screenshot backend found (install ffmpeg or Pillow: pip install pillow).")
 
 
 def capture_screen(max_width: int = 1280) -> dict[str, Any]:
