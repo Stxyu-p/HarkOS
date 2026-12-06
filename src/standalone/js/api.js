@@ -1,0 +1,224 @@
+/* hark v3 — REST helper + SSE /stream subscriber with clean polling fallback */
+
+export const API_BASE = '/api/plugins/hark'
+
+export async function rest(path, init) {
+  const opts = Object.assign({ method: 'GET', headers: {} }, init || {})
+  if (opts.body && typeof opts.body !== 'string') {
+    opts.headers['Content-Type'] = 'application/json'
+    opts.body = JSON.stringify(opts.body)
+  }
+  const res = await fetch(API_BASE + path, opts)
+  const text = await res.text()
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    data = { detail: text }
+  }
+  if (!res.ok) {
+    const err = new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`)
+    err.status = res.status
+    err.data = data
+    throw err
+  }
+  return data
+}
+
+export const api = {
+  status: () => rest('/status'),
+  models: () => rest('/models'),
+  saveSettings: patch => rest('/settings', { method: 'POST', body: patch }),
+  ambient: () => rest('/ambient'),
+  approvals: () => rest('/approvals'),
+  answerApproval: (id, approve) =>
+    rest('/approvals/answer', {
+      method: 'POST',
+      body: { id, approve: Boolean(approve), source: 'ui_click' }
+    }),
+  missions: () => rest('/missions'),
+  startMission: goal => rest('/missions', { method: 'POST', body: { goal } }),
+  steerMission: (id, instruction) =>
+    rest(`/missions/${encodeURIComponent(id)}/steer`, { method: 'POST', body: { instruction } }),
+  cancelMission: id => rest(`/missions/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  rollbackMission: id => rest(`/missions/${encodeURIComponent(id)}/rollback`, { method: 'POST' }),
+  testBrain: cfg => rest('/brain/test', { method: 'POST', body: cfg }),
+  trinity: () => rest('/trinity'),
+  mcpList: () => rest('/mcp'),
+  mcpAdd: payload => rest('/mcp', { method: 'POST', body: payload }),
+  mcpDelete: name => rest(`/mcp/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  evolution: () => rest('/evolution'),
+  evolutionRollback: entryId =>
+    rest(`/evolution/rollback/${encodeURIComponent(entryId)}`, { method: 'POST' }),
+  dictateStatus: () => rest('/dictate/status'),
+  dictateToggle: mode => rest('/dictate/toggle', { method: 'POST', body: { mode } }),
+  dictateTranscribe: (audio_b64, mime, mode) =>
+    rest('/dictate/transcribe', { method: 'POST', body: { audio_b64, mime, mode } }),
+  dictateHistory: (q = '') => rest('/dictate/history' + (q ? `?q=${encodeURIComponent(q)}` : '')),
+  dictateDictionary: () => rest('/dictate/dictionary'),
+  dictateAddDict: (spoken, canonical) =>
+    rest('/dictate/dictionary', { method: 'POST', body: { spoken, canonical } }),
+  dictateDelDict: spoken => rest(`/dictate/dictionary/${encodeURIComponent(spoken)}`, { method: 'DELETE' }),
+  savePersona: payload => rest('/persona', { method: 'POST', body: payload }),
+  deletePersona: id => rest(`/persona/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  commands: since => rest(`/commands?since=${Number(since) || 0}`),
+  progress: since => rest(`/progress?since=${Number(since) || 0}`)
+}
+
+function parseJson(raw) {
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+export function createEventStream(handlers = {}) {
+  let es = null
+  let closed = false
+  let reconnectTimer = 0
+  let pollTimer = 0
+  let ambientTimer = 0
+  let backoffMs = 1500
+  let cmdSeq = 0
+  let progressSeq = 0
+
+  const emitState = connected => {
+    if (handlers.onState) handlers.onState(connected)
+  }
+
+  async function seedCursors() {
+    try {
+      const r = await api.commands(0)
+      if (r && typeof r.seq === 'number') cmdSeq = r.seq
+    } catch {}
+    try {
+      const p = await api.progress(0)
+      if (p && typeof p.seq === 'number') progressSeq = p.seq
+    } catch {}
+  }
+
+  async function pollOnce() {
+    if (closed || document.hidden) return
+    try {
+      const r = await api.commands(cmdSeq)
+      if (r && typeof r.seq === 'number') cmdSeq = r.seq
+      for (const item of (r && r.commands) || []) {
+        if (handlers.onCommand) handlers.onCommand(item)
+      }
+    } catch {}
+    try {
+      const p = await api.progress(progressSeq)
+      if (p && typeof p.seq === 'number') progressSeq = p.seq
+      const events = (p && (p.events || p.items)) || []
+      for (const ev of events) {
+        if (handlers.onProgress) handlers.onProgress(ev)
+      }
+    } catch {}
+  }
+
+  async function pollAmbient() {
+    if (closed || document.hidden) return
+    try {
+      const amb = await api.ambient()
+      if (amb && handlers.onAmbient) handlers.onAmbient(amb)
+    } catch {}
+    try {
+      const appr = await api.approvals()
+      if (appr && handlers.onApproval) handlers.onApproval(appr)
+    } catch {}
+  }
+
+  function startFallbackPolling() {
+    if (!pollTimer) pollTimer = window.setInterval(pollOnce, 600)
+    if (!ambientTimer) ambientTimer = window.setInterval(pollAmbient, 3000)
+  }
+
+  function stopFallbackPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = 0
+    }
+    if (ambientTimer) {
+      clearInterval(ambientTimer)
+      ambientTimer = 0
+    }
+  }
+
+  function connect() {
+    if (closed) return
+    if (typeof EventSource === 'undefined') {
+      emitState(false)
+      startFallbackPolling()
+      return
+    }
+    try {
+      es = new EventSource(API_BASE + '/stream')
+    } catch {
+      emitState(false)
+      startFallbackPolling()
+      return
+    }
+
+    es.onopen = () => {
+      backoffMs = 1500
+      emitState(true)
+      stopFallbackPolling()
+    }
+
+    es.addEventListener('progress', e => {
+      const d = parseJson(e.data)
+      if (!d) return
+      if (typeof d.seq === 'number' && d.seq > progressSeq) progressSeq = d.seq
+      if (handlers.onProgress) handlers.onProgress(d)
+    })
+
+    es.addEventListener('approval', e => {
+      const d = parseJson(e.data)
+      if (d && handlers.onApproval) handlers.onApproval(d)
+    })
+
+    es.addEventListener('command', e => {
+      const d = parseJson(e.data)
+      if (!d) return
+      if (typeof d.seq === 'number' && d.seq > cmdSeq) cmdSeq = d.seq
+      if (handlers.onCommand) handlers.onCommand(d)
+    })
+
+    es.addEventListener('ambient', e => {
+      const d = parseJson(e.data)
+      if (d && handlers.onAmbient) handlers.onAmbient(d)
+    })
+
+    es.onerror = () => {
+      emitState(false)
+      if (es) {
+        es.close()
+        es = null
+      }
+      startFallbackPolling()
+      if (!closed && !reconnectTimer) {
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = 0
+          backoffMs = Math.min(15000, backoffMs * 1.6)
+          connect()
+        }, backoffMs)
+      }
+    }
+  }
+
+  seedCursors().finally(() => {
+    pollAmbient()
+    connect()
+  })
+
+  return {
+    refreshNow: () => pollAmbient(),
+    close: () => {
+      closed = true
+      stopFallbackPolling()
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      if (es) es.close()
+    }
+  }
+}

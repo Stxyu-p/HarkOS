@@ -339,9 +339,9 @@ def test_evolution_incidents_and_antijunk_dictionary(tmp_path: Path):
     assert dct["phonetic_map"]["เม็มคอร์"] == "MemCore"
 
     # Explicit user fix promotes immediately on 1st call
-    a1 = evo.learn_alias("เปิดโฟลเดอร์ฮาร์ค", r"C:\Users\gugmn\Workspace\hark", explicit_fix=True)
+    a1 = evo.learn_alias("เปิดโฟลเดอร์ฮาร์ค", r"C:\Users\dev\Workspace\hark", explicit_fix=True)
     assert a1["promoted"] is True
-    assert evo.load_dictionary()["aliases"]["เปิดโฟลเดอร์ฮาร์ค"] == r"C:\Users\gugmn\Workspace\hark"
+    assert evo.load_dictionary()["aliases"]["เปิดโฟลเดอร์ฮาร์ค"] == r"C:\Users\dev\Workspace\hark"
 
 
 def test_evolution_verified_tier4_patch_pipeline_and_rollback(tmp_path: Path):

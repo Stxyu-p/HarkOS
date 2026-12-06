@@ -256,6 +256,7 @@ function harkStore(env) {
     pausedUntil: 0,
     modelSpeaking: false,
     userSpeaking: false,
+    interactionStatus: 'IDLE',
     model: '',
     voice: '',
     persona: '',
@@ -399,7 +400,7 @@ function createGeminiLiveEngine(env) {
   wire.scheduleNotices = delay => link.scheduleNotices(delay)
   wire.mcpBrief = tools.mcpBrief
   wire.runTool = call => runTool(call)
-  wire.answerEdit = choice => answerEdit(choice)
+  wire.answerEdit = (choice, source) => answerEdit(choice, source)
   wire.enqueueTool = call => enqueueTool(call)
   wire.cancelQueuedTool = id => cancelQueuedTool(id)
   wire.clearToolQueue = () => clearToolQueue()
@@ -417,7 +418,7 @@ function createGeminiLiveEngine(env) {
     stopTracking()
     teardown()
     dropApproval()
-    set({ phase: 'error', error: message, modelSpeaking: false, userSpeaking: false })
+    set({ phase: 'error', error: message, modelSpeaking: false, userSpeaking: false, interactionStatus: 'IDLE' })
   }
 
   function teardown() {
@@ -440,6 +441,7 @@ function createGeminiLiveEngine(env) {
       error: '',
       muted: false,
       pausedUntil: 0,
+      interactionStatus: 'IDLE',
       startedAt: harkNow(),
       transcript: before,
       activity: [],
@@ -527,18 +529,24 @@ function createGeminiLiveEngine(env) {
     void env.rest('/journal/note', { method: 'POST', body: { asked, running } }).catch(() => undefined)
   }
 
-  // One parked file edit waits on screen; only the user's click decides it.
-  async function answerEdit(choice) {
+  // One parked file edit waits on screen; Tier 4 / click_only items require explicit UI click.
+  async function answerEdit(choice, source) {
     const pending = state.editApproval
 
     if (!pending) {
       return
     }
 
+    const resolvedSource = source === 'voice' ? 'voice' : 'ui_click'
+    // HARD INVARIANT: Tier 4 / click_only edits MUST NEVER be answered by voice.
+    if ((pending.click_only === true || Number(pending.tier) >= 4) && resolvedSource !== 'ui_click') {
+      return
+    }
+
     set({ editApproval: null })
     try {
       const out = await env.rest('/edit/answer', {
-        method: 'POST', body: { id: pending.id, approve: choice === 'approve' }
+        method: 'POST', body: { id: pending.id, approve: choice === 'approve', source: resolvedSource }
       })
       const said = out && out.status === 'applied'
         ? `The user approved the change to ${pending.path}; it is written.`
@@ -564,7 +572,7 @@ function createGeminiLiveEngine(env) {
     stopTracking()
     teardown()
     dropApproval()
-    set({ phase: 'idle', modelSpeaking: false, userSpeaking: false })
+    set({ phase: 'idle', modelSpeaking: false, userSpeaking: false, interactionStatus: 'IDLE' })
   }
 
   function setMuted(muted) {
@@ -628,8 +636,8 @@ function createGeminiLiveEngine(env) {
     levels,
     visual,
     cancelHermes: () => CLIENT_TOOLS.cancel_hermes(),
-    answerEdit: choice => answerEdit(choice),
-    answerApproval,
+    answerEdit: (choice, source) => answerEdit(choice, source),
+    answerApproval: (choice, source) => answerApproval(choice, source),
     gestureAnswered,
     _test: {
       syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,

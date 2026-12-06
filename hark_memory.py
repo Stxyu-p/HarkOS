@@ -36,7 +36,7 @@ def active_memory_provider_name() -> str:
 
 
 def builtin_memory(query: str) -> list[str]:
-    words = {w for w in re.findall(r"[a-z0-9]{3,}", query.lower())}
+    words = {w for w in re.findall(r"[\u0E00-\u0E7F]{2,}|[a-z0-9]{3,}", query.lower())}
     hits: list[str] = []
     for fname in ("USER.md", "MEMORY.md"):
         path = _core()._home() / "memories" / fname
@@ -49,6 +49,83 @@ def builtin_memory(query: str) -> list[str]:
             if not words or any(w in low for w in words):
                 hits.append(entry[:800])
     return hits[:12]
+
+
+def _ensure_pkg_path() -> None:
+    root = str(Path(__file__).resolve().parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
+def _continuity_store_path() -> Path:
+    core = _core()
+    home = Path(core._home())
+    if core._host().is_standalone():
+        return home / "sessions.jsonl"
+    return home / "hark" / "sessions.jsonl"
+
+
+def continuity_store():
+    """Return a CallContinuityStore scoped to the active profile/standalone home."""
+    _ensure_pkg_path()
+    from hark.agent.continuity import CallContinuityStore
+    return CallContinuityStore(store_path=_continuity_store_path())
+
+
+def recent_call_digests(limit: int = 3) -> list[dict[str, Any]]:
+    try:
+        return continuity_store().recent_digests(limit=limit)
+    except Exception:
+        return []
+
+
+def build_continuity_context(limit: int = 3) -> str:
+    try:
+        core = _core()
+        mode = core._host().mode()
+        return continuity_store().build_call_context(limit=limit, mode=mode)
+    except Exception:
+        return ""
+
+
+def _personal_phonetic_map() -> dict[str, str]:
+    """Load personal Thai/English phonetic dictionary & aliases for MemCore query expansion."""
+    try:
+        core = _core()
+        home = Path(core._home())
+        candidates = [home / "dictionary.json", home / "hark" / "dictionary.json"]
+        merged: dict[str, str] = {}
+        for path in candidates:
+            if not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for bucket in ("phonetic_map", "aliases"):
+                    sub = data.get(bucket)
+                    if isinstance(sub, dict):
+                        for k, v in sub.items():
+                            ks, vs = str(k or "").strip(), str(v or "").strip()
+                            if ks and vs:
+                                merged[ks] = vs
+        return merged
+    except Exception:
+        return {}
+
+
+def expand_memory_query(query: str) -> str:
+    """Expand Thai phonetic aliases before searching MemCore."""
+    base = str(query or "").strip()
+    if not base:
+        return base
+    pmap = _personal_phonetic_map()
+    if not pmap:
+        return base
+    try:
+        _ensure_pkg_path()
+        from hark.plugins.trinity import expand_phonetic_query
+        return expand_phonetic_query(base, pmap)
+    except Exception:
+        return base
 
 
 def effective_memory_provider() -> str:
@@ -189,11 +266,12 @@ def memcore_search(query: str, limit: int = 5, project: str = "") -> Optional[li
     """Matching memories straight from the profile's memcore store, or None when it is unavailable."""
     core = _core()
     project = project or str(core.load_settings().get("memory_project") or "default")
-    key = (project, query.strip().lower())
+    expanded = expand_memory_query(query)
+    key = (project, expanded.strip().lower())
     hit = _MEMCORE_CACHE.get(key)
     if hit and time.time() - hit[0] < _MEMCORE_TTL:
         return hit[1]
-    done = core._memcore_cli("search", query, "--project", project, "--limit", str(limit))
+    done = core._memcore_cli("search", expanded, "--project", project, "--limit", str(limit))
     if done is None:
         return None
     if done.returncode != 0:
@@ -275,6 +353,17 @@ def journal_note(payload: dict[str, Any]) -> dict[str, Any]:
     if running:
         bits.append("still running " + " | ".join(running))
     text = f"hark call {_dt.datetime.now().astimezone():%Y-%m-%d %H:%M} — " + "; ".join(bits)
+    # Persist a never-expiring Call Digest in CallContinuityStore alongside MemCore journal.
+    try:
+        continuity_store().record_digest(
+            summary=str(payload.get("summary") or "; ".join(bits))[:1200],
+            open_tasks=running,
+            files_touched=[str(x)[:200] for x in (payload.get("files_touched") or []) if str(x).strip()][:12],
+            tools_used=[str(x)[:80] for x in (payload.get("tools_used") or []) if str(x).strip()][:12],
+            mode=core._host().mode(),
+        )
+    except Exception:
+        pass
     project = str(settings.get("journal_project") or "hark")
     ensure_project(project)
     done = core._memcore_cli("remember", text, "--project", project, "--type", "note")

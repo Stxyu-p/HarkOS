@@ -46,7 +46,14 @@ _SPECIAL_VK = {
     **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
 
-VALID_COMMANDS = frozenset({"toggle_call", "toggle_mute", "start_call", "stop_call"})
+VALID_COMMANDS = frozenset({
+    "toggle_call",
+    "toggle_mute",
+    "start_call",
+    "stop_call",
+    "toggle_dictate",
+    "toggle_translate",
+})
 
 
 def parse_hotkey(spec: str) -> tuple[int, int]:

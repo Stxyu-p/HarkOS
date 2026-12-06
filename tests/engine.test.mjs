@@ -595,7 +595,7 @@ test('a file edit is approved by voice, once, by the whole answer', async () => 
   say('approve')
   await new Promise(resolve => setTimeout(resolve, 900))
   assert.equal(state.editApproval, null)
-  assert.deepEqual(t.editAnswers.at(-1), { id: 'e1', approve: true })
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e1', approve: true, source: 'voice' })
   await t.engine.stop()
 })
 
@@ -609,7 +609,7 @@ test('a file edit waits on screen, and the click is what applies it', async () =
   assert.equal(t.engine.snapshot().editApproval.after, 'moon')
   await t.engine.answerEdit('approve')
   assert.equal(state.editApproval, null, 'the card goes away once answered')
-  assert.deepEqual(t.editAnswers.at(-1), { id: 'e1', approve: true })
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e1', approve: true, source: 'ui_click' })
   await t.engine.stop()
 })
 
@@ -1491,6 +1491,210 @@ test('approval polling comes back on the next call in the same engine', async ()
 
   const job = t.engine.snapshot().jobs.at(-1)
   assert.equal(job.approval && job.approval.id, 'b2', 'the second call did not poll for approvals')
+  await t.engine.stop()
+})
+
+test('v3 canonical tool names each map to a fitting orb symbol', () => {
+  const { harkSymbolFor, harkSample } = loadEngine()
+  const expected = {
+    screen: 'screen',
+    act: 'pointer',
+    files: 'file',
+    shell: 'terminal',
+    mission: 'agent',
+    web: 'web',
+    memory: 'memory',
+    plugin: 'mcp',
+    evolve: 'skill',
+    dictate: 'audio'
+  }
+  for (const [name, symbol] of Object.entries(expected)) {
+    assert.equal(harkSymbolFor(name), symbol, `v3 tool ${name}`)
+    assert.equal(harkSample(symbol, 44).length, 44)
+  }
+})
+
+test('Living Orb renders all 4 skins, liquid RGB transitions, cursor parallax, and tier4 double halo', () => {
+  const { harkCreateOrb } = loadEngine()
+  const skins = ['obsidian-mist', 'liquid-aurora', 'acoustic-rings', 'constellation']
+  const moods = ['idle', 'listening', 'speaking', 'thinking', 'dictate', 'tier4', 'muted', 'error']
+
+  for (const skin of skins) {
+    const orb = harkCreateOrb()
+    let fills = 0
+    let strokes = 0
+    let ellipses = 0
+    const colors = new Set()
+    const g = {
+      clearRect() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {},
+      ellipse() { ellipses += 1 },
+      fill() { fills += 1; if (typeof g.fillStyle === 'string') colors.add(g.fillStyle) },
+      stroke() { strokes += 1 },
+      createRadialGradient() { return { addColorStop() {} } },
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1
+    }
+    let now = 0
+    for (const mood of moods) {
+      for (let i = 0; i < 6; i += 1) {
+        now += 16.67
+        orb.draw(g, 280, {
+          input: mood === 'listening' ? 0.55 : 0.05,
+          output: mood === 'speaking' ? 0.6 : 0.05,
+          phase: mood === 'error' ? 'error' : 'live',
+          working: mood === 'thinking',
+          tools: mood === 'thinking' ? 2 : 0,
+          names: ['mission', 'files'],
+          skin,
+          mood,
+          theme: i % 2 === 0 ? 'dark' : 'light',
+          pointerX: 0.45,
+          pointerY: -0.35,
+          color: '#e4e7ee',
+          reduced: false,
+          now
+        })
+      }
+    }
+    assert.ok(fills > 0, `${skin} draws filled geometry`)
+    assert.ok(colors.size > 3, `${skin} performs smooth RGB color transitions`)
+    if (skin !== 'obsidian-mist') {
+      assert.ok(strokes > 0, `${skin} draws strokes`)
+    }
+    assert.ok(ellipses >= 2, `${skin} renders tier4 double halo / ripples`)
+  }
+
+  // Verify liquid RGB transition does not snap in 1 frame.
+  const orbLerp = harkCreateOrb()
+  const sampled = []
+  const gMin = {
+    clearRect() {},
+    beginPath() {},
+    arc() {},
+    fill() { sampled.push(gMin.fillStyle) },
+    globalAlpha: 1,
+    fillStyle: ''
+  }
+  orbLerp.draw(gMin, 280, { input: 0, output: 0, phase: 'idle', working: false, tools: 0, names: [], color: '#e4e7ee', mood: 'idle', now: 0 })
+  const firstColor = sampled.at(-1)
+  sampled.length = 0
+  orbLerp.draw(gMin, 280, { input: 0, output: 0, phase: 'error', working: false, tools: 0, names: [], color: '#e4e7ee', mood: 'error', now: 16.67 })
+  const nextColor = sampled.at(-1)
+  assert.notEqual(nextColor, firstColor, 'color starts moving smoothly on mood change')
+  assert.notEqual(nextColor, 'rgb(242,108,114)', 'color lerps smoothly instead of snapping in 1 frame')
+})
+
+test('Tier 4 / click_only edit strictly ignores voice approval and only accepts ui_click', async () => {
+  installBrowserFakes()
+  const t = makeEngine({ voiceApproval: true })
+  await t.engine.start({})
+  await tick(5)
+  const { state, listenForApproval } = t.engine._test
+
+  const say = text => {
+    state.transcript.push({ id: `u-${text}-${Math.random()}`, role: 'user', text, ts: 0, final: true })
+    listenForApproval()
+  }
+
+  // Case 1: tier >= 4
+  state.editApproval = { id: 'e-t4', path: 'hark_core.py', op: 'replace', line: 10, before: 'a', after: 'b', tier: 4 }
+  say('approve')
+  await new Promise(resolve => setTimeout(resolve, 750))
+  assert.equal(state.editApproval && state.editApproval.id, 'e-t4', 'voice approve must be ignored for tier 4 edit')
+  assert.equal(t.editAnswers.length, 0)
+
+  say('deny')
+  await new Promise(resolve => setTimeout(resolve, 750))
+  assert.equal(state.editApproval && state.editApproval.id, 'e-t4', 'voice deny must also be ignored for tier 4 edit')
+  assert.equal(t.editAnswers.length, 0)
+
+  // Direct voice-sourced answerEdit must also be blocked (defense in depth).
+  await t.engine.answerEdit('approve', 'voice')
+  assert.equal(state.editApproval && state.editApproval.id, 'e-t4', 'direct voice source rejected for tier 4 edit')
+  assert.equal(t.editAnswers.length, 0)
+
+  // Explicit ui_click succeeds.
+  await t.engine.answerEdit('approve', 'ui_click')
+  assert.equal(state.editApproval, null)
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e-t4', approve: true, source: 'ui_click' })
+
+  // Case 2: click_only === true (even with lower tier)
+  state.editApproval = { id: 'e-co', path: 'secret.txt', op: 'replace', line: 1, before: 'x', after: 'y', tier: 2, click_only: true }
+  say('ตกลง')
+  await new Promise(resolve => setTimeout(resolve, 750))
+  assert.equal(state.editApproval && state.editApproval.id, 'e-co', 'Thai voice approve ignored when click_only is true')
+  assert.equal(t.editAnswers.length, 1)
+
+  await t.engine.answerEdit('deny', 'ui_click')
+  assert.equal(state.editApproval, null)
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e-co', approve: false, source: 'ui_click' })
+  await t.engine.stop()
+})
+
+test('Tier 4 / click_only delegation approval strictly ignores voice and sends click-only notice', async () => {
+  installBrowserFakes()
+  const gateway = fakeGateway()
+  const t = makeEngine({ gateway, voiceApproval: true })
+  await t.engine.start({})
+  await tick(5)
+  const { state, syncApproval, listenForApproval, flushNotices } = t.engine._test
+  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'delete production data', toolCount: 0 }
+
+  syncApproval([{ request_id: 'a-t4', command: 'rm -rf /data', description: 'destructive delete', tier: 4, click_only: true }])
+  assert.equal(state.delegation.approval.id, 'a-t4')
+  assert.equal(state.delegation.approval.click_only, true)
+  assert.equal(state.delegation.approval.tier, 4)
+
+  flushNotices()
+  await tick(20)
+  const notices = t.sockets().flatMap(s => s.sent).map(f => JSON.stringify(f)).join(' ')
+  assert.doesNotMatch(notices, /say approve or deny/, 'Tier 4 notice must never advertise voice approval')
+  assert.match(notices, /Tier 4 click-only/)
+
+  state.transcript.push({ id: 'u1', role: 'user', text: 'approve', ts: 0, final: true })
+  listenForApproval()
+  await new Promise(r => setTimeout(r, 750))
+  assert.equal(state.delegation.approval && state.delegation.approval.id, 'a-t4', 'voice approval ignored on Tier 4 delegation')
+  assert.equal(gateway.calls.filter(c => c.method === 'approval.respond').length, 0)
+
+  // Defense in depth: direct answerApproval with source 'voice' is also rejected.
+  await t.engine.answerApproval('once', 'voice')
+  assert.equal(state.delegation.approval && state.delegation.approval.id, 'a-t4')
+  assert.equal(gateway.calls.filter(c => c.method === 'approval.respond').length, 0)
+
+  // Explicit ui_click succeeds and tags source: 'ui_click'.
+  await t.engine.answerApproval('once', 'ui_click')
+  assert.equal(state.delegation.approval, null)
+  const respond = gateway.calls.find(c => c.method === 'approval.respond')
+  assert.ok(respond)
+  assert.equal(respond.params.choice, 'once')
+  assert.equal(respond.params.source, 'ui_click')
+  await t.engine.stop()
+})
+
+test('interactionStatus IN_PROGRESS and IDLE track turn state without breaking Live sessions', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  assert.equal(t.engine.snapshot().interactionStatus, 'IDLE')
+
+  s.serve({ interactionStatus: 'IN_PROGRESS' })
+  assert.equal(t.engine.snapshot().interactionStatus, 'IN_PROGRESS')
+  t.engine._test.queueNotice('[Hermes update] Background step finished.')
+  await tick(600)
+  assert.ok(!s.sent.some(f => /Background step finished/.test((f.realtimeInput || {}).text || '')), 'notice waits while interactionStatus is IN_PROGRESS')
+
+  s.serve({ serverContent: { interactionStatus: { status: 'IDLE' } } })
+  assert.equal(t.engine.snapshot().interactionStatus, 'IDLE')
+  await tick(500)
+  assert.ok(s.sent.some(f => /Background step finished/.test((f.realtimeInput || {}).text || '')), 'notice flushes once interactionStatus returns to IDLE')
   await t.engine.stop()
 })
 

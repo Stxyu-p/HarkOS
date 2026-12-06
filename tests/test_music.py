@@ -1,4 +1,4 @@
-"""YouTube resolution + play_music must actually play, not silently open a search page."""
+"""YouTube resolution + desktop_open(kind='music') must actually play, not silently open a search page."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def test_play_music_opens_watch_url_when_found(monkeypatch):
     opened = []
     monkeypatch.setattr(t, "_open_browser_url", lambda url: (opened.append(url), True)[1])
 
-    res = t.play_music({"query": "Shape of You"})
+    res = t.desktop_open({"kind": "music", "target": "Shape of You"})
     assert res["status"] == "playing"
     assert opened == ["https://www.youtube.com/watch?v=JGwWNGJdvx8"]
 
@@ -69,7 +69,7 @@ def test_play_music_falls_back_to_search_only_when_nothing_resolves(monkeypatch)
     monkeypatch.setattr(t, "_resolve_youtube_video_id", lambda q: None)
     monkeypatch.setattr(t, "_open_browser_url", lambda url: True)
 
-    res = t.play_music({"query": "zzz no such song"})
+    res = t.desktop_open({"kind": "music", "target": "zzz no such song"})
     assert res["status"] == "search" and "results?search_query=" in res["url"]
 
 

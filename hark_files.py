@@ -369,11 +369,25 @@ def capture_windows(out: Path, max_width: int) -> None:
     raise RuntimeError("No Windows screenshot backend found (install ffmpeg or Pillow: pip install pillow).")
 
 
-def capture_screen(max_width: int = 1280) -> dict[str, Any]:
-    """One screenshot of the main display, as JPEG/PNG base64, when visual context is needed."""
+def capture_screen(max_width: int = 1280, mode: Optional[str] = None) -> dict[str, Any]:
+    """One screenshot of the main display (or smart-cropped window/cursor/desktop), as base64."""
     core = _core()
     if not core.load_settings().get("screen_look", False):
         return {"error": "Looking at the screen is off. The user can turn it on in hark settings."}
+    if mode is not None:
+        crop_mode = str(mode or "window").strip().lower()
+        if crop_mode not in ("window", "cursor", "desktop"):
+            return {"error": "mode must be window, cursor, or desktop."}
+        try:
+            root = str(Path(__file__).resolve().parent)
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            from hark.tools.vision import capture_smart
+            res = capture_smart(mode=crop_mode, max_width=max_width)
+            res.setdefault("max_width", max_width)
+            return res
+        except Exception as exc:
+            return {"error": f"Could not capture the screen: {exc}"}
     tmp = Path(tempfile.mkdtemp(prefix="hark-look-"))
     out = tmp / "screen.jpg"
     mime = "image/jpeg"

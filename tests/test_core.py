@@ -660,8 +660,14 @@ def test_every_writable_setting_has_a_field_on_the_screen(home, core):
     engine = "".join(p.read_text(encoding="utf-8") for p in sorted(engine_dir.glob("*.js")))
     block = engine[engine.index("function harkSettingsSections"):engine.index("function harkClip")]
     shown = set(_re.findall(r"key: '([a-z_]+)'", block))
-    # These are chosen on the stage itself or in the persona editor, not in the sections.
-    elsewhere = {"model", "voice", "persona", "custom_instructions", "custom_personas"}
+    # These are chosen on the stage, persona editor, or v3 Standalone Settings Studio.
+    elsewhere = {
+        "model", "voice", "persona", "custom_instructions", "custom_personas",
+        "brain_mode", "brain_base_url", "brain_model", "brain_api_key", "brain_api_key_env",
+        "fs_access_mode", "orb_skin", "auto_vision", "vision_crop",
+        "trinity_memcore", "trinity_skill_proof", "trinity_trimtok",
+        "persona_warmth", "persona_pushback", "persona_verbosity", "persona_playfulness",
+    }
     missing = set(core.WRITABLE) - shown - elsewhere
     assert not missing, f"settings with no field on the screen: {sorted(missing)}"
     assert not shown - set(core.WRITABLE), f"fields for keys the backend would refuse: {sorted(shown - set(core.WRITABLE))}"

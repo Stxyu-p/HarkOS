@@ -213,6 +213,7 @@ function harkSettingsModel(status) {
     fileEdits: settings.file_edits !== false,
     screenLook: settings.screen_look === true,
     adaptiveEndpointing: settings.adaptive_endpointing !== false,
+    orbSkin: settings.orb_skin || 'obsidian-mist',
     line: memory
       ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
       : 'Settings · restart the gateway to load this screen'
@@ -249,6 +250,15 @@ function harkSettingsSections(status) {
           {
             key: 'turn_detection', kind: 'select', label: 'Turn taking', value: s.turn_detection || 'balanced',
             choices: [{ id: 'patient', label: 'Patient' }, { id: 'balanced', label: 'Balanced' }, { id: 'snappy', label: 'Snappy' }]
+          },
+          {
+            key: 'orb_skin', kind: 'select', label: 'Orb skin', value: s.orb_skin || 'obsidian-mist',
+            choices: [
+              { id: 'obsidian-mist', label: 'Obsidian Mist' },
+              { id: 'liquid-aurora', label: 'Liquid Aurora' },
+              { id: 'acoustic-rings', label: 'Acoustic Rings' },
+              { id: 'constellation', label: 'Constellation' }
+            ]
           }
         ]
       },
@@ -491,15 +501,15 @@ const GL_SYMBOLS = {
 
 // First match wins, so the more specific names come first.
 const GL_TOOL_SYMBOLS = [
-  ['mcp', /mcp|connection/],
+  ['mcp', /mcp|connection|plugin/],
   ['calendar', /calendar|reminder/],
   ['clock', /alarm|cron|schedule|timer/],
   ['phone', /mobile|phone/],
   ['home', /^ha_|home/],
   ['board', /kanban/],
   ['todo', /todo|task_list/],
-  ['agent', /delegate|subagent|agent/],
-  ['skill', /skill|catalog/],
+  ['agent', /delegate|subagent|agent|mission/],
+  ['skill', /skill|catalog|evolve/],
   ['memory', /memory|recall|session_search/],
   ['question', /clarify/],
   ['message', /message|discord|^yb_|slack|telegram|whatsapp|email|comment|send_/],
@@ -507,17 +517,117 @@ const GL_TOOL_SYMBOLS = [
   ['video', /video/],
   ['eye', /vision/],
   ['image', /image/],
-  ['audio', /speech|tts|audio|transcri/],
-  ['pointer', /computer_use|gui_tour/],
+  ['audio', /speech|tts|audio|transcri|dictate/],
+  ['pointer', /computer_use|gui_tour|(^|_)act($|_)/],
   ['browser', /browser/],
   ['web', /web|fetch|http/],
   ['search', /search|grep|find/],
   ['terminal', /terminal|shell|bash|process/],
   ['code', /execute_code|python|code/],
-  ['screen', /desktop|window|pane|preview|theme|tip/],
+  ['screen', /desktop|window|pane|preview|theme|tip|screen/],
   ['edit', /patch|edit|write/],
   ['file', /file|(^|_)read/]
 ]
+
+const GL_ORB_SKINS = ['obsidian-mist', 'liquid-aurora', 'acoustic-rings', 'constellation']
+
+const GL_ORB_PALETTES = {
+  dark: {
+    idle: { front: [232, 236, 244], back: [74, 86, 128], glow: [180, 194, 228] },
+    listening: { front: [246, 206, 128], back: [224, 126, 98], glow: [244, 184, 108] },
+    speaking: { front: [106, 232, 182], back: [124, 224, 244], glow: [92, 228, 198] },
+    thinking: { front: [148, 152, 250], back: [52, 92, 212], glow: [114, 132, 246] },
+    dictate: { front: [94, 236, 212], back: [34, 148, 144], glow: [78, 228, 206] },
+    tier4: { front: [248, 196, 86], back: [186, 118, 36], glow: [245, 178, 64] },
+    muted: { front: [212, 172, 98], back: [110, 96, 76], glow: [188, 150, 86] },
+    error: { front: [242, 108, 114], back: [166, 46, 62], glow: [235, 88, 98] }
+  },
+  light: {
+    idle: { front: [26, 29, 36], back: [112, 124, 146], glow: [72, 84, 110] },
+    listening: { front: [196, 134, 28], back: [188, 86, 56], glow: [212, 144, 44] },
+    speaking: { front: [18, 152, 108], back: [26, 148, 178], glow: [24, 164, 128] },
+    thinking: { front: [88, 82, 204], back: [36, 68, 178], glow: [76, 86, 214] },
+    dictate: { front: [14, 148, 132], back: [22, 108, 112], glow: [22, 156, 142] },
+    tier4: { front: [194, 124, 18], back: [146, 84, 18], glow: [202, 132, 24] },
+    muted: { front: [148, 114, 52], back: [102, 92, 78], glow: [142, 110, 56] },
+    error: { front: [204, 48, 58], back: [142, 28, 42], glow: [208, 56, 66] }
+  }
+}
+
+function harkParseRgb(str) {
+  const s = String(str || '').trim()
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s)
+  if (hex) {
+    const h = hex[1]
+    if (h.length === 3) {
+      return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)]
+    }
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s)
+  if (rgb) {
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
+  }
+  return null
+}
+
+function harkIsLightTheme(s) {
+  if (s && (s.theme === 'light' || s.light === true)) {
+    return true
+  }
+  if (s && (s.theme === 'dark' || s.light === false)) {
+    return false
+  }
+  if (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === 'light') {
+    return true
+  }
+  const parsed = harkParseRgb(s && s.color)
+  if (parsed) {
+    const lum = (0.2126 * parsed[0] + 0.7152 * parsed[1] + 0.0722 * parsed[2]) / 255
+    return lum < 0.22
+  }
+  return false
+}
+
+function harkRgb(c, a) {
+  const r = Math.max(0, Math.min(255, Math.round(c[0])))
+  const g = Math.max(0, Math.min(255, Math.round(c[1])))
+  const b = Math.max(0, Math.min(255, Math.round(c[2])))
+  return a === undefined ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${a})`
+}
+
+function harkMixRgb(back, front, f) {
+  const k = f <= 0 ? 0 : f >= 1 ? 1 : f
+  const r = Math.round(back[0] + (front[0] - back[0]) * k)
+  const g = Math.round(back[1] + (front[1] - back[1]) * k)
+  const b = Math.round(back[2] + (front[2] - back[2]) * k)
+  return `rgb(${r},${g},${b})`
+}
+
+function harkStrokeCircle(g, cx, cy, r) {
+  if (r <= 0) {
+    return
+  }
+  g.beginPath()
+  if (typeof g.ellipse === 'function') {
+    g.ellipse(cx, cy, r, r, 0, 0, GL_TAU)
+  } else if (typeof g.moveTo === 'function' && typeof g.lineTo === 'function') {
+    const segs = 36
+    for (let i = 0; i <= segs; i += 1) {
+      const a = (i / segs) * GL_TAU
+      const x = cx + Math.cos(a) * r
+      const y = cy + Math.sin(a) * r
+      if (i === 0) {
+        g.moveTo(x, y)
+      } else {
+        g.lineTo(x, y)
+      }
+    }
+  } else {
+    return
+  }
+  g.stroke()
+}
 
 function harkSymbolFor(name) {
   const n = String(name || '').toLowerCase()
@@ -668,6 +778,7 @@ function harkCreateOrb() {
   const LANDS = 2.4 // seconds until a symbol has opened
   let dots = []
   let plan = { carry: 0, echo: 0, rim: 0, core: 0 }
+  let lastSmall = null
   let clock = 0
   let t = 0
   let sphereTurn = 0
@@ -675,6 +786,14 @@ function harkCreateOrb() {
   let morph = 0
   let mic = 0
   let voice = 0
+  let ptrX = 0
+  let ptrY = 0
+  let curFront = null
+  let curBack = null
+  let curGlow = null
+  let prevMood = 'idle'
+  let ripples = []
+  let lastRippleAt = -9
   let seen = 0
   let slots = []
   let active = 0
@@ -689,6 +808,7 @@ function harkCreateOrb() {
   let seat = 0 // the rider's place on the ring when the trip began; swaps mustn't move the ball
 
   function layout(small) {
+    lastSmall = small
     plan = small ? { carry: 30, echo: 12, rim: 6, core: 60 } : { carry: 132, echo: 44, rim: 22, core: 520 }
     const count = plan.carry + (plan.echo + plan.rim) * NODES + plan.core
     carryCells = harkSample('ring', plan.carry)
@@ -883,11 +1003,251 @@ function harkCreateOrb() {
     }
   }
 
-  // `s` is { input, output, phase, working, tools, names, color, reduced, now }; `now` is the
+  function resolveMood(s, live) {
+    const explicit = s && s.mood
+    if (explicit && GL_ORB_PALETTES.dark[explicit]) {
+      return explicit
+    }
+    if (s && s.phase === 'error') {
+      return 'error'
+    }
+    if (s && s.muted) {
+      return 'muted'
+    }
+    if (s && s.working) {
+      return 'thinking'
+    }
+    if ((s && s.modelSpeaking) || (live && voice > 0.12)) {
+      return 'speaking'
+    }
+    if ((s && s.userSpeaking) || (live && mic > 0.14)) {
+      return 'listening'
+    }
+    return 'idle'
+  }
+
+  function spawnRipple(r0, speed, rgb) {
+    if (ripples.length >= 5) {
+      ripples.shift()
+    }
+    ripples.push({ r0, age: 0, speed, rgb: rgb.slice() })
+    lastRippleAt = t
+  }
+
+  function drawHalosAndRipples(g, c, radius, unit, mood, reduced, canStroke) {
+    if (!canStroke) {
+      return
+    }
+    // Expanding acoustic & state ripples (respects reduced motion).
+    if (!reduced && ripples.length) {
+      for (let i = 0; i < ripples.length; i += 1) {
+        const rp = ripples[i]
+        const fade = (1 - rp.age) * (1 - rp.age)
+        if (fade <= 0.01) {
+          continue
+        }
+        g.strokeStyle = harkRgb(rp.rgb)
+        g.lineWidth = Math.max(0.6, 1.15 * unit * (1 - rp.age * 0.4))
+        g.globalAlpha = 0.28 * fade
+        harkStrokeCircle(g, c, c, rp.r0 + rp.age * radius * 0.62)
+      }
+    }
+    // Calm pulsing amber-gold double halo ring for Tier 4 click-only lock.
+    if (mood === 'tier4') {
+      const pulse = reduced ? 0 : 0.5 + 0.5 * Math.sin(t * 2.6)
+      g.strokeStyle = harkRgb(curFront)
+      g.lineWidth = Math.max(0.9, 1.4 * unit)
+      g.globalAlpha = 0.34 + pulse * 0.24
+      harkStrokeCircle(g, c, c, radius * (1.16 + pulse * 0.035))
+      g.strokeStyle = harkRgb(curGlow)
+      g.lineWidth = Math.max(0.6, 0.85 * unit)
+      g.globalAlpha = 0.18 + (1 - pulse) * 0.18
+      harkStrokeCircle(g, c, c, radius * (1.28 + (1 - pulse) * 0.04))
+    }
+  }
+
+  function drawCoreAura(g, c, radius, alphaScale) {
+    if (typeof g.createRadialGradient !== 'function' || radius < 20 || alphaScale <= 0.02) {
+      return
+    }
+    const grad = g.createRadialGradient(c, c, radius * 0.06, c, c, radius * 1.18)
+    grad.addColorStop(0, harkRgb(curGlow, 0.22 * alphaScale))
+    grad.addColorStop(0.55, harkRgb(curBack, 0.08 * alphaScale))
+    grad.addColorStop(1, harkRgb(curBack, 0))
+    g.globalAlpha = 1
+    g.fillStyle = grad
+    g.beginPath()
+    if (typeof g.ellipse === 'function') {
+      g.ellipse(c, c, radius * 1.18, radius * 1.18, 0, 0, GL_TAU)
+      g.fill()
+    }
+  }
+
+  function drawFilaments(g, pts, maxDist, maxLinks, lineWidth, alphaScale, unit) {
+    if (!pts.length || alphaScale <= 0.02 || typeof g.stroke !== 'function' || typeof g.moveTo !== 'function' || typeof g.lineTo !== 'function') {
+      return
+    }
+    const limitSq = maxDist * maxDist
+    g.strokeStyle = harkRgb(curFront)
+    g.lineWidth = Math.max(0.45, lineWidth * unit)
+    for (let i = 0; i < pts.length; i += 1) {
+      const a = pts[i]
+      let links = 0
+      for (let j = i + 1; j < pts.length && links < maxLinks; j += 1) {
+        const b = pts[j]
+        const dx = a.x - b.x
+        const dy = a.y - b.y
+        const d2 = dx * dx + dy * dy
+        if (d2 > 0.01 && d2 < limitSq) {
+          const proximity = 1 - Math.sqrt(d2) / maxDist
+          g.globalAlpha = Math.min(0.48, proximity * ((a.depth + b.depth) * 0.5) * 0.42 * alphaScale)
+          g.beginPath()
+          g.moveTo(a.x, a.y)
+          g.lineTo(b.x, b.y)
+          g.stroke()
+          links += 1
+        }
+      }
+    }
+  }
+
+  function drawLiquidAuroraSkin(g, c, radius, unit, reduced, vis) {
+    if (vis <= 0.02) {
+      return
+    }
+    const canPath = typeof g.moveTo === 'function' && typeof g.lineTo === 'function'
+    const canStroke = typeof g.stroke === 'function' && canPath
+    const pxOff = reduced ? 0 : ptrX * radius * 0.14
+    const pyOff = reduced ? 0 : ptrY * radius * 0.14
+
+    // Soft metaball radial lobes orbiting an organic core.
+    if (typeof g.createRadialGradient === 'function' && typeof g.ellipse === 'function') {
+      const lobeCount = 3
+      for (let i = 0; i < lobeCount; i += 1) {
+        const ang = t * (0.48 + i * 0.16) * (reduced ? 0.25 : 1) + (i * GL_TAU) / lobeCount
+        const dist = radius * (0.24 + voice * 0.12 - mic * 0.06)
+        const lx = c + pxOff * 0.7 + Math.cos(ang) * dist
+        const ly = c + pyOff * 0.7 + Math.sin(ang * 1.15) * dist
+        const lr = radius * (0.76 + 0.12 * Math.sin(t * 1.4 + i * 2.1))
+        const col = i === 0 ? curFront : i === 1 ? curGlow : curBack
+        const grad = g.createRadialGradient(lx, ly, lr * 0.05, lx, ly, lr)
+        grad.addColorStop(0, harkRgb(col, 0.38 * vis))
+        grad.addColorStop(0.58, harkRgb(curBack, 0.14 * vis))
+        grad.addColorStop(1, harkRgb(curBack, 0))
+        g.globalAlpha = 1
+        g.fillStyle = grad
+        g.beginPath()
+        g.ellipse(lx, ly, lr, lr, 0, 0, GL_TAU)
+        g.fill()
+      }
+    }
+
+    // Layered translucent fluid sine-ribbons wrapping the core.
+    if (canPath) {
+      const ribbons = 5
+      const segs = 56
+      for (let rIdx = 0; rIdx < ribbons; rIdx += 1) {
+        const ratio = rIdx / (ribbons - 1)
+        const baseR = radius * (0.58 + ratio * 0.42)
+        const phase = t * (0.65 + rIdx * 0.19) * (reduced ? 0.2 : 1) + rIdx * 1.25
+        const freqA = 2 + (rIdx % 3)
+        const freqB = 3 + ((rIdx + 1) % 3)
+        const amp = reduced ? 0.03 : 0.075 + voice * 0.11 + mic * 0.05
+        const ox = c + pxOff * (0.4 + ratio * 0.6)
+        const oy = c + pyOff * (0.4 + ratio * 0.6)
+        g.beginPath()
+        for (let k = 0; k <= segs; k += 1) {
+          const a = (k / segs) * GL_TAU
+          const wobble = 1 + amp * Math.sin(a * freqA + phase) + amp * 0.55 * Math.cos(a * freqB - phase * 0.8)
+          const rx = ox + Math.cos(a) * baseR * wobble
+          const ry = oy + Math.sin(a) * baseR * wobble * (0.86 + 0.14 * Math.sin(t * 0.45 + rIdx))
+          if (k === 0) {
+            g.moveTo(rx, ry)
+          } else {
+            g.lineTo(rx, ry)
+          }
+        }
+        g.fillStyle = harkMixRgb(curBack, curFront, ratio)
+        g.globalAlpha = (0.1 + ratio * 0.08) * vis
+        g.fill()
+        if (canStroke) {
+          g.strokeStyle = harkMixRgb(curGlow, curFront, ratio)
+          g.lineWidth = Math.max(0.7, (1.1 + ratio * 0.5) * unit)
+          g.globalAlpha = (0.28 + ratio * 0.34) * vis
+          g.stroke()
+        }
+      }
+    }
+  }
+
+  function drawAcousticRingsSkin(g, c, radius, unit, reduced, vis) {
+    if (vis <= 0.02) {
+      return
+    }
+    const canPath = typeof g.moveTo === 'function' && typeof g.lineTo === 'function'
+    const canStroke = typeof g.stroke === 'function' && canPath
+    const pxOff = reduced ? 0 : ptrX * radius * 0.16
+    const pyOff = reduced ? 0 : ptrY * radius * 0.16
+    const rings = 6
+    const segs = 72
+
+    // Precision concentric harmonic rings deforming cleanly with voice & mic.
+    if (canStroke) {
+      for (let i = 0; i < rings; i += 1) {
+        const f = i / (rings - 1)
+        const ringR = radius * (0.28 + f * 0.82)
+        const ox = c + pxOff * (0.25 + f * 0.75)
+        const oy = c + pyOff * (0.25 + f * 0.75)
+        const harm = 2 + (i % 4)
+        const deform = reduced ? 0 : (voice * 0.095 + mic * 0.055 + 0.012) * (0.45 + f * 0.7)
+        const spin = t * (i % 2 === 0 ? 0.55 : -0.42) * (reduced ? 0.2 : 1) + i * 0.9
+        g.beginPath()
+        for (let k = 0; k <= segs; k += 1) {
+          const a = (k / segs) * GL_TAU
+          const mod = 1 + deform * Math.sin(a * harm + spin) + deform * 0.4 * Math.cos(a * (harm + 2) - spin * 1.3)
+          const rx = ox + Math.cos(a) * ringR * mod
+          const ry = oy + Math.sin(a) * ringR * mod
+          if (k === 0) {
+            g.moveTo(rx, ry)
+          } else {
+            g.lineTo(rx, ry)
+          }
+        }
+        g.strokeStyle = harkMixRgb(curBack, curFront, f)
+        g.lineWidth = Math.max(0.65, (i === rings - 1 ? 1.5 : 0.95) * unit)
+        g.globalAlpha = (0.24 + f * 0.54) * vis
+        g.stroke()
+
+        // Precision orbital dots riding each ring.
+        const orbitCount = i < 2 ? 2 : 3
+        for (let o = 0; o < orbitCount; o += 1) {
+          const oa = spin * 1.45 + (o * GL_TAU) / orbitCount + i * 0.618
+          const oMod = 1 + deform * Math.sin(oa * harm + spin)
+          const dx = ox + Math.cos(oa) * ringR * oMod
+          const dy = oy + Math.sin(oa) * ringR * oMod
+          g.fillStyle = harkMixRgb(curGlow, curFront, 0.55 + f * 0.45)
+          g.globalAlpha = (0.45 + f * 0.5) * vis
+          g.beginPath()
+          g.arc(dx, dy, Math.max(1.1, (1.45 + f * 0.9 + voice * 0.8) * unit), 0, GL_TAU)
+          g.fill()
+        }
+      }
+    }
+
+    // Precision central acoustic core dot.
+    g.fillStyle = harkRgb(curFront)
+    g.globalAlpha = 0.9 * vis
+    g.beginPath()
+    g.arc(c + pxOff * 0.2, c + pyOff * 0.2, Math.max(2.2, (3.8 + voice * 3.2 - mic * 1.2) * unit), 0, GL_TAU)
+    g.fill()
+  }
+
+  // `s` is { input, output, phase, working, tools, names, color, reduced, now, skin, mood,
+  //          pointerX, pointerY, userSpeaking, modelSpeaking, muted, theme }; `now` is the
   // animation frame's timestamp in ms, so the motion keeps the same pace on 60 and 120 Hz screens.
   function draw(g, w, s) {
     const small = w < 140
-    if (!dots.length || small !== (plan.blob === 6)) {
+    if (!dots.length || small !== lastSmall) {
       layout(small)
     }
     const now = Number.isFinite(s.now) ? s.now / 1000 : clock + 1 / 60
@@ -898,10 +1258,34 @@ function harkCreateOrb() {
     const pace = s.reduced ? 0.25 : 1
     const live = s.phase === 'live'
     const waiting = s.phase === 'connecting' || s.phase === 'reconnecting'
-    mic += ((live ? s.input : 0) - mic) * step(0.1)
-    voice += ((live ? s.output : 0) - voice) * step(0.07)
+    mic += ((live ? s.input || 0 : 0) - mic) * step(0.1)
+    voice += ((live ? s.output || 0 : 0) - voice) * step(0.07)
     morph += ((s.working ? 1 : 0) - morph) * step(0.028)
-    sphereTurn += dt * pace * (waiting ? 0.5 : 0.22)
+
+    // Smooth cursor gravity parallax (-1..1 normalized relative to orb center).
+    const rawPtrX = Number.isFinite(s.pointerX) ? Math.max(-1, Math.min(1, s.pointerX)) : 0
+    const rawPtrY = Number.isFinite(s.pointerY) ? Math.max(-1, Math.min(1, s.pointerY)) : 0
+    ptrX += (rawPtrX - ptrX) * step(0.08)
+    ptrY += (rawPtrY - ptrY) * step(0.08)
+
+    const mood = resolveMood(s, live)
+    const light = harkIsLightTheme(s)
+    const paletteSet = light ? GL_ORB_PALETTES.light : GL_ORB_PALETTES.dark
+    const target = paletteSet[mood] || paletteSet.idle
+    if (!curFront) {
+      curFront = target.front.slice()
+      curBack = target.back.slice()
+      curGlow = target.glow.slice()
+    } else {
+      const cStep = step(0.06)
+      for (let i = 0; i < 3; i += 1) {
+        curFront[i] += (target.front[i] - curFront[i]) * cStep
+        curBack[i] += (target.back[i] - curBack[i]) * cStep
+        curGlow[i] += (target.glow[i] - curGlow[i]) * cStep
+      }
+    }
+
+    sphereTurn += dt * pace * (waiting ? 0.5 : mood === 'dictate' ? 0.34 : 0.22)
     record(s)
 
     // Spin, then swap. The ring eases almost to a stop for the swap, as the iPhone's does.
@@ -934,25 +1318,94 @@ function harkCreateOrb() {
 
     const c = w / 2
     const unit = w / 280
-    const radius = w * 0.31 * (1 - mic * 0.1 + voice * 0.07 + (waiting ? 0.02 * Math.sin(t * 2.5) : 0))
-    const cos = Math.cos(sphereTurn)
-    const sin = Math.sin(sphereTurn)
+    // Gentle 4.5s tidal breathing + mood-responsive radius modulation.
+    const breathe = s.reduced ? 0 : Math.sin(t * (GL_TAU / 4.5)) * 0.022
+    const listenPull = mood === 'listening' ? 0.025 : 0
+    const dictatePulse = mood === 'dictate' && !s.reduced ? Math.sin(t * 4.2) * 0.03 : 0
+    const radius = w * 0.31 * (1 + breathe - mic * 0.1 - listenPull + voice * 0.07 + dictatePulse + (waiting ? 0.02 * Math.sin(t * 2.5) : 0))
+
+    // Advance & trigger subtle acoustic ripples (respecting reduced motion).
+    for (let i = ripples.length - 1; i >= 0; i -= 1) {
+      ripples[i].age += dt * ripples[i].speed
+      if (ripples[i].age >= 1) {
+        ripples.splice(i, 1)
+      }
+    }
+    if (!s.reduced && w >= 70) {
+      const peak = Math.max(mic, voice)
+      if (mood === 'error' && prevMood !== 'error') {
+        spawnRipple(radius * 0.96, 1.15, target.front)
+      } else if (mood === 'dictate' && t - lastRippleAt > 1.15) {
+        spawnRipple(radius * 0.92, 0.85, curFront)
+      } else if (peak > 0.22 && t - lastRippleAt > 0.55) {
+        spawnRipple(radius * 0.96, 0.72 + peak * 0.35, curGlow)
+      }
+    }
+    prevMood = mood
+
+    // Zero-gravity dual-axis precession + cursor gravity tilt.
+    const tiltY = sphereTurn + (s.reduced ? 0 : ptrX * 0.38)
+    const tiltX = s.reduced ? 0 : Math.sin(t * 0.31) * 0.28 + ptrY * 0.32
+    const cosY = Math.cos(tiltY)
+    const sinY = Math.sin(tiltY)
+    const cosX = Math.cos(tiltX)
+    const sinX = Math.sin(tiltX)
+    const hasPointer = !s.reduced && Math.hypot(ptrX, ptrY) > 0.01
+
     relayTurn += dt * pace * 0.07
     // Before the first tool the messenger waits inside the orb.
     const [ax, ay] = seen ? nodeAt(active) : [0, 0]
     const carrySize = seen ? NODE_SIZE : 0.024
     const cells = {}
     const echoCells = kind => cells[kind] || (cells[kind] = harkSample(kind, plan.echo))
+
+    const skin = GL_ORB_SKINS.includes(s.skin) ? s.skin : 'obsidian-mist'
+    const canStroke = typeof g.stroke === 'function'
     g.clearRect(0, 0, w, w)
-    g.fillStyle = s.color
+
+    if (w >= 80 && (skin === 'obsidian-mist' || skin === 'constellation')) {
+      drawCoreAura(g, c, radius, (1 - morph * 0.7) * (mood === 'muted' ? 0.55 : 1))
+    }
+    drawHalosAndRipples(g, c, radius, unit, mood, Boolean(s.reduced), canStroke)
+
+    if (skin === 'liquid-aurora') {
+      drawLiquidAuroraSkin(g, c, radius, unit, Boolean(s.reduced), 1 - morph)
+    } else if (skin === 'acoustic-rings') {
+      drawAcousticRingsSkin(g, c, radius, unit, Boolean(s.reduced), 1 - morph)
+    }
+
+    const particleSkin = skin === 'obsidian-mist' || skin === 'constellation'
+    const drawDots = particleSkin || morph > 0.02
+    const filamentPts = []
+    const collectFilaments = !small && canStroke && (
+      (skin === 'constellation' && morph < 0.85) ||
+      (skin === 'obsidian-mist' && mood === 'thinking' && morph < 0.78)
+    )
+    const filamentStride = skin === 'constellation' ? 4 : 7
+    let frontIdx = 0
 
     for (const d of dots) {
-      const px = d.x * cos + d.z * sin
-      const pz = -d.x * sin + d.z * cos
-      const wave = s.reduced ? 1 : 1 + voice * 0.07 * Math.sin(d.y * 5 - t * 3) - mic * 0.07 * Math.sin(d.y * 4 + t * 2.4)
-      const depth = (pz + 1) / 2
+      const rx1 = d.x * cosY + d.z * sinY
+      const rz1 = -d.x * sinY + d.z * cosY
+      const py = d.y * cosX - rz1 * sinX
+      const pz = d.y * sinX + rz1 * cosX
+      const px = rx1
+      let wave = s.reduced ? 1 : 1 + voice * 0.075 * Math.sin(py * 5.2 - t * 3.4) - mic * 0.07 * Math.sin(py * 4 + t * 2.4)
+      if (!s.reduced && mood === 'speaking') {
+        wave += voice * 0.028 * Math.cos(px * 4.5 + t * 2.8)
+      }
+      let ptrBoost = 0
+      if (hasPointer && pz > 0) {
+        const dist = Math.hypot(px - ptrX * 0.88, py - ptrY * 0.88)
+        if (dist < 0.58) {
+          const fall = 1 - dist / 0.58
+          wave += Math.sin(dist * 10 - t * 5) * fall * 0.032
+          ptrBoost = fall
+        }
+      }
+      const depth = Math.max(0, Math.min(1, (pz + 1) / 2))
       const sx = c + px * radius * wave
-      const sy = c + d.y * radius * wave
+      const sy = c + py * radius * wave
       const k = Math.min(1, Math.max(0, morph * 1.5 - d.delay * 0.5))
       const m = k * k * (3 - 2 * k)
       let size
@@ -995,13 +1448,13 @@ function harkCreateOrb() {
         const slot = slots[d.node]
         const since = slot ? t - slot.ready : -1
         const kick = since > 0 ? 0.2 * Math.exp(-2.4 * since) * Math.cos(8 * since) : 0
-        const live = d.node === active && s.working
+        const liveNode = d.node === active && s.working
         const a = d.around + t * (d.node % 2 ? -0.16 : 0.16)
-        const bounce = (live ? 0.05 : 0.025) * Math.sin(d.around * 3 - t * 2.6) + kick
+        const bounce = (liveNode ? 0.05 : 0.025) * Math.sin(d.around * 3 - t * 2.6) + kick
         const [nx, ny] = nodeAt(d.node)
         d.rx = nx + Math.cos(a) * NODE_SIZE * (1.12 + bounce)
         d.ry = ny + Math.sin(a) * NODE_SIZE * (1.12 + bounce)
-        d.strength += ((live ? 0.8 : slot ? 0.42 : 0.24) - d.strength) * step(0.04)
+        d.strength += ((liveNode ? 0.8 : slot ? 0.42 : 0.24) - d.strength) * step(0.04)
         size = 0.95
         alpha = d.strength
       } else {
@@ -1025,22 +1478,52 @@ function harkCreateOrb() {
         wobble = 1
       }
 
+      if (!drawDots) {
+        continue
+      }
+
       // Symbols are never quite still: each one floats gently as a whole.
       const home = d.role === 'echo' ? d.node : active
       const driftX = d.qx + wobble * 0.0065 * Math.sin(t * 0.9 + home * 1.7)
       const driftY = d.qy + wobble * 0.0065 * Math.cos(t * 0.75 + home * 2.3)
+      const fx = sx + (c + (d.rx + driftX + shiver) * w - sx) * m
+      const fy = sy + (c + (d.ry + driftY) * w - sy) * m
+
+      if (collectFilaments && d.role !== 'core' && pz > (skin === 'constellation' ? 0.14 : 0.3)) {
+        frontIdx += 1
+        if (frontIdx % filamentStride === 0 && filamentPts.length < (skin === 'constellation' ? 72 : 44)) {
+          filamentPts.push({ x: fx, y: fy, depth })
+        }
+      }
+
       const inner = d.role === 'core' ? 0.22 : 1
-      const r = (0.7 + depth * 1.9) * inner * (1 - m) + size * m
-      g.globalAlpha = Math.max(0.04, Math.min(1, (0.14 + depth * 0.8) * inner * (1 - m) + alpha * m))
+      const starScale = skin === 'constellation' ? 0.82 : 1
+      const r = ((0.7 + depth * 1.9) * starScale + ptrBoost * 0.65) * inner * (1 - m) + size * m
+      const moodDim = mood === 'muted' ? 0.72 : 1
+      const dotOpacity = particleSkin ? 1 : m
+      const baseAlpha = ((0.14 + depth * 0.8 + ptrBoost * 0.18) * inner * (1 - m) + alpha * m) * moodDim * dotOpacity
+      g.fillStyle = harkMixRgb(curBack, curFront, depth * (1 - m) + 0.85 * m)
+      g.globalAlpha = Math.max(0.04, Math.min(1, baseAlpha))
       g.beginPath()
-      g.arc(sx + (c + (d.rx + driftX + shiver) * w - sx) * m, sy + (c + (d.ry + driftY) * w - sy) * m, Math.max(0.3, r) * unit, 0, GL_TAU)
+      g.arc(fx, fy, Math.max(0.3, r) * unit, 0, GL_TAU)
       g.fill()
       if (refused > 0) {
         g.fillStyle = s.danger || '#d23a44'
         g.globalAlpha *= refused * m
         g.fill()
-        g.fillStyle = s.color
       }
+    }
+
+    if (filamentPts.length > 1) {
+      drawFilaments(
+        g,
+        filamentPts,
+        skin === 'constellation' ? radius * 0.44 : radius * 0.36,
+        skin === 'constellation' ? 3 : 2,
+        skin === 'constellation' ? 0.65 : 0.5,
+        1 - morph,
+        unit
+      )
     }
     g.globalAlpha = 1
   }
@@ -1552,6 +2035,10 @@ function harkTools(env, store, link, wire) {
     return ''
   }
 
+  function isClickOnlyApproval(item) {
+    return Boolean(item && (item.click_only === true || Number(item.tier) >= 4))
+  }
+
   // Approvals stay Hermes': this only surfaces a waiting request and passes on the user's answer.
   // The voice model has no tool for it. A button or, if voice_approval is on, the user's own words
   // answer it, matched here on the microphone transcript and never while the voice is speaking.
@@ -1582,10 +2069,21 @@ function harkTools(env, store, link, wire) {
       return
     }
     const action = harkClip(next.command || next.description || 'a protected action', 200)
-    d.approval = { id: next.request_id, action, reason: harkClip(next.description || '', 200), after: state.transcript.length }
+    const tier = Number(next.tier || 0)
+    const clickOnly = Boolean(next.click_only === true || tier >= 4)
+    d.approval = {
+      id: next.request_id,
+      action,
+      reason: harkClip(next.description || '', 200),
+      after: state.transcript.length,
+      tier,
+      click_only: clickOnly
+    }
     emit()
-    const gestures = Boolean(env.gestures && env.gestures())
-    const ways = [gestures && 'nod to approve or shake their head to deny', link.voiceApproval() && 'say approve or deny', 'use the buttons on screen'].filter(Boolean)
+    const gestures = !clickOnly && Boolean(env.gestures && env.gestures())
+    const ways = clickOnly
+      ? ['click the buttons on screen (Tier 4 click-only; voice approval is disabled)']
+      : [gestures && 'nod to approve or shake their head to deny', link.voiceApproval() && 'say approve or deny', 'use the buttons on screen'].filter(Boolean)
     const how = `They can ${ways.length > 1 ? `${ways.slice(0, -1).join(', ')} or ${ways[ways.length - 1]}` : ways[0]}.`
     const ask = gestures
       ? "Ask it as one short, plain question, as if it's yours to do, like \"Can I clear out the old build folder?\" Assume they know what the task is for. Then say they can nod or shake."
@@ -1593,10 +2091,15 @@ function harkTools(env, store, link, wire) {
     queueNotice(`[Hermes update] ${state.agentName} needs the user's approval before it can do this: ${action}. ${ask} ${how} You cannot approve it yourself.`)
   }
 
-  async function answerApproval(choice) {
+  async function answerApproval(choice, source) {
     const d = state.delegation
     const asked = d && d.approval
     if (!asked) {
+      return
+    }
+    const resolvedSource = source === 'voice' ? 'voice' : 'ui_click'
+    // HARD INVARIANT: Tier 4 / click_only approvals MUST NEVER be answered by voice.
+    if (isClickOnlyApproval(asked) && resolvedSource !== 'ui_click') {
       return
     }
     const approved = choice === 'once'
@@ -1605,7 +2108,7 @@ function harkTools(env, store, link, wire) {
     emit()
     finishActivity(addActivity('approval', approved ? 'Approved' : 'Denied', 'running', asked.action), 'done', asked.action)
     try {
-      await env.rpc('approval.respond', { session_id: d.sessionId, request_id: asked.id, choice: approved ? 'once' : 'deny' }, 300000)
+      await env.rpc('approval.respond', { session_id: d.sessionId, request_id: asked.id, choice: approved ? 'once' : 'deny', source: resolvedSource }, 300000)
       queueNotice(`[Hermes update] The user ${approved ? 'approved' : 'denied'} that request. Acknowledge it in a few words.`)
     } catch (error) {
       addTranscript('system', `Could not send that approval: ${harkClip((error && error.message) || String(error), 160)}`, true)
@@ -1643,17 +2146,21 @@ function harkTools(env, store, link, wire) {
     if (!link.voiceApproval() || state.modelSpeaking || !line || line.role !== 'user') {
       return
     }
-    // A file edit waiting on screen is answered by the same whole-utterance rule.
+    // A file edit waiting on screen is answered by the same whole-utterance rule,
+    // EXCEPT Tier 4 / click_only items which strictly ignore voice approval.
     const edit = state.editApproval
     if (edit) {
+      if (isClickOnlyApproval(edit)) {
+        return
+      }
       approvalWait = setTimeout(() => {
-        if (state.editApproval !== edit) {
+        if (state.editApproval !== edit || isClickOnlyApproval(edit)) {
           return
         }
         if (GL_APPROVE.test(line.text)) {
-          void wire.answerEdit('approve')
+          void wire.answerEdit('approve', 'voice')
         } else if (GL_DENY.test(line.text)) {
-          void wire.answerEdit('deny')
+          void wire.answerEdit('deny', 'voice')
         }
       }, 600)
 
@@ -1661,17 +2168,17 @@ function harkTools(env, store, link, wire) {
     }
     const d = state.delegation
     const asked = d && d.approval
-    if (!asked || index < asked.after) {
+    if (!asked || index < asked.after || isClickOnlyApproval(asked)) {
       return
     }
     approvalWait = setTimeout(() => {
-      if (d.approval !== asked) {
+      if (d.approval !== asked || isClickOnlyApproval(asked)) {
         return
       }
       if (GL_APPROVE.test(line.text)) {
-        void answerApproval('once')
+        void answerApproval('once', 'voice')
       } else if (GL_DENY.test(line.text)) {
-        void answerApproval('deny')
+        void answerApproval('deny', 'voice')
       }
     }, 600)
   }
@@ -2641,7 +3148,8 @@ function harkLink(env, store, audio, wire) {
     }
 
     reconnecting = true
-    set({ phase: 'reconnecting' })
+    turnOpen = false
+    set({ phase: 'reconnecting', interactionStatus: 'IDLE' })
     flushPlayback()
     wire.clearToolQueue()
 
@@ -2707,6 +3215,24 @@ function harkLink(env, store, audio, wire) {
       for (const id of frame.toolCallCancellation.ids) {
         wire.cancelledCalls.add(id)
         wire.cancelQueuedTool(id)
+      }
+    }
+
+    const rawInteraction = frame.interactionStatus || (frame.serverContent && frame.serverContent.interactionStatus)
+    const interactionVal = typeof rawInteraction === 'string'
+      ? rawInteraction
+      : rawInteraction && typeof rawInteraction.status === 'string'
+        ? rawInteraction.status
+        : ''
+    if (interactionVal === 'IN_PROGRESS' || interactionVal === 'IDLE') {
+      if (state.interactionStatus !== interactionVal) {
+        set({ interactionStatus: interactionVal })
+      }
+      if (interactionVal === 'IN_PROGRESS') {
+        turnOpen = true
+      } else {
+        turnOpen = false
+        scheduleNotices(clock().playing ? 0 : 350)
       }
     }
 
@@ -2881,6 +3407,7 @@ function harkLink(env, store, audio, wire) {
 
   function begin() {
     ending = false
+    turnOpen = false
     reconnectAttempts = 0
     resumeHandle = ''
     pendingSwap = null
@@ -3222,6 +3749,7 @@ function harkStore(env) {
     pausedUntil: 0,
     modelSpeaking: false,
     userSpeaking: false,
+    interactionStatus: 'IDLE',
     model: '',
     voice: '',
     persona: '',
@@ -3365,7 +3893,7 @@ function createGeminiLiveEngine(env) {
   wire.scheduleNotices = delay => link.scheduleNotices(delay)
   wire.mcpBrief = tools.mcpBrief
   wire.runTool = call => runTool(call)
-  wire.answerEdit = choice => answerEdit(choice)
+  wire.answerEdit = (choice, source) => answerEdit(choice, source)
   wire.enqueueTool = call => enqueueTool(call)
   wire.cancelQueuedTool = id => cancelQueuedTool(id)
   wire.clearToolQueue = () => clearToolQueue()
@@ -3383,7 +3911,7 @@ function createGeminiLiveEngine(env) {
     stopTracking()
     teardown()
     dropApproval()
-    set({ phase: 'error', error: message, modelSpeaking: false, userSpeaking: false })
+    set({ phase: 'error', error: message, modelSpeaking: false, userSpeaking: false, interactionStatus: 'IDLE' })
   }
 
   function teardown() {
@@ -3406,6 +3934,7 @@ function createGeminiLiveEngine(env) {
       error: '',
       muted: false,
       pausedUntil: 0,
+      interactionStatus: 'IDLE',
       startedAt: harkNow(),
       transcript: before,
       activity: [],
@@ -3493,18 +4022,24 @@ function createGeminiLiveEngine(env) {
     void env.rest('/journal/note', { method: 'POST', body: { asked, running } }).catch(() => undefined)
   }
 
-  // One parked file edit waits on screen; only the user's click decides it.
-  async function answerEdit(choice) {
+  // One parked file edit waits on screen; Tier 4 / click_only items require explicit UI click.
+  async function answerEdit(choice, source) {
     const pending = state.editApproval
 
     if (!pending) {
       return
     }
 
+    const resolvedSource = source === 'voice' ? 'voice' : 'ui_click'
+    // HARD INVARIANT: Tier 4 / click_only edits MUST NEVER be answered by voice.
+    if ((pending.click_only === true || Number(pending.tier) >= 4) && resolvedSource !== 'ui_click') {
+      return
+    }
+
     set({ editApproval: null })
     try {
       const out = await env.rest('/edit/answer', {
-        method: 'POST', body: { id: pending.id, approve: choice === 'approve' }
+        method: 'POST', body: { id: pending.id, approve: choice === 'approve', source: resolvedSource }
       })
       const said = out && out.status === 'applied'
         ? `The user approved the change to ${pending.path}; it is written.`
@@ -3530,7 +4065,7 @@ function createGeminiLiveEngine(env) {
     stopTracking()
     teardown()
     dropApproval()
-    set({ phase: 'idle', modelSpeaking: false, userSpeaking: false })
+    set({ phase: 'idle', modelSpeaking: false, userSpeaking: false, interactionStatus: 'IDLE' })
   }
 
   function setMuted(muted) {
@@ -3594,8 +4129,8 @@ function createGeminiLiveEngine(env) {
     levels,
     visual,
     cancelHermes: () => CLIENT_TOOLS.cancel_hermes(),
-    answerEdit: choice => answerEdit(choice),
-    answerApproval,
+    answerEdit: (choice, source) => answerEdit(choice, source),
+    answerApproval: (choice, source) => answerApproval(choice, source),
     gestureAnswered,
     _test: {
       syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
@@ -3608,7 +4143,7 @@ function createGeminiLiveEngine(env) {
 const PLUGIN_ID = "hark"
 const ROUTE = `/${PLUGIN_ID}`
 const STYLE_ID = 'hark-plugin-style'
-const CSS = "/* hark \u2014 Studio Desk Instrument design system.\n   Shared by Hermes Desktop (--ui-*), Hermes Dashboard (--color-*), and Standalone mode.\n   4px spacing grid, neutral graphite surfaces, quiet hairlines, one focal point (the Orb). */\n\n.hark-page {\n  --gl-bg: var(--ui-bg-primary, var(--color-background, #111214));\n  --gl-surface: var(--ui-bg-secondary, var(--color-card, #17181c));\n  --gl-raised: var(--ui-bg-tertiary, var(--color-muted, #1e2026));\n  --gl-accent: var(--ui-accent, var(--color-primary, #e4e7ee));\n  --gl-text: var(--ui-text-primary, var(--color-foreground, #eef0f4));\n  --gl-secondary: var(--ui-text-secondary, var(--color-muted-foreground, #9aa1ae));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground, #747b89));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border, rgba(255, 255, 255, 0.09)));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted, rgba(255, 255, 255, 0.05)));\n  --gl-red: var(--ui-red, var(--color-destructive, #e56363));\n  --gl-green: var(--ui-green, #45b97c);\n  --gl-yellow: var(--ui-yellow, #d9a441);\n\n  display: grid;\n  grid-template-columns: minmax(288px, 376px) minmax(0, 1fr);\n  gap: 16px;\n  height: 100%;\n  min-height: 0;\n  padding: 16px;\n  color: var(--gl-text);\n  font-size: 13px;\n  line-height: 1.5;\n  box-sizing: border-box;\n  -webkit-font-smoothing: antialiased;\n}\n\n@media (max-width: 800px) {\n  .hark-page {\n    grid-template-columns: 1fr;\n    overflow: auto;\n    padding: 12px;\n    gap: 12px;\n  }\n}\n\n.hark-bar,\n.hark-status,\n.hark-composer-btn--live {\n  --gl-accent: var(--ui-accent, var(--color-primary, #e4e7ee));\n  --gl-text: var(--ui-text-primary, var(--color-foreground, #eef0f4));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground, #747b89));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border, rgba(255, 255, 255, 0.09)));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted, rgba(255, 255, 255, 0.05)));\n  --gl-red: var(--ui-red, var(--color-destructive, #e56363));\n}\n\n/* \u2500\u2500 acoustic stage (left) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 12px;\n  padding: 24px 20px 20px;\n  border: 1px solid var(--gl-line);\n  border-radius: 12px;\n  background: var(--gl-surface);\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);\n  min-height: 0;\n  overflow: auto;\n}\n\n.hark-stage__hero {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n}\n\n/* Ambient halo strictly scoped behind the Orb */\n.hark-orb-stage {\n  position: relative;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 4px;\n}\n\n.hark-orb-stage::before {\n  content: '';\n  position: absolute;\n  inset: -14px;\n  border-radius: 50%;\n  background: radial-gradient(circle, color-mix(in srgb, var(--gl-accent) 10%, transparent) 0%, transparent 68%);\n  opacity: 0.45;\n  pointer-events: none;\n  transition: opacity 280ms ease, background 280ms ease, transform 280ms ease;\n}\n\n.hark-stage--live .hark-orb-stage::before {\n  background: radial-gradient(circle, color-mix(in srgb, var(--gl-green) 22%, transparent) 0%, transparent 70%);\n  opacity: 0.9;\n  transform: scale(1.04);\n}\n\n.hark-stage--muted .hark-orb-stage::before {\n  background: radial-gradient(circle, color-mix(in srgb, var(--gl-yellow) 18%, transparent) 0%, transparent 70%);\n  opacity: 0.7;\n}\n\n.hark-stage--error .hark-orb-stage::before {\n  background: radial-gradient(circle, color-mix(in srgb, var(--gl-red) 22%, transparent) 0%, transparent 70%);\n  opacity: 0.85;\n}\n\n/* Compact 16-bar live audio level meter */\n.hark-meter {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 18px;\n  padding: 0 8px;\n  opacity: 0.35;\n  transition: opacity 200ms ease;\n}\n\n.hark-stage--live .hark-meter {\n  opacity: 1;\n}\n\n.hark-meter__bar {\n  width: 2px;\n  height: 4px;\n  border-radius: 999px;\n  background: var(--gl-dim);\n  transition: height 70ms linear, background-color 150ms ease;\n}\n\n.hark-stage--live .hark-meter__bar {\n  background: var(--gl-green);\n}\n\n.hark-stage--muted .hark-meter__bar {\n  background: var(--gl-yellow);\n  opacity: 0.5;\n}\n\n.hark-stage__phase {\n  font-size: 16px;\n  font-weight: 500;\n  letter-spacing: -0.01em;\n  color: var(--gl-text);\n  margin-top: 4px;\n}\n\n.hark-stage__meta {\n  font-size: 12px;\n  color: var(--gl-dim);\n  text-align: center;\n  font-variant-numeric: tabular-nums;\n}\n\n.hark-orb {\n  display: block;\n  flex: none;\n}\n\n.hark-controls {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  margin-top: 4px;\n  width: 100%;\n}\n\n/* Interactive capability pills (click to toggle Vision / Desktop / Voice approve / Web) */\n.hark-caps {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  margin-top: 4px;\n}\n\n.hark-cap {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 10px;\n  border-radius: 999px;\n  border: 1px solid var(--gl-line);\n  background: transparent;\n  color: var(--gl-dim);\n  font: inherit;\n  font-size: 11px;\n  font-weight: 500;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;\n}\n\nbutton.hark-cap {\n  cursor: pointer;\n}\n\nbutton.hark-cap:hover {\n  background: var(--gl-soft);\n  border-color: color-mix(in srgb, var(--gl-text) 22%, transparent);\n  color: var(--gl-text);\n}\n\nbutton.hark-cap:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-cap--on {\n  color: var(--gl-text);\n  background: color-mix(in srgb, var(--gl-green) 9%, transparent);\n  border-color: color-mix(in srgb, var(--gl-green) 32%, transparent);\n}\n\n.hark-cap__dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--gl-dim);\n  opacity: 0.4;\n  flex: none;\n  transition: background-color 150ms ease, opacity 150ms ease;\n}\n\n.hark-cap--on .hark-cap__dot {\n  background: var(--gl-green);\n  opacity: 1;\n}\n\n/* Keycap signature detail */\n.hark-kbd {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: 5px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-soft);\n  color: var(--gl-secondary);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.5;\n  white-space: nowrap;\n}\n\n.hark-pickers {\n  display: grid;\n  grid-template-columns: 1fr;\n  gap: 8px;\n  width: 100%;\n  margin-top: 8px;\n  padding-top: 12px;\n  border-top: 1px solid var(--gl-line);\n  transition: opacity 200ms ease;\n}\n\n.hark-stage--live .hark-pickers {\n  opacity: 0.72;\n}\n\n.hark-stage--live .hark-pickers:hover,\n.hark-stage--live .hark-pickers:focus-within {\n  opacity: 1;\n}\n\n.hark-field {\n  display: grid;\n  grid-template-columns: 64px minmax(0, 1fr);\n  align-items: center;\n  gap: 8px;\n}\n\n.hark-field__label {\n  color: var(--gl-dim);\n  font-size: 12px;\n  font-weight: 500;\n}\n\n.hark-select {\n  width: 100%;\n  min-width: 0;\n}\n\n.hark-native-select {\n  width: 100%;\n  min-width: 0;\n  min-height: 32px;\n  padding: 4px 8px;\n  border-radius: 8px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-bg);\n  color: var(--gl-text);\n  font: inherit;\n  cursor: pointer;\n  transition: border-color 160ms ease;\n}\n\n.hark-native-select:hover:not([disabled]) {\n  border-color: color-mix(in srgb, var(--gl-text) 24%, transparent);\n}\n\n.hark-native-select:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-type {\n  width: 100%;\n  margin-top: auto;\n  padding-top: 8px;\n}\n\n.hark-input {\n  width: 100%;\n  min-height: 36px;\n  box-sizing: border-box;\n  padding: 6px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-bg);\n  color: var(--gl-text);\n  font: inherit;\n  outline: none;\n  transition: border-color 160ms ease;\n}\n\n.hark-input:hover:not([disabled]) {\n  border-color: color-mix(in srgb, var(--gl-text) 24%, transparent);\n}\n\n.hark-input:focus-visible,\n.hark-input:focus {\n  border-color: var(--gl-accent);\n  outline: 2px solid color-mix(in srgb, var(--gl-accent) 25%, transparent);\n  outline-offset: 0;\n}\n\n.hark-setup {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  text-align: center;\n  padding: 16px;\n  border-radius: 10px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-soft);\n  width: 100%;\n  box-sizing: border-box;\n}\n\n.hark-error {\n  color: var(--gl-red);\n  text-align: center;\n  max-width: 360px;\n  font-size: 12px;\n}\n\n/* \u2500\u2500 instrument panel (right) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-side {\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  border: 1px solid var(--gl-line);\n  border-radius: 12px;\n  background: var(--gl-surface);\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);\n  overflow: hidden;\n}\n\n.hark-tabs {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--gl-line);\n}\n\n.hark-tab {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  border: 0;\n  background: transparent;\n  color: var(--gl-dim);\n  font: inherit;\n  font-size: 13px;\n  font-weight: 400;\n  min-height: 32px;\n  padding: 4px 12px;\n  border-radius: 8px;\n  cursor: pointer;\n  transition: color 160ms ease, background-color 160ms ease;\n}\n\n.hark-tab:hover {\n  color: var(--gl-text);\n  background: var(--gl-soft);\n}\n\n.hark-tab:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-tab--on {\n  color: var(--gl-text);\n  background: var(--gl-soft);\n  font-weight: 500;\n}\n\n.hark-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow: auto;\n  padding: 16px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.hark-empty {\n  padding: 40px 20px;\n  color: var(--gl-dim);\n  text-align: center;\n  font-size: 13px;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 16px;\n  margin: auto 0;\n}\n\n.hark-prompts {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: center;\n  gap: 8px;\n  max-width: 440px;\n}\n\n.hark-prompt {\n  display: inline-flex;\n  align-items: center;\n  padding: 6px 12px;\n  border-radius: 999px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-bg);\n  color: var(--gl-secondary);\n  font: inherit;\n  font-size: 12px;\n  cursor: pointer;\n  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease, transform 150ms ease;\n}\n\n.hark-prompt:hover {\n  color: var(--gl-text);\n  border-color: color-mix(in srgb, var(--gl-text) 26%, transparent);\n  background: var(--gl-soft);\n  transform: translateY(-1px);\n}\n\n.hark-prompt:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n/* One-click mode presets in Settings */\n.hark-presets {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 8px;\n  margin-bottom: 12px;\n}\n\n@media (max-width: 520px) {\n  .hark-presets { grid-template-columns: 1fr; }\n}\n\n.hark-preset {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 2px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-bg);\n  color: var(--gl-text);\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: border-color 160ms ease, background-color 160ms ease;\n}\n\n.hark-preset:hover {\n  background: var(--gl-soft);\n  border-color: color-mix(in srgb, var(--gl-text) 24%, transparent);\n}\n\n.hark-preset:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-preset__name {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--gl-text);\n}\n\n.hark-preset__desc {\n  font-size: 11px;\n  color: var(--gl-dim);\n  line-height: 1.35;\n}\n\n/* Floating save toast */\n.hark-toast {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 90;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  padding: 8px 14px;\n  border-radius: 10px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-surface);\n  color: var(--gl-text);\n  font-size: 12px;\n  font-weight: 500;\n  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);\n  opacity: 0;\n  transform: translateY(8px);\n  pointer-events: none;\n  transition: opacity 180ms ease, transform 180ms ease;\n}\n\n.hark-toast--show {\n  opacity: 1;\n  transform: translateY(0);\n}\n\n/* \u2500\u2500 transcript (sentence case, editorial rhythm) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-line {\n  display: grid;\n  grid-template-columns: 72px minmax(0, 1fr);\n  gap: 12px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  line-height: 1.55;\n  align-items: baseline;\n}\n\n.hark-line--user {\n  background: var(--gl-soft);\n}\n\n.hark-line__who {\n  color: var(--gl-dim);\n  font-size: 12px;\n  font-weight: 500;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.hark-line--assistant .hark-line__who {\n  color: var(--gl-text);\n}\n\n.hark-line--system {\n  padding: 4px 10px;\n}\n\n.hark-line--system .hark-line__who {\n  color: var(--gl-dim);\n  opacity: 0.75;\n}\n\n.hark-line--system .hark-line__text {\n  color: var(--gl-dim);\n  font-size: 12px;\n}\n\n/* \u2500\u2500 task queue & activity cards \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-task-queue {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px;\n  border: 1px solid var(--gl-line);\n  border-radius: 10px;\n  background: color-mix(in srgb, var(--gl-soft) 50%, transparent);\n}\n\n.hark-task-queue__head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0 2px 4px;\n}\n\n.hark-task {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-surface);\n}\n\n.hark-task__body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n  flex: 1;\n  overflow-wrap: anywhere;\n}\n\n.hark-task__status {\n  flex: none;\n  font-size: 11px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n}\n\n.hark-task__status--working { color: var(--gl-accent); }\n.hark-task__status--queued { color: var(--gl-yellow); }\n.hark-task__status--done { color: var(--gl-green); }\n.hark-task__status--failed, .hark-task--failed { color: var(--gl-red); }\n\n.hark-card {\n  border: 1px solid var(--gl-line);\n  border-radius: 10px;\n  padding: 12px 14px;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  background: var(--gl-bg);\n}\n\n.hark-card--working {\n  border-color: color-mix(in srgb, var(--gl-accent) 45%, transparent);\n}\n\n.hark-card--failed {\n  border-color: color-mix(in srgb, var(--gl-red) 45%, transparent);\n}\n\n.hark-card__head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.hark-card__head > button {\n  margin-left: auto;\n}\n\n.hark-card__req {\n  color: var(--gl-text);\n}\n\n.hark-card__result {\n  color: var(--gl-secondary);\n  white-space: pre-wrap;\n  max-height: 192px;\n  overflow: auto;\n}\n\n.hark-card__approval {\n  display: grid;\n  gap: 8px;\n  margin-top: 8px;\n  padding-top: 10px;\n  border-top: 1px solid var(--gl-line);\n}\n\n.hark-card__actions {\n  display: flex;\n  gap: 8px;\n}\n\n.hark-act {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  padding: 4px 2px;\n}\n\n.hark-act--error {\n  color: var(--gl-red);\n}\n\n.hark-thread {\n  display: flex;\n  gap: 10px;\n  align-items: flex-start;\n  padding: 8px 6px;\n  border-bottom: 1px solid var(--gl-line);\n}\n\n.hark-thread--open {\n  cursor: pointer;\n  border-radius: 8px;\n  transition: background-color 160ms ease;\n}\n\n.hark-thread--open:hover {\n  background: var(--gl-soft);\n}\n\n.hark-thread__body {\n  min-width: 0;\n  flex: 1;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.hark-thread__title {\n  display: flex;\n  gap: 8px;\n  align-items: baseline;\n  justify-content: space-between;\n  min-width: 0;\n}\n\n.hark-strong { font-weight: 500; }\n.hark-dim { color: var(--gl-dim); }\n.hark-small { font-size: 12px; }\n.hark-mono { font-variant-numeric: tabular-nums; }\n.hark-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }\n\n.hark-dot {\n  display: inline-block;\n  flex: none;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  background: var(--gl-green);\n  margin-top: 5px;\n  animation: hark-pulse 1.8s ease-in-out infinite;\n}\n\n.hark-dot--muted,\n.hark-dot--idle {\n  background: var(--gl-dim);\n  animation: none;\n}\n\n.hark-dot--bot {\n  background: var(--ui-purple, var(--gl-accent));\n  animation: none;\n}\n\n.hark-dot--busy {\n  background: var(--gl-green);\n}\n\n@keyframes hark-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n\n/* \u2500\u2500 composer bar & status chip (Hermes Desktop) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-bar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 10px;\n  margin: 0 0 6px;\n  border-radius: 8px;\n  background: color-mix(in srgb, var(--gl-accent) 7%, transparent);\n  border: 1px solid color-mix(in srgb, var(--gl-accent) 22%, transparent);\n  color: var(--gl-text);\n  font-size: 12px;\n  min-width: 0;\n}\n\n.hark-bar--error {\n  background: color-mix(in srgb, var(--gl-red) 8%, transparent);\n  border-color: color-mix(in srgb, var(--gl-red) 28%, transparent);\n}\n\n.hark-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-bar__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }\n.hark-bar__status { display: flex; gap: 6px; align-items: baseline; }\n.hark-bar__caption { color: var(--gl-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n\n.hark-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 2px 8px;\n  border-radius: 999px;\n  background: var(--gl-soft);\n  color: var(--gl-text);\n  white-space: nowrap;\n  max-width: 224px;\n  overflow: hidden;\n}\n\n.hark-icon--danger { color: var(--gl-red) !important; }\n.hark-icon--warn { color: var(--gl-yellow) !important; }\n.hark-composer-btn--live { color: var(--gl-green) !important; animation: hark-pulse 1.8s ease-in-out infinite; }\n\n.hark-status {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  border: 0;\n  background: transparent;\n  cursor: pointer;\n  color: var(--gl-text);\n  font: inherit;\n  font-size: 11px;\n  padding: 0 8px;\n  border-radius: 6px;\n}\n\n.hark-status:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-status .hark-dot {\n  margin-top: 0;\n  width: 6px;\n  height: 6px;\n}\n\n/* \u2500\u2500 settings accordion \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-link {\n  background: none;\n  border: 0;\n  padding: 2px 4px;\n  border-radius: 4px;\n  color: var(--gl-accent);\n  cursor: pointer;\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  text-align: left;\n  transition: opacity 150ms ease;\n}\n\n.hark-link:hover:not([disabled]) {\n  opacity: 0.8;\n}\n\n.hark-link:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-settings {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  margin-top: 0;\n}\n\n.hark-settings__row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }\n.hark-settings__list { display: flex; flex-direction: column; gap: 4px; }\n.hark-settings__persona { display: flex; gap: 10px; align-items: center; font-size: 12px; }\n.hark-input--tight { max-width: 180px; }\n\n.hark-settings .hark-native-select[disabled],\n.hark-settings .hark-input[disabled],\n.hark-settings .hark-link[disabled] {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.hark-settings .hark-input { width: 100%; }\n\n.hark-set {\n  border-bottom: 1px solid var(--gl-line);\n}\n\n.hark-set--open {\n  background: color-mix(in srgb, var(--gl-soft) 70%, transparent);\n  border-radius: 10px;\n  border-bottom-color: transparent;\n  padding: 0 12px;\n  margin: 4px 0;\n}\n\n.hark-set:last-of-type {\n  border-bottom: 0;\n}\n\n.hark-set__title {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 44px;\n  padding: 10px 4px;\n  background: none;\n  border: 0;\n  color: var(--gl-text);\n  font: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  text-align: left;\n  cursor: pointer;\n  transition: color 150ms ease;\n}\n\n.hark-set__title:hover {\n  color: var(--gl-accent);\n}\n\n.hark-set__title:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n  border-radius: 6px;\n}\n\n.hark-set__body {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 4px 4px 16px;\n}\n\n.hark-set__chev {\n  color: var(--gl-dim);\n  font-size: 12px;\n  line-height: 1;\n  flex: none;\n}\n\n/* Tactile pill toggle switch (replaces raw browser checkboxes in both Plugin and Standalone) */\n.hark-row {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  min-height: 36px;\n  font-size: 13px;\n}\n\n.hark-row > input[type='checkbox'] {\n  appearance: none;\n  -webkit-appearance: none;\n  position: relative;\n  order: 2;\n  margin: 0 0 0 auto;\n  width: 36px;\n  height: 20px;\n  border-radius: 999px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-soft);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 180ms ease, border-color 180ms ease;\n}\n\n.hark-row > input[type='checkbox']::after {\n  content: '';\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 14px;\n  height: 14px;\n  border-radius: 50%;\n  background: var(--gl-dim);\n  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;\n}\n\n.hark-row > input[type='checkbox']:checked {\n  background: var(--gl-green);\n  border-color: transparent;\n}\n\n.hark-row > input[type='checkbox']:checked::after {\n  transform: translateX(16px);\n  background: #ffffff;\n}\n\n.hark-row > input[type='checkbox']:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-row > input[type='checkbox'][disabled] {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.hark-row--stack {\n  flex-direction: column;\n  align-items: stretch;\n  gap: 6px;\n}\n\n.hark-row--select {\n  align-items: center;\n}\n\n.hark-row--select .hark-native-select {\n  max-width: 184px;\n  flex: none;\n  margin-left: auto;\n}\n\n.hark-row__body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n  flex: 1;\n}\n\n.hark-row__label {\n  line-height: 1.4;\n}\n\n.hark-input--num {\n  max-width: 96px;\n  flex: none;\n}\n\n.hark-row > .hark-link {\n  margin-left: auto;\n}\n\n/* \u2500\u2500 reduced motion \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n@media (prefers-reduced-motion: reduce) {\n  .hark-dot,\n  .hark-composer-btn--live {\n    animation: none !important;\n  }\n  .hark-pickers,\n  .hark-tab,\n  .hark-native-select,\n  .hark-input,\n  .hark-thread--open,\n  .hark-link,\n  .hark-set__title,\n  .hark-orb-stage::before,\n  .hark-meter__bar,\n  .hark-row > input[type='checkbox'],\n  .hark-row > input[type='checkbox']::after,\n  .hark-prompt,\n  .hark-toast {\n    transition: none !important;\n  }\n}\n"
+const CSS = "/* hark \u2014 Studio Desk Instrument design system.\n   Shared by Hermes Desktop (--ui-*), Hermes Dashboard (--color-*), and Standalone mode.\n   4px spacing grid, neutral graphite surfaces, quiet hairlines, one focal point (the Orb). */\n\n.hark-page {\n  --gl-bg: var(--ui-bg-primary, var(--color-background, #111214));\n  --gl-surface: var(--ui-bg-secondary, var(--color-card, #17181c));\n  --gl-raised: var(--ui-bg-tertiary, var(--color-muted, #1e2026));\n  --gl-accent: var(--ui-accent, var(--color-primary, #e4e7ee));\n  --gl-text: var(--ui-text-primary, var(--color-foreground, #eef0f4));\n  --gl-secondary: var(--ui-text-secondary, var(--color-muted-foreground, #9aa1ae));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground, #747b89));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border, rgba(255, 255, 255, 0.09)));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted, rgba(255, 255, 255, 0.05)));\n  --gl-red: var(--ui-red, var(--color-destructive, #e56363));\n  --gl-green: var(--ui-green, #45b97c);\n  --gl-yellow: var(--ui-yellow, #d9a441);\n\n  display: grid;\n  grid-template-columns: minmax(288px, 376px) minmax(0, 1fr);\n  gap: 16px;\n  height: 100%;\n  min-height: 0;\n  padding: 16px;\n  color: var(--gl-text);\n  font-size: 13px;\n  line-height: 1.5;\n  box-sizing: border-box;\n  -webkit-font-smoothing: antialiased;\n}\n\n@media (max-width: 800px) {\n  .hark-page {\n    grid-template-columns: 1fr;\n    overflow: auto;\n    padding: 12px;\n    gap: 12px;\n  }\n}\n\n.hark-bar,\n.hark-status,\n.hark-composer-btn--live {\n  --gl-accent: var(--ui-accent, var(--color-primary, #e4e7ee));\n  --gl-text: var(--ui-text-primary, var(--color-foreground, #eef0f4));\n  --gl-dim: var(--ui-text-tertiary, var(--color-muted-foreground, #747b89));\n  --gl-line: var(--ui-stroke-tertiary, var(--color-border, rgba(255, 255, 255, 0.09)));\n  --gl-soft: var(--ui-bg-quaternary, var(--color-muted, rgba(255, 255, 255, 0.05)));\n  --gl-red: var(--ui-red, var(--color-destructive, #e56363));\n}\n\n/* \u2500\u2500 acoustic stage (left) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 12px;\n  padding: 24px 20px 20px;\n  border: 1px solid var(--gl-line);\n  border-radius: 12px;\n  background: var(--gl-surface);\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);\n  min-height: 0;\n  overflow: auto;\n}\n\n.hark-stage__hero {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n}\n\n/* Ambient halo strictly scoped behind the Orb */\n.hark-orb-stage {\n  position: relative;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 4px;\n}\n\n.hark-orb-stage::before {\n  content: '';\n  position: absolute;\n  inset: -14px;\n  border-radius: 50%;\n  background: radial-gradient(circle, color-mix(in srgb, var(--gl-accent) 10%, transparent) 0%, transparent 68%);\n  opacity: 0.45;\n  pointer-events: none;\n  transition: opacity 280ms ease, background 280ms ease, transform 280ms ease;\n}\n\n.hark-stage--live .hark-orb-stage::before {\n  background: radial-gradient(circle, color-mix(in srgb, var(--gl-green) 22%, transparent) 0%, transparent 70%);\n  opacity: 0.9;\n  transform: scale(1.04);\n}\n\n.hark-stage--muted .hark-orb-stage::before {\n  background: radial-gradient(circle, color-mix(in srgb, var(--gl-yellow) 18%, transparent) 0%, transparent 70%);\n  opacity: 0.7;\n}\n\n.hark-stage--error .hark-orb-stage::before {\n  background: radial-gradient(circle, color-mix(in srgb, var(--gl-red) 22%, transparent) 0%, transparent 70%);\n  opacity: 0.85;\n}\n\n/* Compact 16-bar live audio level meter */\n.hark-meter {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 18px;\n  padding: 0 8px;\n  opacity: 0.35;\n  transition: opacity 200ms ease;\n}\n\n.hark-stage--live .hark-meter {\n  opacity: 1;\n}\n\n.hark-meter__bar {\n  width: 2px;\n  height: 4px;\n  border-radius: 999px;\n  background: var(--gl-dim);\n  transition: height 70ms linear, background-color 150ms ease;\n}\n\n.hark-stage--live .hark-meter__bar {\n  background: var(--gl-green);\n}\n\n.hark-stage--muted .hark-meter__bar {\n  background: var(--gl-yellow);\n  opacity: 0.5;\n}\n\n.hark-stage__phase {\n  font-size: 16px;\n  font-weight: 500;\n  letter-spacing: -0.01em;\n  color: var(--gl-text);\n  margin-top: 4px;\n}\n\n.hark-stage__meta {\n  font-size: 12px;\n  color: var(--gl-dim);\n  text-align: center;\n  font-variant-numeric: tabular-nums;\n}\n\n.hark-orb {\n  display: block;\n  flex: none;\n}\n\n.hark-controls {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  margin-top: 4px;\n  width: 100%;\n}\n\n/* Interactive capability pills (click to toggle Vision / Desktop / Voice approve / Web) */\n.hark-caps {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  margin-top: 4px;\n}\n\n.hark-cap {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 3px 10px;\n  border-radius: 999px;\n  border: 1px solid var(--gl-line);\n  background: transparent;\n  color: var(--gl-dim);\n  font: inherit;\n  font-size: 11px;\n  font-weight: 500;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;\n}\n\nbutton.hark-cap {\n  cursor: pointer;\n}\n\nbutton.hark-cap:hover {\n  background: var(--gl-soft);\n  border-color: color-mix(in srgb, var(--gl-text) 22%, transparent);\n  color: var(--gl-text);\n}\n\nbutton.hark-cap:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-cap--on {\n  color: var(--gl-text);\n  background: color-mix(in srgb, var(--gl-green) 9%, transparent);\n  border-color: color-mix(in srgb, var(--gl-green) 32%, transparent);\n}\n\n.hark-cap__dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--gl-dim);\n  opacity: 0.4;\n  flex: none;\n  transition: background-color 150ms ease, opacity 150ms ease;\n}\n\n.hark-cap--on .hark-cap__dot {\n  background: var(--gl-green);\n  opacity: 1;\n}\n\n/* Keycap signature detail */\n.hark-kbd {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: 5px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-soft);\n  color: var(--gl-secondary);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.5;\n  white-space: nowrap;\n}\n\n.hark-pickers {\n  display: grid;\n  grid-template-columns: 1fr;\n  gap: 8px;\n  width: 100%;\n  margin-top: 8px;\n  padding-top: 12px;\n  border-top: 1px solid var(--gl-line);\n  transition: opacity 200ms ease;\n}\n\n.hark-stage--live .hark-pickers {\n  opacity: 0.72;\n}\n\n.hark-stage--live .hark-pickers:hover,\n.hark-stage--live .hark-pickers:focus-within {\n  opacity: 1;\n}\n\n.hark-field {\n  display: grid;\n  grid-template-columns: 64px minmax(0, 1fr);\n  align-items: center;\n  gap: 8px;\n}\n\n.hark-field__label {\n  color: var(--gl-dim);\n  font-size: 12px;\n  font-weight: 500;\n}\n\n.hark-select {\n  width: 100%;\n  min-width: 0;\n}\n\n.hark-native-select {\n  width: 100%;\n  min-width: 0;\n  min-height: 32px;\n  padding: 4px 8px;\n  border-radius: 8px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-bg);\n  color: var(--gl-text);\n  font: inherit;\n  cursor: pointer;\n  transition: border-color 160ms ease;\n}\n\n.hark-native-select:hover:not([disabled]) {\n  border-color: color-mix(in srgb, var(--gl-text) 24%, transparent);\n}\n\n.hark-native-select:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-type {\n  width: 100%;\n  margin-top: auto;\n  padding-top: 8px;\n}\n\n.hark-input {\n  width: 100%;\n  min-height: 36px;\n  box-sizing: border-box;\n  padding: 6px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-bg);\n  color: var(--gl-text);\n  font: inherit;\n  outline: none;\n  transition: border-color 160ms ease;\n}\n\n.hark-input:hover:not([disabled]) {\n  border-color: color-mix(in srgb, var(--gl-text) 24%, transparent);\n}\n\n.hark-input:focus-visible,\n.hark-input:focus {\n  border-color: var(--gl-accent);\n  outline: 2px solid color-mix(in srgb, var(--gl-accent) 25%, transparent);\n  outline-offset: 0;\n}\n\n.hark-setup {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  text-align: center;\n  padding: 16px;\n  border-radius: 10px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-soft);\n  width: 100%;\n  box-sizing: border-box;\n}\n\n.hark-error {\n  color: var(--gl-red);\n  text-align: center;\n  max-width: 360px;\n  font-size: 12px;\n}\n\n/* \u2500\u2500 instrument panel (right) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-side {\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  border: 1px solid var(--gl-line);\n  border-radius: 12px;\n  background: var(--gl-surface);\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);\n  overflow: hidden;\n}\n\n.hark-tabs {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  padding: 8px 12px;\n  border-bottom: 1px solid var(--gl-line);\n}\n\n.hark-tab {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  border: 0;\n  background: transparent;\n  color: var(--gl-dim);\n  font: inherit;\n  font-size: 13px;\n  font-weight: 400;\n  min-height: 32px;\n  padding: 4px 12px;\n  border-radius: 8px;\n  cursor: pointer;\n  transition: color 160ms ease, background-color 160ms ease;\n}\n\n.hark-tab:hover {\n  color: var(--gl-text);\n  background: var(--gl-soft);\n}\n\n.hark-tab:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-tab--on {\n  color: var(--gl-text);\n  background: var(--gl-soft);\n  font-weight: 500;\n}\n\n.hark-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow: auto;\n  padding: 16px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.hark-empty {\n  padding: 40px 20px;\n  color: var(--gl-dim);\n  text-align: center;\n  font-size: 13px;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 16px;\n  margin: auto 0;\n}\n\n.hark-prompts {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: center;\n  gap: 8px;\n  max-width: 440px;\n}\n\n.hark-prompt {\n  display: inline-flex;\n  align-items: center;\n  padding: 6px 12px;\n  border-radius: 999px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-bg);\n  color: var(--gl-secondary);\n  font: inherit;\n  font-size: 12px;\n  cursor: pointer;\n  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease, transform 150ms ease;\n}\n\n.hark-prompt:hover {\n  color: var(--gl-text);\n  border-color: color-mix(in srgb, var(--gl-text) 26%, transparent);\n  background: var(--gl-soft);\n  transform: translateY(-1px);\n}\n\n.hark-prompt:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n/* One-click mode presets in Settings */\n.hark-presets {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 8px;\n  margin-bottom: 12px;\n}\n\n@media (max-width: 520px) {\n  .hark-presets { grid-template-columns: 1fr; }\n}\n\n.hark-preset {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 2px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-bg);\n  color: var(--gl-text);\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: border-color 160ms ease, background-color 160ms ease;\n}\n\n.hark-preset:hover {\n  background: var(--gl-soft);\n  border-color: color-mix(in srgb, var(--gl-text) 24%, transparent);\n}\n\n.hark-preset:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-preset__name {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--gl-text);\n}\n\n.hark-preset__desc {\n  font-size: 11px;\n  color: var(--gl-dim);\n  line-height: 1.35;\n}\n\n/* Floating save toast */\n.hark-toast {\n  position: fixed;\n  right: 20px;\n  bottom: 20px;\n  z-index: 90;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  padding: 8px 14px;\n  border-radius: 10px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-surface);\n  color: var(--gl-text);\n  font-size: 12px;\n  font-weight: 500;\n  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);\n  opacity: 0;\n  transform: translateY(8px);\n  pointer-events: none;\n  transition: opacity 180ms ease, transform 180ms ease;\n}\n\n.hark-toast--show {\n  opacity: 1;\n  transform: translateY(0);\n}\n\n/* \u2500\u2500 transcript (sentence case, editorial rhythm) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-line {\n  display: grid;\n  grid-template-columns: 72px minmax(0, 1fr);\n  gap: 12px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  line-height: 1.55;\n  align-items: baseline;\n}\n\n.hark-line--user {\n  background: var(--gl-soft);\n}\n\n.hark-line__who {\n  color: var(--gl-dim);\n  font-size: 12px;\n  font-weight: 500;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.hark-line--assistant .hark-line__who {\n  color: var(--gl-text);\n}\n\n.hark-line--system {\n  padding: 4px 10px;\n}\n\n.hark-line--system .hark-line__who {\n  color: var(--gl-dim);\n  opacity: 0.75;\n}\n\n.hark-line--system .hark-line__text {\n  color: var(--gl-dim);\n  font-size: 12px;\n}\n\n/* \u2500\u2500 task queue & activity cards \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-task-queue {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px;\n  border: 1px solid var(--gl-line);\n  border-radius: 10px;\n  background: color-mix(in srgb, var(--gl-soft) 50%, transparent);\n}\n\n.hark-task-queue__head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0 2px 4px;\n}\n\n.hark-task {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-surface);\n}\n\n.hark-task__body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n  flex: 1;\n  overflow-wrap: anywhere;\n}\n\n.hark-task__status {\n  flex: none;\n  font-size: 11px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n}\n\n.hark-task__status--working { color: var(--gl-accent); }\n.hark-task__status--queued { color: var(--gl-yellow); }\n.hark-task__status--done { color: var(--gl-green); }\n.hark-task__status--failed, .hark-task--failed { color: var(--gl-red); }\n\n.hark-card {\n  border: 1px solid var(--gl-line);\n  border-radius: 10px;\n  padding: 12px 14px;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  background: var(--gl-bg);\n}\n\n.hark-card--working {\n  border-color: color-mix(in srgb, var(--gl-accent) 45%, transparent);\n}\n\n.hark-card--failed {\n  border-color: color-mix(in srgb, var(--gl-red) 45%, transparent);\n}\n\n.hark-card--tier4 {\n  border-color: color-mix(in srgb, var(--gl-yellow) 52%, transparent);\n  background: color-mix(in srgb, var(--gl-yellow) 6%, var(--gl-bg));\n}\n\n.hark-card__approval--tier4 {\n  border-top-color: color-mix(in srgb, var(--gl-yellow) 36%, transparent);\n}\n\n.hark-tier4-lock {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  margin-left: auto;\n  padding: 2px 8px;\n  border-radius: 999px;\n  border: 1px solid color-mix(in srgb, var(--gl-yellow) 45%, transparent);\n  background: color-mix(in srgb, var(--gl-yellow) 12%, transparent);\n  color: var(--gl-yellow);\n  font-size: 11px;\n  font-weight: 500;\n  line-height: 1.4;\n  white-space: nowrap;\n}\n\n.hark-tier4-hint {\n  font-size: 11px;\n  color: var(--gl-yellow);\n  opacity: 0.9;\n}\n\n/* Live step progress pill (polled only while call is active) */\n.hark-progress-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  max-width: 100%;\n  padding: 4px 10px;\n  margin-top: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-soft);\n  color: var(--gl-text);\n  font-size: 11px;\n  line-height: 1.4;\n  box-sizing: border-box;\n}\n\n.hark-progress-pill--done {\n  border-color: color-mix(in srgb, var(--gl-green) 36%, transparent);\n  background: color-mix(in srgb, var(--gl-green) 8%, transparent);\n}\n\n.hark-progress-pill--error {\n  border-color: color-mix(in srgb, var(--gl-red) 40%, transparent);\n  background: color-mix(in srgb, var(--gl-red) 8%, transparent);\n  color: var(--gl-red);\n}\n\n.hark-progress-pill__dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  flex: none;\n  background: var(--gl-accent);\n  animation: hark-pulse 1.4s ease-in-out infinite;\n}\n\n.hark-progress-pill--done .hark-progress-pill__dot {\n  background: var(--gl-green);\n  animation: none;\n}\n\n.hark-progress-pill--error .hark-progress-pill__dot {\n  background: var(--gl-red);\n  animation: none;\n}\n\n.hark-progress-pill__step {\n  font-weight: 500;\n  white-space: nowrap;\n}\n\n.hark-progress-pill__detail {\n  color: var(--gl-dim);\n  max-width: 160px;\n}\n\n.hark-progress-pill__pct {\n  color: var(--gl-dim);\n  flex: none;\n}\n\n.hark-card__head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.hark-card__head > button {\n  margin-left: auto;\n}\n\n.hark-card__req {\n  color: var(--gl-text);\n}\n\n.hark-card__result {\n  color: var(--gl-secondary);\n  white-space: pre-wrap;\n  max-height: 192px;\n  overflow: auto;\n}\n\n.hark-card__approval {\n  display: grid;\n  gap: 8px;\n  margin-top: 8px;\n  padding-top: 10px;\n  border-top: 1px solid var(--gl-line);\n}\n\n.hark-card__actions {\n  display: flex;\n  gap: 8px;\n}\n\n.hark-act {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  padding: 4px 2px;\n}\n\n.hark-act--error {\n  color: var(--gl-red);\n}\n\n.hark-thread {\n  display: flex;\n  gap: 10px;\n  align-items: flex-start;\n  padding: 8px 6px;\n  border-bottom: 1px solid var(--gl-line);\n}\n\n.hark-thread--open {\n  cursor: pointer;\n  border-radius: 8px;\n  transition: background-color 160ms ease;\n}\n\n.hark-thread--open:hover {\n  background: var(--gl-soft);\n}\n\n.hark-thread__body {\n  min-width: 0;\n  flex: 1;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.hark-thread__title {\n  display: flex;\n  gap: 8px;\n  align-items: baseline;\n  justify-content: space-between;\n  min-width: 0;\n}\n\n.hark-strong { font-weight: 500; }\n.hark-dim { color: var(--gl-dim); }\n.hark-small { font-size: 12px; }\n.hark-mono { font-variant-numeric: tabular-nums; }\n.hark-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }\n\n.hark-dot {\n  display: inline-block;\n  flex: none;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  background: var(--gl-green);\n  margin-top: 5px;\n  animation: hark-pulse 1.8s ease-in-out infinite;\n}\n\n.hark-dot--muted,\n.hark-dot--idle {\n  background: var(--gl-dim);\n  animation: none;\n}\n\n.hark-dot--bot {\n  background: var(--ui-purple, var(--gl-accent));\n  animation: none;\n}\n\n.hark-dot--busy {\n  background: var(--gl-green);\n}\n\n@keyframes hark-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n\n/* \u2500\u2500 composer bar & status chip (Hermes Desktop) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-bar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 10px;\n  margin: 0 0 6px;\n  border-radius: 8px;\n  background: color-mix(in srgb, var(--gl-accent) 7%, transparent);\n  border: 1px solid color-mix(in srgb, var(--gl-accent) 22%, transparent);\n  color: var(--gl-text);\n  font-size: 12px;\n  min-width: 0;\n}\n\n.hark-bar--error {\n  background: color-mix(in srgb, var(--gl-red) 8%, transparent);\n  border-color: color-mix(in srgb, var(--gl-red) 28%, transparent);\n}\n\n.hark-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.hark-bar__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }\n.hark-bar__status { display: flex; gap: 6px; align-items: baseline; }\n.hark-bar__caption { color: var(--gl-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n\n.hark-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 2px 8px;\n  border-radius: 999px;\n  background: var(--gl-soft);\n  color: var(--gl-text);\n  white-space: nowrap;\n  max-width: 224px;\n  overflow: hidden;\n}\n\n.hark-icon--danger { color: var(--gl-red) !important; }\n.hark-icon--warn { color: var(--gl-yellow) !important; }\n.hark-composer-btn--live { color: var(--gl-green) !important; animation: hark-pulse 1.8s ease-in-out infinite; }\n\n.hark-status {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  border: 0;\n  background: transparent;\n  cursor: pointer;\n  color: var(--gl-text);\n  font: inherit;\n  font-size: 11px;\n  padding: 0 8px;\n  border-radius: 6px;\n}\n\n.hark-status:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-status .hark-dot {\n  margin-top: 0;\n  width: 6px;\n  height: 6px;\n}\n\n/* \u2500\u2500 settings accordion \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.hark-link {\n  background: none;\n  border: 0;\n  padding: 2px 4px;\n  border-radius: 4px;\n  color: var(--gl-accent);\n  cursor: pointer;\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  text-align: left;\n  transition: opacity 150ms ease;\n}\n\n.hark-link:hover:not([disabled]) {\n  opacity: 0.8;\n}\n\n.hark-link:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-settings {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  margin-top: 0;\n}\n\n.hark-settings__row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }\n.hark-settings__list { display: flex; flex-direction: column; gap: 4px; }\n.hark-settings__persona { display: flex; gap: 10px; align-items: center; font-size: 12px; }\n.hark-input--tight { max-width: 180px; }\n\n.hark-settings .hark-native-select[disabled],\n.hark-settings .hark-input[disabled],\n.hark-settings .hark-link[disabled] {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.hark-settings .hark-input { width: 100%; }\n\n.hark-set {\n  border-bottom: 1px solid var(--gl-line);\n}\n\n.hark-set--open {\n  background: color-mix(in srgb, var(--gl-soft) 70%, transparent);\n  border-radius: 10px;\n  border-bottom-color: transparent;\n  padding: 0 12px;\n  margin: 4px 0;\n}\n\n.hark-set:last-of-type {\n  border-bottom: 0;\n}\n\n.hark-set__title {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 44px;\n  padding: 10px 4px;\n  background: none;\n  border: 0;\n  color: var(--gl-text);\n  font: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  text-align: left;\n  cursor: pointer;\n  transition: color 150ms ease;\n}\n\n.hark-set__title:hover {\n  color: var(--gl-accent);\n}\n\n.hark-set__title:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n  border-radius: 6px;\n}\n\n.hark-set__body {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 4px 4px 16px;\n}\n\n.hark-set__chev {\n  color: var(--gl-dim);\n  font-size: 12px;\n  line-height: 1;\n  flex: none;\n}\n\n/* Tactile pill toggle switch (replaces raw browser checkboxes in both Plugin and Standalone) */\n.hark-row {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  min-height: 36px;\n  font-size: 13px;\n}\n\n.hark-row > input[type='checkbox'] {\n  appearance: none;\n  -webkit-appearance: none;\n  position: relative;\n  order: 2;\n  margin: 0 0 0 auto;\n  width: 36px;\n  height: 20px;\n  border-radius: 999px;\n  border: 1px solid var(--gl-line);\n  background: var(--gl-soft);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 180ms ease, border-color 180ms ease;\n}\n\n.hark-row > input[type='checkbox']::after {\n  content: '';\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 14px;\n  height: 14px;\n  border-radius: 50%;\n  background: var(--gl-dim);\n  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;\n}\n\n.hark-row > input[type='checkbox']:checked {\n  background: var(--gl-green);\n  border-color: transparent;\n}\n\n.hark-row > input[type='checkbox']:checked::after {\n  transform: translateX(16px);\n  background: #ffffff;\n}\n\n.hark-row > input[type='checkbox']:focus-visible {\n  outline: 2px solid var(--gl-accent);\n  outline-offset: 2px;\n}\n\n.hark-row > input[type='checkbox'][disabled] {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n.hark-row--stack {\n  flex-direction: column;\n  align-items: stretch;\n  gap: 6px;\n}\n\n.hark-row--select {\n  align-items: center;\n}\n\n.hark-row--select .hark-native-select {\n  max-width: 184px;\n  flex: none;\n  margin-left: auto;\n}\n\n.hark-row__body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n  flex: 1;\n}\n\n.hark-row__label {\n  line-height: 1.4;\n}\n\n.hark-input--num {\n  max-width: 96px;\n  flex: none;\n}\n\n.hark-row > .hark-link {\n  margin-left: auto;\n}\n\n/* \u2500\u2500 reduced motion \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n@media (prefers-reduced-motion: reduce) {\n  .hark-dot,\n  .hark-composer-btn--live,\n  .hark-progress-pill__dot {\n    animation: none !important;\n  }\n  .hark-pickers,\n  .hark-tab,\n  .hark-native-select,\n  .hark-input,\n  .hark-thread--open,\n  .hark-link,\n  .hark-set__title,\n  .hark-orb-stage::before,\n  .hark-meter__bar,\n  .hark-row > input[type='checkbox'],\n  .hark-row > input[type='checkbox']::after,\n  .hark-prompt,\n  .hark-toast {\n    transition: none !important;\n  }\n}\n"
 
 const $call = atom(null)
 const $status = atom(null)
@@ -3775,8 +4310,22 @@ function endCall() {
 function Orb({ size }) {
   const ref = useRef(null)
   const call = useValue($call)
-  const phaseRef = useRef('idle')
-  phaseRef.current = call ? call.phase : 'idle'
+  const status = useValue($status)
+  const liveRef = useRef({ phase: 'idle', muted: false, userSpeaking: false, modelSpeaking: false, mood: '', skin: 'obsidian-mist' })
+  const ptrRef = useRef({ x: 0, y: 0 })
+  const tier4Active = Boolean(
+    (call && call.editApproval && (call.editApproval.click_only === true || Number(call.editApproval.tier) >= 4)) ||
+    (call && call.delegation && call.delegation.approval && (call.delegation.approval.click_only === true || Number(call.delegation.approval.tier) >= 4))
+  )
+  const settings = (status && status.settings) || {}
+  liveRef.current = {
+    phase: call ? call.phase : 'idle',
+    muted: Boolean(call && call.muted),
+    userSpeaking: Boolean(call && call.userSpeaking),
+    modelSpeaking: Boolean(call && call.modelSpeaking),
+    mood: tier4Active ? 'tier4' : '',
+    skin: (status && status.orb_skin) || settings.orb_skin || 'obsidian-mist'
+  }
 
   useEffect(() => {
     const canvas = ref.current
@@ -3794,9 +4343,26 @@ function Orb({ size }) {
     let raf = 0
 
     const frame = now => {
-      const lv = engine ? engine.levels() : { input: 0, output: 0 }
-      const v = engine ? engine.visual() : { working: false, tools: 0 }
-      orb.draw(g, canvas.width, { ...lv, ...v, phase: phaseRef.current, color: accent, reduced, now })
+      if (!document.hidden) {
+        const lv = engine ? engine.levels() : { input: 0, output: 0 }
+        const v = engine ? engine.visual() : { working: false, tools: 0 }
+        const cur = liveRef.current
+        orb.draw(g, canvas.width, {
+          ...lv,
+          ...v,
+          phase: cur.phase,
+          muted: cur.muted,
+          userSpeaking: cur.userSpeaking,
+          modelSpeaking: cur.modelSpeaking,
+          mood: cur.mood || undefined,
+          skin: cur.skin,
+          pointerX: ptrRef.current.x,
+          pointerY: ptrRef.current.y,
+          color: accent,
+          reduced,
+          now
+        })
+      }
       raf = window.requestAnimationFrame(frame)
     }
 
@@ -3805,7 +4371,106 @@ function Orb({ size }) {
     return () => window.cancelAnimationFrame(raf)
   }, [size])
 
-  return jsx('canvas', { className: 'hark-orb', ref, style: { height: `${size}px`, width: `${size}px` } })
+  const interactive = size >= 80
+  const onPointerMove = interactive
+    ? event => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          ptrRef.current.x = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1))
+          ptrRef.current.y = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1))
+        }
+      }
+    : undefined
+  const onPointerLeave = interactive
+    ? () => {
+        ptrRef.current.x = 0
+        ptrRef.current.y = 0
+      }
+    : undefined
+
+  return jsx('canvas', {
+    className: 'hark-orb',
+    onPointerLeave,
+    onPointerMove,
+    ref,
+    style: { height: `${size}px`, width: `${size}px` }
+  })
+}
+
+function isTier4Lock(item) {
+  return Boolean(item && (item.click_only === true || Number(item.tier) >= 4))
+}
+
+function LiveProgressPill({ live }) {
+  const [ev, setEv] = useState(null)
+
+  useEffect(() => {
+    if (!live) {
+      setEv(null)
+      return undefined
+    }
+    let stopped = false
+    let unsupported = false
+    let seq = 0
+    let clearTimer = 0
+
+    const poll = async () => {
+      if (stopped || unsupported || document.hidden) {
+        return
+      }
+      try {
+        const res = await rest(`/progress?since=${seq}`)
+        const list = Array.isArray(res) ? res : (res && res.events) || []
+        if (stopped || !list.length) {
+          return
+        }
+        const latest = list[list.length - 1]
+        if (latest && Number.isFinite(Number(latest.seq))) {
+          seq = Math.max(seq, Number(latest.seq))
+        }
+        if (latest && latest.step) {
+          setEv(latest)
+          window.clearTimeout(clearTimer)
+          if (latest.status === 'done' || latest.status === 'ok' || latest.status === 'error') {
+            clearTimer = window.setTimeout(() => {
+              if (!stopped) {
+                setEv(null)
+              }
+            }, 5000)
+          }
+        }
+      } catch (error) {
+        if (/404|not found/i.test(String((error && error.message) || ''))) {
+          unsupported = true
+        }
+      }
+    }
+
+    void poll()
+    const id = window.setInterval(poll, 1200)
+    return () => {
+      stopped = true
+      window.clearInterval(id)
+      window.clearTimeout(clearTimer)
+    }
+  }, [live])
+
+  if (!live || !ev || !ev.step) {
+    return null
+  }
+  const st = ev.status === 'done' || ev.status === 'ok' ? 'done' : ev.status === 'error' ? 'error' : 'working'
+  const pct = Number.isFinite(Number(ev.pct)) ? `${Math.round(Number(ev.pct))}%` : ''
+
+  return jsxs('div', {
+    className: `hark-progress-pill hark-progress-pill--${st}`,
+    role: 'status',
+    children: [
+      jsx('span', { className: 'hark-progress-pill__dot' }),
+      jsx('span', { className: 'hark-progress-pill__step', children: ev.step }),
+      ev.detail ? jsx('span', { className: 'hark-progress-pill__detail hark-ellipsis', children: ev.detail }) : null,
+      pct ? jsx('span', { className: 'hark-progress-pill__pct hark-mono', children: pct }) : null
+    ]
+  })
 }
 
 function Ticker({ since }) {
@@ -4049,28 +4714,33 @@ function Activity({ call }) {
         ]
       }),
       call && call.editApproval
-        ? jsxs('div', {
-            className: 'hark-card hark-card--working',
-            children: [
-              jsxs('div', {
-                className: 'hark-card__head',
-                children: [
-                  jsx(Codicon, { name: 'edit', size: '0.85rem' }),
-                  jsx('span', { className: 'hark-strong', children: 'Approve this file change' })
-                ]
-              }),
-              jsx('div', { className: 'hark-card__req', children: `${call.editApproval.path} · line ${call.editApproval.line}` }),
-              jsx('div', { className: 'hark-mono', children: `- ${call.editApproval.before || '(nothing)'}` }),
-              jsx('div', { className: 'hark-mono', children: `+ ${call.editApproval.after}` }),
-              jsx('div', {
-                className: 'hark-card__actions',
-                children: [
-                  jsx(Button, { key: 'yes', onClick: () => void getEngine().answerEdit('approve'), size: 'xs', type: 'button', children: 'Approve' }),
-                  jsx(Button, { key: 'no', onClick: () => void getEngine().answerEdit('deny'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
-                ]
-              })
-            ]
-          })
+        ? (() => {
+            const locked = isTier4Lock(call.editApproval)
+            return jsxs('div', {
+              className: locked ? 'hark-card hark-card--working hark-card--tier4' : 'hark-card hark-card--working',
+              children: [
+                jsxs('div', {
+                  className: 'hark-card__head',
+                  children: [
+                    jsx(Codicon, { name: locked ? 'lock' : 'edit', size: '0.85rem' }),
+                    jsx('span', { className: 'hark-strong', children: 'Approve this file change' }),
+                    locked ? jsx('span', { className: 'hark-tier4-lock', children: '🔒 Tier 4 · Click Only' }) : null
+                  ]
+                }),
+                jsx('div', { className: 'hark-card__req', children: `${call.editApproval.path} · line ${call.editApproval.line}` }),
+                jsx('div', { className: 'hark-mono', children: `- ${call.editApproval.before || '(nothing)'}` }),
+                jsx('div', { className: 'hark-mono', children: `+ ${call.editApproval.after}` }),
+                locked ? jsx('div', { className: 'hark-tier4-hint', children: 'Voice approval disabled — click Approve or Deny.' }) : null,
+                jsx('div', {
+                  className: 'hark-card__actions',
+                  children: [
+                    jsx(Button, { key: 'yes', onClick: () => void getEngine().answerEdit('approve', 'ui_click'), size: 'xs', type: 'button', children: 'Approve' }),
+                    jsx(Button, { key: 'no', onClick: () => void getEngine().answerEdit('deny', 'ui_click'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
+                  ]
+                })
+              ]
+            })
+          })()
         : null,
       d
         ? jsxs('div', {
@@ -4088,20 +4758,30 @@ function Activity({ call }) {
               }),
               jsx('div', { className: 'hark-card__req', children: d.request }),
               d.approval
-                ? jsxs('div', {
-                    className: 'hark-card__approval',
-                    children: [
-                      jsx('div', { className: 'hark-strong', children: 'Needs your approval' }),
-                      jsx('div', { className: 'hark-mono', children: d.approval.action }),
-                      jsx('div', {
-                        className: 'hark-card__actions',
-                        children: [
-                          jsx(Button, { key: 'yes', onClick: () => void getEngine().answerApproval('once'), size: 'xs', type: 'button', children: 'Approve' }),
-                          jsx(Button, { key: 'no', onClick: () => void getEngine().answerApproval('deny'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
-                        ]
-                      })
-                    ]
-                  })
+                ? (() => {
+                    const locked = isTier4Lock(d.approval)
+                    return jsxs('div', {
+                      className: locked ? 'hark-card__approval hark-card__approval--tier4' : 'hark-card__approval',
+                      children: [
+                        jsxs('div', {
+                          className: 'hark-card__head',
+                          children: [
+                            jsx('div', { className: 'hark-strong', children: 'Needs your approval' }),
+                            locked ? jsx('span', { className: 'hark-tier4-lock', children: '🔒 Tier 4 · Click Only' }) : null
+                          ]
+                        }),
+                        jsx('div', { className: 'hark-mono', children: d.approval.action }),
+                        locked ? jsx('div', { className: 'hark-tier4-hint', children: 'Voice approval disabled — click Approve or Deny.' }) : null,
+                        jsx('div', {
+                          className: 'hark-card__actions',
+                          children: [
+                            jsx(Button, { key: 'yes', onClick: () => void getEngine().answerApproval('once', 'ui_click'), size: 'xs', type: 'button', children: 'Approve' }),
+                            jsx(Button, { key: 'no', onClick: () => void getEngine().answerApproval('deny', 'ui_click'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
+                          ]
+                        })
+                      ]
+                    })
+                  })()
                 : null,
               d.status === 'working' && d.lastTool ? jsx('div', { className: 'hark-dim', children: `Using ${d.lastTool} · ${d.toolCount || 0} tool calls` }) : null,
               d.result ? jsx('div', { className: 'hark-card__result', children: d.result }) : null
@@ -4483,7 +5163,8 @@ function ConsolePage() {
               jsx('div', {
                 className: 'hark-stage__meta',
                 children: live ? jsxs('span', { children: [`${call.model} · ${call.voice} · ${call.personaLabel} · `, jsx(Ticker, { since: call.startedAt })] }) : 'Full-duplex voice with your Hermes agent'
-              })
+              }),
+              jsx(LiveProgressPill, { live })
             ]
           }),
           jsx('div', {

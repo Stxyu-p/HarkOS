@@ -1,0 +1,282 @@
+/* hark v3 — View 4: Plugins (4-stat Health Banner, Trinity Cards, MCP Manager, Core Capabilities) */
+
+import { api } from '../api.js'
+import { esc, state, toast } from '../state.js'
+
+const TRINITY_META = [
+  {
+    key: 'memcore',
+    settingKey: 'trinity_memcore',
+    title: 'MemCore',
+    desc: 'Governed bitemporal memory with Thai phonetic alias expansion and pre-tool lesson recall.',
+    tag: 'memcore'
+  },
+  {
+    key: 'skill_proof',
+    settingKey: 'trinity_skill_proof',
+    title: 'Skill Proof',
+    desc: 'Deterministic playbook routing and evolution queue digest for autonomous missions.',
+    tag: 'skill-proof'
+  },
+  {
+    key: 'trimtok',
+    settingKey: 'trinity_trimtok',
+    title: 'Trimtok',
+    desc: 'Fail-open deterministic context compressor preserving fault polarity on noisy tool output.',
+    tag: 'trimtok'
+  }
+]
+
+const CORE_CAPABILITIES = [
+  {
+    id: 'desktop',
+    title: 'Desktop & Media',
+    settingKey: 'desktop_tools',
+    desc: 'Pure Win32 hands, app launcher, media controls, and Co-Pilot human mouse override.',
+    tags: ['act', 'desktop_open', 'media']
+  },
+  {
+    id: 'vision',
+    title: 'Smart Adaptive Vision',
+    settingKey: 'screen_look',
+    desc: 'Zero-pixel window tracking, UI Automation, perceptual dHash diff, and 3 smart crop modes.',
+    tags: ['screen', 'look', 'cursor-crop']
+  },
+  {
+    id: 'files',
+    title: 'Multi-Root Files & Shell',
+    settingKey: 'file_tools',
+    desc: 'Read/search across home/workspace incl. .docx/.pdf, plus guarded Tier 2–4 edits & CLI.',
+    tags: ['files', 'shell', 'undo']
+  },
+  {
+    id: 'web',
+    title: 'Web Search & Quick Facts',
+    settingKey: 'google_search',
+    desc: 'Grounded web Q&A with pool-wide 429 cooldown protection and live progress events.',
+    tags: ['ask_web']
+  },
+  {
+    id: 'reader',
+    title: 'Universal Reader & TTS',
+    settingKey: 'desktop_tools',
+    desc: 'Read novels, docs, web pages, or clipboard aloud with bookmarks and edge-tts offload.',
+    tags: ['read_aloud', 'edge-tts']
+  },
+  {
+    id: 'mcp',
+    title: 'Local MCP Bridge',
+    settingKey: 'mcp_tools',
+    desc: 'Connect local stdio JSON-RPC 2.0 MCP servers configured in ~/.hark/mcp.json.',
+    tags: ['local_mcp']
+  },
+  {
+    id: 'memory',
+    title: 'Memory & Call Continuity',
+    settingKey: 'call_journal',
+    desc: 'Carry context and structured call digests seamlessly across voice sessions.',
+    tags: ['recall_memory', 'remember']
+  },
+  {
+    id: 'timers',
+    title: 'Local Desktop Timers',
+    settingKey: 'desktop_tools',
+    desc: 'Countdown reminders running locally with zero external dependencies.',
+    tags: ['set_timer']
+  }
+]
+
+export function createPluginsView(ctx) {
+  const $ = id => document.getElementById(id)
+  const el = {
+    refreshBtn: $('refreshToolsBtn'),
+    statBrain: $('poolMode'),
+    statPool: $('poolKeys'),
+    statTrinity: $('poolModel'),
+    statMcp: $('poolMemory'),
+    trinityGrid: $('trinityGrid'),
+    mcpName: $('mcpAddName'),
+    mcpCmd: $('mcpAddCmd'),
+    mcpArgs: $('mcpAddArgs'),
+    mcpAddBtn: $('mcpAddBtn'),
+    mcpList: $('mcpList'),
+    toolsGrid: $('toolsGrid')
+  }
+
+  let expandedMcp = new Set()
+
+  async function refresh() {
+    try {
+      const [tr, mcp] = await Promise.all([
+        api.trinity().catch(() => null),
+        api.mcpList().catch(() => null)
+      ])
+      if (tr) state.trinity = tr.plugins || tr
+      if (mcp) state.mcpServers = Array.isArray(mcp) ? mcp : (mcp.servers || mcp.items || [])
+    } catch {}
+    render()
+  }
+
+  function renderHealthBanner() {
+    const st = state.status || {}
+    const s = st.settings || {}
+    const brain = st.brain || {}
+    const brainLabel = brain.active_label || brain.model || s.brain_model || (s.brain_mode || 'auto')
+    el.statBrain.textContent = brainLabel
+
+    const pool = st.pool || {}
+    const total = Number(pool.keys || 0)
+    const avail = Number(pool.available != null ? pool.available : total)
+    el.statPool.textContent = total > 0 ? `${avail}/${total} ready` : (st.configured ? '1 key' : 'No key')
+
+    const tr = state.trinity || (st.trinity && (st.trinity.plugins || st.trinity)) || {}
+    const trKeys = ['memcore', 'skill_proof', 'trimtok']
+    const trActive = trKeys.filter(k => tr[k] && tr[k].enabled).length
+    const trAvail = trKeys.filter(k => tr[k] && tr[k].available).length
+    el.statTrinity.textContent = `${trActive}/${trAvail || 3} active`
+
+    const servers = state.mcpServers || []
+    el.statMcp.textContent = `${servers.length} server${servers.length === 1 ? '' : 's'}`
+  }
+
+  function renderTrinity() {
+    const st = state.status || {}
+    const s = st.settings || {}
+    const tr = state.trinity || (st.trinity && (st.trinity.plugins || st.trinity)) || {}
+
+    el.trinityGrid.innerHTML = TRINITY_META.map(meta => {
+      const info = tr[meta.key] || {}
+      const avail = Boolean(info.available)
+      const on = s[meta.settingKey] !== false
+      const saved = info.saved_tokens || info.tokens_saved || 0
+      const statBadge = meta.key === 'trimtok' && saved
+        ? `<span class="tag mono">${Number(saved).toLocaleString()} tok saved</span>`
+        : `<span class="tag mono">${avail ? 'detected' : 'not installed'}</span>`
+      return (
+        `<article class="card">` +
+        `  <div class="card__top">` +
+        `    <span class="card__title"><span class="status-dot ${avail && on ? 'status-dot--live' : ''}"></span>${esc(meta.title)}</span>` +
+        `    <input type="checkbox" class="switch" data-trinity-key="${esc(meta.settingKey)}" aria-label="Toggle ${esc(meta.title)}"${on ? ' checked' : ''} />` +
+        `  </div>` +
+        `  <p class="card__desc">${esc(meta.desc)}</p>` +
+        `  <div class="card__tags"><span class="tag mono">${esc(meta.tag)}</span>${statBadge}</div>` +
+        `</article>`
+      )
+    }).join('')
+  }
+
+  function renderMcp() {
+    const servers = state.mcpServers || []
+    if (!servers.length) {
+      el.mcpList.innerHTML = '<div class="empty-state empty-state--compact">No MCP servers configured yet. Add a stdio server above (saved to ~/.hark/mcp.json).</div>'
+      return
+    }
+    el.mcpList.innerHTML = servers.map(srv => {
+      const name = srv.name || srv.id || 'unnamed'
+      const cmd = [srv.command || '', ...(Array.isArray(srv.args) ? srv.args : [])].filter(Boolean).join(' ')
+      const tools = Array.isArray(srv.tools) ? srv.tools : []
+      const open = expandedMcp.has(name)
+      const enabled = srv.enabled !== false
+      return (
+        `<div class="mcp-item">` +
+        `  <div class="mcp-item__row">` +
+        `    <div class="timeline-row__body">` +
+        `      <span class="timeline-row__title"><span class="status-dot ${enabled ? 'status-dot--live' : ''}"></span> ${esc(name)}</span>` +
+        `      <span class="timeline-row__detail mono">${esc(cmd || 'stdio server')}</span>` +
+        `    </div>` +
+        `    <div class="mcp-item__actions">` +
+        `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-inspect="${esc(name)}">${open ? 'Hide tools' : `Inspect (${tools.length})`}</button>` +
+        `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-del="${esc(name)}">Remove</button>` +
+        `    </div>` +
+        `  </div>` +
+        (open
+          ? `<div class="mcp-item__tools">${tools.length ? tools.map(t => `<span class="tag mono">${esc(typeof t === 'string' ? t : (t.name || ''))}</span>`).join('') : '<span class="setting-row__hint">No tool list reported yet (server starts on demand).</span>'}</div>`
+          : '') +
+        `</div>`
+      )
+    }).join('')
+  }
+
+  function renderCapabilities() {
+    const s = (state.status && state.status.settings) || {}
+    el.toolsGrid.innerHTML = CORE_CAPABILITIES.map(card => {
+      const on = card.settingKey === 'screen_look' ? s[card.settingKey] === true : s[card.settingKey] !== false
+      return (
+        `<article class="card">` +
+        `  <div class="card__top">` +
+        `    <span class="card__title">${esc(card.title)}</span>` +
+        `    <input type="checkbox" class="switch" data-tool-key="${esc(card.settingKey)}" aria-label="Toggle ${esc(card.title)}"${on ? ' checked' : ''} />` +
+        `  </div>` +
+        `  <p class="card__desc">${esc(card.desc)}</p>` +
+        `  <div class="card__tags">${card.tags.map(t => `<span class="tag mono">${esc(t)}</span>`).join('')}</div>` +
+        `</article>`
+      )
+    }).join('')
+  }
+
+  function render() {
+    renderHealthBanner()
+    renderTrinity()
+    renderMcp()
+    renderCapabilities()
+  }
+
+  // Events
+  el.refreshBtn.addEventListener('click', async () => {
+    await ctx.loadStatus()
+    await refresh()
+    toast('Plugins & Pool refreshed')
+  })
+
+  el.trinityGrid.addEventListener('change', e => {
+    const sw = e.target.closest('input[data-trinity-key]')
+    if (!sw) return
+    ctx.saveSettings({ [sw.dataset.trinityKey]: sw.checked }, `${sw.dataset.trinityKey} ${sw.checked ? 'enabled' : 'disabled'}`)
+      .then(() => refresh())
+  })
+
+  el.toolsGrid.addEventListener('change', e => {
+    const sw = e.target.closest('input[data-tool-key]')
+    if (!sw) return
+    ctx.saveSettings({ [sw.dataset.toolKey]: sw.checked }, `${sw.dataset.toolKey} ${sw.checked ? 'enabled' : 'disabled'}`)
+  })
+
+  el.mcpAddBtn.addEventListener('click', async () => {
+    const name = (el.mcpName.value || '').trim()
+    const command = (el.mcpCmd.value || '').trim()
+    const argsRaw = (el.mcpArgs.value || '').trim()
+    if (!name || !command) return toast('Server name and command are required')
+    const args = argsRaw ? argsRaw.split(/\s+/).filter(Boolean) : []
+    try {
+      await api.mcpAdd({ name, command, args })
+      el.mcpName.value = ''
+      el.mcpCmd.value = ''
+      el.mcpArgs.value = ''
+      toast(`Added MCP server "${name}"`)
+      await refresh()
+    } catch (err) { toast(err.message || 'Add MCP server failed') }
+  })
+
+  el.mcpList.addEventListener('click', async e => {
+    const insp = e.target.closest('[data-mcp-inspect]')
+    if (insp) {
+      const name = insp.dataset.mcpInspect
+      if (expandedMcp.has(name)) expandedMcp.delete(name)
+      else expandedMcp.add(name)
+      renderMcp()
+      return
+    }
+    const del = e.target.closest('[data-mcp-del]')
+    if (del) {
+      const name = del.dataset.mcpDel
+      try {
+        await api.mcpDelete(name)
+        expandedMcp.delete(name)
+        toast(`Removed MCP server "${name}"`)
+        await refresh()
+      } catch (err) { toast(err.message || 'Remove failed') }
+    }
+  })
+
+  return { render, refresh }
+}

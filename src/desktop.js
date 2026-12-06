@@ -196,8 +196,22 @@ function endCall() {
 function Orb({ size }) {
   const ref = useRef(null)
   const call = useValue($call)
-  const phaseRef = useRef('idle')
-  phaseRef.current = call ? call.phase : 'idle'
+  const status = useValue($status)
+  const liveRef = useRef({ phase: 'idle', muted: false, userSpeaking: false, modelSpeaking: false, mood: '', skin: 'obsidian-mist' })
+  const ptrRef = useRef({ x: 0, y: 0 })
+  const tier4Active = Boolean(
+    (call && call.editApproval && (call.editApproval.click_only === true || Number(call.editApproval.tier) >= 4)) ||
+    (call && call.delegation && call.delegation.approval && (call.delegation.approval.click_only === true || Number(call.delegation.approval.tier) >= 4))
+  )
+  const settings = (status && status.settings) || {}
+  liveRef.current = {
+    phase: call ? call.phase : 'idle',
+    muted: Boolean(call && call.muted),
+    userSpeaking: Boolean(call && call.userSpeaking),
+    modelSpeaking: Boolean(call && call.modelSpeaking),
+    mood: tier4Active ? 'tier4' : '',
+    skin: (status && status.orb_skin) || settings.orb_skin || 'obsidian-mist'
+  }
 
   useEffect(() => {
     const canvas = ref.current
@@ -215,9 +229,26 @@ function Orb({ size }) {
     let raf = 0
 
     const frame = now => {
-      const lv = engine ? engine.levels() : { input: 0, output: 0 }
-      const v = engine ? engine.visual() : { working: false, tools: 0 }
-      orb.draw(g, canvas.width, { ...lv, ...v, phase: phaseRef.current, color: accent, reduced, now })
+      if (!document.hidden) {
+        const lv = engine ? engine.levels() : { input: 0, output: 0 }
+        const v = engine ? engine.visual() : { working: false, tools: 0 }
+        const cur = liveRef.current
+        orb.draw(g, canvas.width, {
+          ...lv,
+          ...v,
+          phase: cur.phase,
+          muted: cur.muted,
+          userSpeaking: cur.userSpeaking,
+          modelSpeaking: cur.modelSpeaking,
+          mood: cur.mood || undefined,
+          skin: cur.skin,
+          pointerX: ptrRef.current.x,
+          pointerY: ptrRef.current.y,
+          color: accent,
+          reduced,
+          now
+        })
+      }
       raf = window.requestAnimationFrame(frame)
     }
 
@@ -226,7 +257,106 @@ function Orb({ size }) {
     return () => window.cancelAnimationFrame(raf)
   }, [size])
 
-  return jsx('canvas', { className: 'hark-orb', ref, style: { height: `${size}px`, width: `${size}px` } })
+  const interactive = size >= 80
+  const onPointerMove = interactive
+    ? event => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          ptrRef.current.x = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1))
+          ptrRef.current.y = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1))
+        }
+      }
+    : undefined
+  const onPointerLeave = interactive
+    ? () => {
+        ptrRef.current.x = 0
+        ptrRef.current.y = 0
+      }
+    : undefined
+
+  return jsx('canvas', {
+    className: 'hark-orb',
+    onPointerLeave,
+    onPointerMove,
+    ref,
+    style: { height: `${size}px`, width: `${size}px` }
+  })
+}
+
+function isTier4Lock(item) {
+  return Boolean(item && (item.click_only === true || Number(item.tier) >= 4))
+}
+
+function LiveProgressPill({ live }) {
+  const [ev, setEv] = useState(null)
+
+  useEffect(() => {
+    if (!live) {
+      setEv(null)
+      return undefined
+    }
+    let stopped = false
+    let unsupported = false
+    let seq = 0
+    let clearTimer = 0
+
+    const poll = async () => {
+      if (stopped || unsupported || document.hidden) {
+        return
+      }
+      try {
+        const res = await rest(`/progress?since=${seq}`)
+        const list = Array.isArray(res) ? res : (res && res.events) || []
+        if (stopped || !list.length) {
+          return
+        }
+        const latest = list[list.length - 1]
+        if (latest && Number.isFinite(Number(latest.seq))) {
+          seq = Math.max(seq, Number(latest.seq))
+        }
+        if (latest && latest.step) {
+          setEv(latest)
+          window.clearTimeout(clearTimer)
+          if (latest.status === 'done' || latest.status === 'ok' || latest.status === 'error') {
+            clearTimer = window.setTimeout(() => {
+              if (!stopped) {
+                setEv(null)
+              }
+            }, 5000)
+          }
+        }
+      } catch (error) {
+        if (/404|not found/i.test(String((error && error.message) || ''))) {
+          unsupported = true
+        }
+      }
+    }
+
+    void poll()
+    const id = window.setInterval(poll, 1200)
+    return () => {
+      stopped = true
+      window.clearInterval(id)
+      window.clearTimeout(clearTimer)
+    }
+  }, [live])
+
+  if (!live || !ev || !ev.step) {
+    return null
+  }
+  const st = ev.status === 'done' || ev.status === 'ok' ? 'done' : ev.status === 'error' ? 'error' : 'working'
+  const pct = Number.isFinite(Number(ev.pct)) ? `${Math.round(Number(ev.pct))}%` : ''
+
+  return jsxs('div', {
+    className: `hark-progress-pill hark-progress-pill--${st}`,
+    role: 'status',
+    children: [
+      jsx('span', { className: 'hark-progress-pill__dot' }),
+      jsx('span', { className: 'hark-progress-pill__step', children: ev.step }),
+      ev.detail ? jsx('span', { className: 'hark-progress-pill__detail hark-ellipsis', children: ev.detail }) : null,
+      pct ? jsx('span', { className: 'hark-progress-pill__pct hark-mono', children: pct }) : null
+    ]
+  })
 }
 
 function Ticker({ since }) {
@@ -470,28 +600,33 @@ function Activity({ call }) {
         ]
       }),
       call && call.editApproval
-        ? jsxs('div', {
-            className: 'hark-card hark-card--working',
-            children: [
-              jsxs('div', {
-                className: 'hark-card__head',
-                children: [
-                  jsx(Codicon, { name: 'edit', size: '0.85rem' }),
-                  jsx('span', { className: 'hark-strong', children: 'Approve this file change' })
-                ]
-              }),
-              jsx('div', { className: 'hark-card__req', children: `${call.editApproval.path} · line ${call.editApproval.line}` }),
-              jsx('div', { className: 'hark-mono', children: `- ${call.editApproval.before || '(nothing)'}` }),
-              jsx('div', { className: 'hark-mono', children: `+ ${call.editApproval.after}` }),
-              jsx('div', {
-                className: 'hark-card__actions',
-                children: [
-                  jsx(Button, { key: 'yes', onClick: () => void getEngine().answerEdit('approve'), size: 'xs', type: 'button', children: 'Approve' }),
-                  jsx(Button, { key: 'no', onClick: () => void getEngine().answerEdit('deny'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
-                ]
-              })
-            ]
-          })
+        ? (() => {
+            const locked = isTier4Lock(call.editApproval)
+            return jsxs('div', {
+              className: locked ? 'hark-card hark-card--working hark-card--tier4' : 'hark-card hark-card--working',
+              children: [
+                jsxs('div', {
+                  className: 'hark-card__head',
+                  children: [
+                    jsx(Codicon, { name: locked ? 'lock' : 'edit', size: '0.85rem' }),
+                    jsx('span', { className: 'hark-strong', children: 'Approve this file change' }),
+                    locked ? jsx('span', { className: 'hark-tier4-lock', children: '🔒 Tier 4 · Click Only' }) : null
+                  ]
+                }),
+                jsx('div', { className: 'hark-card__req', children: `${call.editApproval.path} · line ${call.editApproval.line}` }),
+                jsx('div', { className: 'hark-mono', children: `- ${call.editApproval.before || '(nothing)'}` }),
+                jsx('div', { className: 'hark-mono', children: `+ ${call.editApproval.after}` }),
+                locked ? jsx('div', { className: 'hark-tier4-hint', children: 'Voice approval disabled — click Approve or Deny.' }) : null,
+                jsx('div', {
+                  className: 'hark-card__actions',
+                  children: [
+                    jsx(Button, { key: 'yes', onClick: () => void getEngine().answerEdit('approve', 'ui_click'), size: 'xs', type: 'button', children: 'Approve' }),
+                    jsx(Button, { key: 'no', onClick: () => void getEngine().answerEdit('deny', 'ui_click'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
+                  ]
+                })
+              ]
+            })
+          })()
         : null,
       d
         ? jsxs('div', {
@@ -509,20 +644,30 @@ function Activity({ call }) {
               }),
               jsx('div', { className: 'hark-card__req', children: d.request }),
               d.approval
-                ? jsxs('div', {
-                    className: 'hark-card__approval',
-                    children: [
-                      jsx('div', { className: 'hark-strong', children: 'Needs your approval' }),
-                      jsx('div', { className: 'hark-mono', children: d.approval.action }),
-                      jsx('div', {
-                        className: 'hark-card__actions',
-                        children: [
-                          jsx(Button, { key: 'yes', onClick: () => void getEngine().answerApproval('once'), size: 'xs', type: 'button', children: 'Approve' }),
-                          jsx(Button, { key: 'no', onClick: () => void getEngine().answerApproval('deny'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
-                        ]
-                      })
-                    ]
-                  })
+                ? (() => {
+                    const locked = isTier4Lock(d.approval)
+                    return jsxs('div', {
+                      className: locked ? 'hark-card__approval hark-card__approval--tier4' : 'hark-card__approval',
+                      children: [
+                        jsxs('div', {
+                          className: 'hark-card__head',
+                          children: [
+                            jsx('div', { className: 'hark-strong', children: 'Needs your approval' }),
+                            locked ? jsx('span', { className: 'hark-tier4-lock', children: '🔒 Tier 4 · Click Only' }) : null
+                          ]
+                        }),
+                        jsx('div', { className: 'hark-mono', children: d.approval.action }),
+                        locked ? jsx('div', { className: 'hark-tier4-hint', children: 'Voice approval disabled — click Approve or Deny.' }) : null,
+                        jsx('div', {
+                          className: 'hark-card__actions',
+                          children: [
+                            jsx(Button, { key: 'yes', onClick: () => void getEngine().answerApproval('once', 'ui_click'), size: 'xs', type: 'button', children: 'Approve' }),
+                            jsx(Button, { key: 'no', onClick: () => void getEngine().answerApproval('deny', 'ui_click'), size: 'xs', type: 'button', variant: 'secondary', children: 'Deny' })
+                          ]
+                        })
+                      ]
+                    })
+                  })()
                 : null,
               d.status === 'working' && d.lastTool ? jsx('div', { className: 'hark-dim', children: `Using ${d.lastTool} · ${d.toolCount || 0} tool calls` }) : null,
               d.result ? jsx('div', { className: 'hark-card__result', children: d.result }) : null
@@ -904,7 +1049,8 @@ function ConsolePage() {
               jsx('div', {
                 className: 'hark-stage__meta',
                 children: live ? jsxs('span', { children: [`${call.model} · ${call.voice} · ${call.personaLabel} · `, jsx(Ticker, { since: call.startedAt })] }) : 'Full-duplex voice with your Hermes agent'
-              })
+              }),
+              jsx(LiveProgressPill, { live })
             ]
           }),
           jsx('div', {

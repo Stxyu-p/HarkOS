@@ -298,7 +298,7 @@ class ToolRegistry:
 REGISTRY = ToolRegistry()
 
 
-# ── Desktop Action Pack: open_url, media_control, read_story ────────────────────────────────────
+# ── Desktop Action Pack: desktop_open, media_control, read_aloud ────────────────────────────────
 
 _SEARCH_TEMPLATES = {
     "youtube": "https://www.youtube.com/results?search_query={q}",
@@ -396,13 +396,6 @@ def desktop_open(args: dict[str, Any], _context: Optional[dict[str, Any]] = None
         return {"status": "opened" if opened else "requested", "kind": "search", "site": site, "url": url}
 
     return {"error": "kind must be auto, app, music, url, or search."}
-
-
-def open_url(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Compatibility helper delegating to desktop_open."""
-    if args.get("url"):
-        return desktop_open({"target": args["url"], "kind": "url"}, context)
-    return desktop_open({"target": args.get("query", ""), "kind": "search", "site": args.get("site", "web")}, context)
 
 
 # Windows Virtual-Key codes for hardware media keys (no shell, no external packages).
@@ -874,9 +867,6 @@ def read_aloud(
         "text": text,
         "note": "Read this passage aloud naturally. Pause at the end and wait for the user.",
     }
-
-
-read_story = read_aloud
 
 
 # ── Clipboard, Active Window & Local Desktop Timers ─────────────────────────────────────────────
@@ -1399,8 +1389,19 @@ def desktop_context(args: dict[str, Any], _context: Optional[dict[str, Any]] = N
     return {"error": "what must be all, window, clipboard, ui, or time."}
 
 
+def _emit_progress(kind: str, step: str, detail: str = "", pct: Optional[float] = None,
+                   status: str = "working", meta: Optional[dict[str, Any]] = None) -> None:
+    core = _core()
+    bus = getattr(core, "PROGRESS_BUS", None) if core is not None else None
+    if bus is not None:
+        try:
+            bus.emit(kind, step, detail, pct=pct, status=status, meta=meta)
+        except Exception:
+            pass
+
+
 def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Universal web Q&A: search the web via Gemini 2.5 Grounding OR read and answer about a specific URL."""
+    """Universal web Q&A: search the web via Gemini Grounding OR read and answer about a specific URL."""
     query = str(args.get("query") or "").strip()[:500]
     raw_url = str(args.get("url") or "").strip()
     if not query and not raw_url:
@@ -1414,11 +1415,14 @@ def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> 
     )
 
     if raw_url:
+        _emit_progress("web", "🔍 กำลังค้นหา...", raw_url, pct=20)
         try:
             url = _validate_http_url(raw_url)
             title, page_text = _fetch_url_text(url)
         except Exception as exc:
+            _emit_progress("web", "❌ ดึงหน้าเว็บไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
             return {"error": f"Could not fetch URL: {exc}"}
+        _emit_progress("web", "📄 กำลังสรุป...", title or url, pct=65)
         prompt = f"Page title: {title}\nQuestion: {query or 'Summarise the main points of this page.'}\n\nContent:\n{page_text[:10000]}"
         try:
             out = pool_mod.generate_text(
@@ -1431,39 +1435,55 @@ def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> 
                 fallback_key=fallback_key or "",
             )
         except Exception as exc:
+            _emit_progress("web", "❌ สรุปหน้าเว็บไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
             return {"error": f"Page summary failed: {exc}"}
         if not out.get("text"):
             return {"error": "No answer came back from page summary."}
+        _emit_progress("web", "✅ ได้ข้อมูลแล้ว", title or url, pct=100, status="done")
         return {"answer": out["text"], "sources": [title or url], "model": out.get("model") or ""}
 
+    _emit_progress("web", "🔍 กำลังค้นหา...", query, pct=20)
     grounded = None
     grounded_error = ""
-    try:
-        grounded = pool_mod.generate_text(
-            query,
-            models=pool_mod.SEARCH_LADDER,
-            google_search=True,
-            system=system,
-            max_tokens=320,
-            timeout=15,
-            fallback_key=fallback_key or "",
-        )
-    except Exception as exc:
-        grounded_error = str(exc)
+    pool_inst = getattr(pool_mod, "POOL", None)
+    grounding_cooling = bool(
+        pool_inst is not None and callable(getattr(pool_inst, "is_grounding_cooling", None))
+        and pool_inst.is_grounding_cooling()
+    )
+    if not grounding_cooling:
+        try:
+            grounded = pool_mod.generate_text(
+                query,
+                models=pool_mod.SEARCH_LADDER,
+                google_search=True,
+                system=system,
+                max_tokens=320,
+                timeout=15,
+                fallback_key=fallback_key or "",
+            )
+        except Exception as exc:
+            grounded_error = str(exc)
+    else:
+        grounded_error = "Search grounding cooling down"
     if grounded and grounded.get("text"):
+        _emit_progress("web", "📄 กำลังสรุป...", query, pct=75)
+        _emit_progress("web", "✅ ได้ข้อมูลแล้ว", query, pct=100, status="done")
         return {
             "answer": grounded["text"],
             "sources": grounded.get("sources") or [],
             "model": grounded.get("model") or "",
         }
 
-    # Grounding is unavailable on this key tier (404/429), so search and answer from the snippets.
+    # Grounding is unavailable or cooling down, so search snippets directly and summarise.
     try:
         hits = _search_snippets(query)
     except Exception as exc:
+        _emit_progress("web", "❌ ค้นหาไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
         return {"error": f"Web lookup failed: {grounded_error or exc}"}
     if not hits:
+        _emit_progress("web", "❌ ไม่พบข้อมูล", query, pct=100, status="error")
         return {"error": f"Web lookup failed: {grounded_error or 'no results'}"}
+    _emit_progress("web", "📄 กำลังสรุป...", f"{len(hits)} แหล่งข้อมูล", pct=65)
     listing = "\n".join(f"- {h['title']}: {h['snippet']} ({h['url']})" for h in hits)
     try:
         out = pool_mod.generate_text(
@@ -1476,9 +1496,11 @@ def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> 
             fallback_key=fallback_key or "",
         )
     except Exception as exc:
+        _emit_progress("web", "❌ สรุปข้อมูลไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
         return {"error": f"Web lookup failed: {exc}"}
     if not out.get("text"):
         return {"error": "No answer came back from web lookup."}
+    _emit_progress("web", "✅ ได้ข้อมูลแล้ว", query, pct=100, status="done")
     return {"answer": out["text"], "sources": [h["url"] for h in hits[:3]],
             "model": out.get("model") or "", "via": "search"}
 
@@ -1507,9 +1529,6 @@ def _search_snippets(query: str, limit: int = 6) -> list[dict[str, str]]:
 
 def _plain(fragment: str) -> str:
     return _html.unescape(re.sub(r"<[^>]+>", " ", fragment or "")).strip()
-
-
-web_brief = ask_web
 
 
 # ── Desktop apps & direct music playback ────────────────────────────────────────────────────────
@@ -1577,22 +1596,6 @@ def _launch_app(app_id: str) -> str:
     return exe
 
 
-def open_app(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Launch an allow-listed desktop application on the user's computer."""
-    raw = str(args.get("app") or "").strip()
-    app_id = _resolve_app_id(raw)
-    if not app_id:
-        return {
-            "error": f"App '{raw}' is not in the safe desktop app list. "
-                     f"Available: {', '.join(sorted(_APP_CATALOG))}."
-        }
-    try:
-        launched = _launch_app(app_id)
-    except Exception as exc:
-        return {"error": f"Could not open {app_id}: {exc}"}
-    return {"status": "opened", "app": app_id, "target": launched}
-
-
 _INNERTUBE_SEARCH = "https://www.youtube.com/youtubei/v1/search?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
 
 
@@ -1632,34 +1635,6 @@ def _resolve_youtube_video_id(query: str) -> Optional[str]:
     return None
 
 
-def play_music(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Play a song directly on YouTube (opens the top watch URL) or Spotify."""
-    query = str(args.get("query") or "").strip()[:200]
-    platform = str(args.get("platform") or "youtube").strip().lower()
-    if not query:
-        return {"error": "Song name or query is required."}
-    if platform == "spotify":
-        target = f"https://open.spotify.com/search/{urllib.parse.quote(query)}"
-        try:
-            opened = _open_browser_url(target)
-        except Exception as exc:
-            return {"error": f"Could not open Spotify: {exc}"}
-        return {"status": "opened" if opened else "requested", "platform": "spotify", "query": query, "url": target}
-
-    vid = _resolve_youtube_video_id(query)
-    if vid:
-        target = f"https://www.youtube.com/watch?v={vid}"
-        mode = "playing"
-    else:
-        target = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
-        mode = "search"
-    try:
-        opened = _open_browser_url(target)
-    except Exception as exc:
-        return {"error": f"Could not open YouTube: {exc}"}
-    return {"status": mode if opened else "requested", "platform": "youtube", "query": query, "url": target}
-
-
 def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Standalone local MCP client: list configured stdio MCP servers/tools or call one."""
     core = _core()
@@ -1697,6 +1672,338 @@ def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
     if action == "remove":
         return mcp_mod.remove_mcp_server(str(args.get("name") or server), home_dir=home)
     return {"error": "action must be list, call, add, or remove."}
+
+
+# ── Canonical v3 Tools: files, shell, act, screen, mission, evolve ──────────────────────────────
+
+def _ensure_hark_pkg() -> None:
+    root = str(Path(__file__).resolve().parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
+_ensure_hark_pkg()
+from hark.tools.desktop import MouseGuard as _MouseGuard  # noqa: E402
+
+MOUSE_GUARD = _MouseGuard()
+
+
+def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Canonical v3 multi-root file tool backed by hark.tools.files."""
+    _ensure_hark_pkg()
+    from hark.tools import files as fs_mod
+
+    core = _core()
+    settings = core.load_settings() if core is not None else {}
+    ctx = dict(context or {})
+    if core is not None and not ctx.get("project_root"):
+        pr = core._project_root()
+        if pr is not None:
+            ctx["project_root"] = str(pr)
+    ctx.setdefault("fs_access_mode", str(settings.get("fs_access_mode") or "user_home"))
+    action = str(args.get("action") or "list").strip().lower()
+    _emit_progress("files", f"files.{action}", str(args.get("path") or args.get("pattern") or ""), pct=30)
+
+    if action == "list":
+        res = fs_mod.fs_list(
+            path=str(args.get("path") or ""),
+            depth=int(args.get("depth") or 2),
+            include_hidden=bool(args.get("include_hidden", False)),
+            ctx=ctx,
+        )
+    elif action == "find":
+        res = fs_mod.fs_find(
+            pattern=str(args.get("pattern") or ""),
+            root=str(args.get("path") or args.get("root") or ""),
+            limit=int(args.get("limit") or 40),
+            ctx=ctx,
+        )
+    elif action == "read":
+        res = fs_mod.fs_read(
+            path=str(args.get("path") or ""),
+            offset=int(args.get("offset") or 1),
+            limit=int(args.get("limit") or 400),
+            ctx=ctx,
+        )
+    elif action == "grep":
+        res = fs_mod.fs_grep(
+            pattern=str(args.get("pattern") or ""),
+            root=str(args.get("path") or args.get("root") or ""),
+            glob=str(args.get("glob") or "*"),
+            ignore_case=bool(args.get("ignore_case", True)),
+            limit=int(args.get("limit") or 30),
+            ctx=ctx,
+        )
+    elif action == "write":
+        mode = str(args.get("mode") or "edit").strip().lower()
+        old_txt = str(args.get("old") or "")
+        new_txt = str(args.get("new") or "")
+        edits = args.get("edits") if isinstance(args.get("edits"), list) else None
+        res = fs_mod.fs_write(
+            path=str(args.get("path") or ""),
+            mode=mode,
+            old=old_txt,
+            new=new_txt,
+            edits=edits,
+            ctx=ctx,
+        )
+        if res.get("status") == "needs_approval" and core is not None and not ctx.get("mission"):
+            expected_digest = res.get("digest")
+            target_path = str(args.get("path") or "")
+
+            def _apply_cb(item: Any, approved: bool) -> None:
+                if approved:
+                    fs_mod.fs_write(
+                        path=target_path,
+                        mode=mode,
+                        old=old_txt,
+                        new=new_txt,
+                        edits=edits,
+                        ctx={**ctx, "approved": True, "expected_digest": expected_digest},
+                    )
+
+            qitem = core.APPROVAL_QUEUE.propose(
+                action="files.write",
+                summary=f"Write {Path(str(res.get('path') or target_path)).name} ({mode})",
+                detail=str(res.get("diff") or ""),
+                tier=int(res.get("tier") or 2),
+                payload={"path": res.get("path"), "mode": mode, "digest": expected_digest},
+                callback=_apply_cb,
+            )
+            res["approval_id"] = qitem.id
+            res["click_only"] = qitem.click_only
+            _emit_progress("approval", "proposed", qitem.summary, status="waiting", meta=qitem.to_dict())
+    elif action == "undo":
+        res = fs_mod.fs_undo(path=str(args.get("path") or ""), ctx=ctx)
+    else:
+        return {"error": "files action must be list, find, read, grep, write, or undo."}
+
+    _emit_progress("files", f"files.{action}", "done", pct=100, status="error" if "error" in res else "done")
+    return res
+
+
+def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Canonical v3 Windows shell runner backed by hark.tools.shell.win_run (Tier 0/1/2/4)."""
+    _ensure_hark_pkg()
+    from hark.tools import shell as shell_mod
+
+    core = _core()
+    ctx = dict(context or {})
+    if core is not None and not ctx.get("project_root"):
+        pr = core._project_root()
+        if pr is not None:
+            ctx["project_root"] = str(pr)
+    ctx.setdefault("enforce_tier", True)
+
+    cmd = str(args.get("command") or "").strip()
+    cwd = str(args.get("cwd") or "").strip() or None
+    sh_name = str(args.get("shell") or "powershell").strip()
+    timeout = float(args.get("timeout") or shell_mod.DEFAULT_TIMEOUT_S)
+    _emit_progress("shell", "shell.run", cmd[:100], pct=25)
+
+    res = shell_mod.win_run(cmd, cwd=cwd, shell=sh_name, timeout=timeout, ctx=ctx)
+    if res.get("status") == "needs_approval" and core is not None and not ctx.get("mission"):
+        tier = int(res.get("tier") or 2)
+
+        def _shell_cb(item: Any, approved: bool) -> None:
+            if approved:
+                out = shell_mod.win_run(cmd, cwd=cwd, shell=sh_name, timeout=timeout, ctx={**ctx, "approved": True})
+                item.payload["result"] = out
+
+        qitem = core.APPROVAL_QUEUE.propose(
+            action="shell",
+            summary=f"Run Tier {tier} command: {cmd[:80]}",
+            detail=cmd,
+            tier=tier,
+            payload={"command": cmd, "cwd": cwd, "shell": sh_name},
+            callback=_shell_cb,
+        )
+        res["approval_id"] = qitem.id
+        res["click_only"] = qitem.click_only
+        _emit_progress("approval", "proposed", qitem.summary, status="waiting", meta=qitem.to_dict())
+        return res
+
+    # Fail-open Trimtok compression for verbose terminal outputs
+    if core is not None and res.get("output"):
+        try:
+            trinity = core.get_trinity()
+            tt = trinity.get("trimtok")
+            if tt is not None and tt.enabled and tt.available():
+                folded = tt.compress_output(str(res["output"]), kind="terminal")
+                if folded.get("compressed"):
+                    res["output"] = folded["text"]
+                    res["trimtok_compressed"] = True
+        except Exception:
+            pass
+
+    _emit_progress("shell", "shell.done", cmd[:80], pct=100, status="done" if res.get("ok") else "error")
+    return res
+
+
+def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Canonical v3 desktop action tool: open, focus, click, double_click, right_click, drag, scroll, type, hotkey, media."""
+    _ensure_hark_pkg()
+    from hark.tools import desktop as desk_mod
+
+    action = str(args.get("action") or "").strip().lower()
+    _emit_progress("act", f"act.{action}", str(args.get("target") or args.get("name") or args.get("keys") or "")[:80], pct=35)
+    if action == "open":
+        res = desktop_open(args, context)
+    elif action == "media":
+        res = media_control({"action": args.get("media_action") or args.get("command") or args.get("target") or "",
+                             "steps": args.get("steps", 1)}, context)
+    elif action == "focus":
+        res = desk_mod.focus_window(str(args.get("target") or args.get("title") or args.get("name") or ""))
+    elif action in ("click", "double_click", "right_click"):
+        x, y = args.get("x"), args.get("y")
+        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+            btn = "right" if action == "right_click" else "left"
+            clicks = 2 if action == "double_click" else 1
+            res = desk_mod.desktop_click_point(int(x), int(y), button=btn, clicks=clicks, guard=MOUSE_GUARD)
+        else:
+            res = desktop_click(args, context)
+    elif action == "drag":
+        try:
+            res = desk_mod.desktop_drag(
+                int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"]),
+                guard=MOUSE_GUARD,
+            )
+        except (KeyError, TypeError, ValueError):
+            res = {"error": "drag requires integer x1, y1, x2, y2."}
+    elif action == "scroll":
+        x = int(args["x"]) if isinstance(args.get("x"), (int, float)) else None
+        y = int(args["y"]) if isinstance(args.get("y"), (int, float)) else None
+        res = desk_mod.desktop_scroll(
+            direction=str(args.get("direction") or "down"),
+            amount=int(args.get("amount") or 3),
+            x=x, y=y,
+        )
+    elif action == "type":
+        res = desk_mod.desktop_type(str(args.get("text") or ""))
+    elif action == "hotkey":
+        res = desk_mod.desktop_hotkey(str(args.get("keys") or args.get("target") or ""))
+    else:
+        return {"error": "act action must be open, focus, click, double_click, right_click, drag, scroll, type, hotkey, or media."}
+
+    _emit_progress("act", f"act.{action}", "done", pct=100, status="error" if "error" in res else "done")
+    return res
+
+
+def v3_screen(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Canonical v3 sensing tool: window, list_windows, ui, clipboard, time, capture."""
+    _ensure_hark_pkg()
+    from hark.tools import desktop as desk_mod, vision as vis_mod
+
+    action = str(args.get("action") or "window").strip().lower()
+    if action == "window":
+        info = vis_mod.get_active_window_info()
+        return {"status": "ok", "window": info.get("title") or "(none)", **info}
+    if action == "list_windows":
+        return {"status": "ok", **desk_mod.list_windows(include_empty=bool(args.get("include_empty", False)))}
+    if action == "ui":
+        return desktop_context({"what": "ui", "limit": args.get("limit", 40)}, context)
+    if action == "clipboard":
+        return read_clipboard({}, context)
+    if action == "time":
+        return desktop_context({"what": "time"}, context)
+    if action == "capture":
+        core = _core()
+        settings = core.load_settings() if core is not None else {}
+        mode = str(args.get("mode") or settings.get("vision_crop") or "window")
+        return core.capture_screen(mode=mode) if core is not None else {"error": "core unavailable"}
+    return {"error": "screen action must be window, list_windows, ui, clipboard, time, or capture."}
+
+
+def v3_mission(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Canonical v3 autonomous mission tool: start, status, steer, cancel, rollback."""
+    core = _core()
+    if core is None:
+        return {"error": "core unavailable"}
+    action = str(args.get("action") or "status").strip().lower()
+    mid = str(args.get("mission_id") or "").strip()
+    if action == "start":
+        goal = str(args.get("goal") or "").strip()
+        if not goal:
+            return {"error": "goal is required to start a mission."}
+        max_steps = max(1, min(int(args.get("max_steps") or 20), 50))
+        new_id = core.start_mission(goal, max_steps=max_steps)
+        rec = core.MISSION_RUNNER.get_mission(new_id)
+        return {"status": "started", "mission_id": new_id, "mission": rec.to_dict() if rec else {"id": new_id}}
+    if action == "status":
+        if mid:
+            rec = core.MISSION_RUNNER.get_mission(mid)
+            return rec.to_dict() if rec else {"error": f"Unknown mission '{mid}'."}
+        return {"status": "ok", "missions": core.MISSION_RUNNER.list_missions()}
+    if action == "steer":
+        instruction = str(args.get("instruction") or "").strip()
+        if not mid or not instruction:
+            return {"error": "mission_id and instruction are required to steer."}
+        ok = core.MISSION_RUNNER.steer(mid, instruction)
+        return {"status": "steered" if ok else "not_running", "ok": ok, "mission_id": mid}
+    if action == "cancel":
+        if not mid:
+            return {"error": "mission_id is required to cancel."}
+        ok = core.MISSION_RUNNER.cancel(mid)
+        return {"status": "cancelled" if ok else "not_running", "ok": ok, "mission_id": mid}
+    if action == "rollback":
+        if not mid:
+            return {"error": "mission_id is required to rollback."}
+        return core.MISSION_RUNNER.rollback(mid)
+    return {"error": "mission action must be start, status, steer, cancel, or rollback."}
+
+
+def v3_evolve(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Canonical v3 self-evolution tool: log_issue, learn_term, status, propose_fix."""
+    core = _core()
+    if core is None:
+        return {"error": "core unavailable"}
+    evo = core.get_evolution_engine()
+    action = str(args.get("action") or "status").strip().lower()
+    if action == "log_issue":
+        entry = evo.log_incident(
+            tool=str(args.get("tool") or "unknown"),
+            error=str(args.get("error") or args.get("detail") or ""),
+            context=args.get("context") or "",
+        )
+        return {"status": "logged", "incident": entry}
+    if action == "learn_term":
+        spoken = str(args.get("spoken") or "").strip()
+        canonical = str(args.get("canonical") or args.get("target") or "").strip()
+        explicit = bool(args.get("explicit_fix", True))
+        if str(args.get("kind") or "term").strip().lower() == "alias":
+            return evo.learn_alias(spoken, canonical, explicit_fix=explicit)
+        return evo.learn_dictionary_term(spoken, canonical, explicit_fix=explicit)
+    if action == "status":
+        return {
+            "status": "ok",
+            "incidents": evo.list_incidents(limit=20),
+            "ledger": evo.ledger_entries(limit=30),
+            "dictionary": evo.load_dictionary(),
+        }
+    if action == "propose_fix":
+        target_file = str(args.get("target_file") or "").strip()
+        old_text = str(args.get("old_text") or "")
+        new_text = str(args.get("new_text") or "")
+        test_cmd = args.get("test_cmd") or "pytest"
+        if not target_file or not old_text:
+            return {"error": "target_file and old_text are required for propose_fix."}
+        try:
+            rec = evo.propose_code_patch(
+                incident_id=str(args.get("incident_id") or ""),
+                target_file=target_file,
+                old_text=old_text,
+                new_text=new_text,
+                test_cmd=test_cmd,
+                approval_queue=core.APPROVAL_QUEUE,
+            )
+            if rec.get("approval_id"):
+                qitem = core.APPROVAL_QUEUE.get(rec["approval_id"])
+                if qitem is not None:
+                    _emit_progress("approval", "proposed", qitem.summary, status="waiting", meta=qitem.to_dict())
+            return rec
+        except Exception as exc:
+            return {"error": str(exc)}
+    return {"error": "evolve action must be log_issue, learn_term, status, or propose_fix."}
 
 
 def _register_builtin_desktop_tools() -> None:
@@ -1878,6 +2185,131 @@ def _register_builtin_desktop_tools() -> None:
             "timer_id": {**_S, "description": "Timer id to cancel (optional if only one is running)."},
         },
         handler=set_timer,
+    ))
+    # ── Canonical v3 tool declarations ──────────────────────────────────────────────────────────
+    REGISTRY.register(ToolSpec(
+        name="files",
+        label="Worked with files",
+        setting="file_tools",
+        default_enabled=True,
+        description=(
+            "Multi-root file toolkit: list, find, read (.txt/.py/.md/.docx/.pdf), grep, write "
+            "(Tier 2/3/4 approval guarded with .bak backups), or undo."
+        ),
+        properties={
+            "action": {**_S, "enum": ["list", "find", "read", "grep", "write", "undo"]},
+            "path": {**_S, "description": "File or folder path (relative or within allowed root)."},
+            "pattern": {**_S, "description": "Glob or regex pattern for find/grep."},
+            "mode": {**_S, "enum": ["edit", "create", "append"], "description": "Write mode."},
+            "old": {**_S, "description": "Exact text to replace (for write mode='edit')."},
+            "new": {**_S, "description": "Replacement or new content."},
+            "offset": {"type": "INTEGER", "description": "Start line for read."},
+            "limit": {"type": "INTEGER", "description": "Max lines or hits."},
+            "depth": {"type": "INTEGER", "description": "Directory depth for list."},
+        },
+        required=("action",),
+        handler=v3_files,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="shell",
+        label="Ran shell command",
+        setting="desktop_tools",
+        default_enabled=True,
+        async_reply=True,
+        description=(
+            "Run a native shell command with deterministic Tier 0/1/2/4 classification. "
+            "Tier 0/1 read & test commands run immediately; Tier 2/4 commands park for approval (Tier 4 click-only)."
+        ),
+        properties={
+            "command": {**_S, "description": "Command line to execute."},
+            "cwd": {**_S, "description": "Optional working directory."},
+            "shell": {**_S, "enum": ["powershell", "cmd", "exec"], "description": "Shell backend (default powershell)."},
+            "timeout": {"type": "INTEGER", "description": "Timeout in seconds (default 25, max 120)."},
+        },
+        required=("command",),
+        handler=v3_shell,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="act",
+        label="Acted on desktop",
+        setting="desktop_tools",
+        default_enabled=True,
+        async_reply=True,
+        description=(
+            "Desktop actuator: open app/URL/music, focus window, click/double_click/right_click, "
+            "drag, scroll, type (Thai+English Unicode), hotkey, or media control."
+        ),
+        properties={
+            "action": {**_S, "enum": ["open", "focus", "click", "double_click", "right_click",
+                                      "drag", "scroll", "type", "hotkey", "media"]},
+            "target": {**_S, "description": "App/URL/window title/hotkey target."},
+            "kind": {**_S, "enum": ["auto", "app", "music", "url", "search"]},
+            "site": {**_S, "enum": ["youtube", "spotify", "google", "web"]},
+            "name": {**_S, "description": "Control name to click."},
+            "text": {**_S, "description": "Unicode text to type."},
+            "keys": {**_S, "description": "Hotkey combo, e.g. ctrl+s."},
+            "direction": {**_S, "enum": ["up", "down", "left", "right"]},
+            "amount": {"type": "INTEGER"},
+            "x": {"type": "INTEGER"}, "y": {"type": "INTEGER"},
+            "x1": {"type": "INTEGER"}, "y1": {"type": "INTEGER"},
+            "x2": {"type": "INTEGER"}, "y2": {"type": "INTEGER"},
+        },
+        required=("action",),
+        handler=v3_act,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="screen",
+        label="Inspected screen",
+        setting="desktop_tools",
+        default_enabled=True,
+        description=(
+            "Fast desktop sensing: active window, list_windows, UI accessibility tree, "
+            "clipboard (secret-guarded), time, or smart-cropped capture."
+        ),
+        properties={
+            "action": {**_S, "enum": ["window", "list_windows", "ui", "clipboard", "time", "capture"]},
+            "mode": {**_S, "enum": ["window", "cursor", "desktop"], "description": "Crop mode for capture."},
+            "limit": {"type": "INTEGER", "description": "Max UI elements for ui."},
+        },
+        required=("action",),
+        handler=v3_screen,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="mission",
+        label="Managed mission",
+        setting="desktop_tools",
+        default_enabled=True,
+        async_reply=True,
+        description=(
+            "Autonomous long-running MissionRunner: start a background multi-step goal, "
+            "check status, steer mid-flight, cancel, or 1-click rollback all touched files."
+        ),
+        properties={
+            "action": {**_S, "enum": ["start", "status", "steer", "cancel", "rollback"]},
+            "goal": {**_S, "description": "Mission objective (for action='start')."},
+            "mission_id": {**_S, "description": "Mission id for status/steer/cancel/rollback."},
+            "instruction": {**_S, "description": "Mid-flight steering note (for action='steer')."},
+            "max_steps": {"type": "INTEGER", "description": "Step budget (default 20)."},
+        },
+        required=("action",),
+        handler=v3_mission,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="evolve",
+        label="Self-evolution",
+        setting="desktop_tools",
+        default_enabled=True,
+        description=(
+            "Self-Evolution Engine: log_issue, learn_term (personal Thai/English dictionary), "
+            "status (incidents/ledger/dictionary), or propose_fix (test-verified Tier 4 patch)."
+        ),
+        properties={
+            "action": {**_S, "enum": ["log_issue", "learn_term", "status", "propose_fix"]},
+            "tool": {**_S}, "error": {**_S}, "spoken": {**_S}, "canonical": {**_S},
+            "incident_id": {**_S}, "target_file": {**_S}, "old_text": {**_S}, "new_text": {**_S},
+        },
+        required=("action",),
+        handler=v3_evolve,
     ))
 
 

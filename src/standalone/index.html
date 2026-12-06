@@ -12,7 +12,7 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Navigation Rail -->
+    <!-- Left Navigation Rail (5 Views on Desktop & Mobile Bottom Nav) -->
     <aside class="rail" aria-label="Primary navigation">
       <div class="rail__brand">
         <svg class="rail__mark" viewBox="0 0 32 32" aria-hidden="true">
@@ -49,6 +49,15 @@
           <span>Studio</span>
         </button>
 
+        <button type="button" class="nav-item" data-view="dictate">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2" />
+            <line x1="12" y1="4" x2="12" y2="20" />
+            <line x1="9" y1="20" x2="15" y2="20" />
+          </svg>
+          <span>Dictate</span>
+        </button>
+
         <button type="button" class="nav-item" data-view="activity">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
@@ -64,7 +73,7 @@
             <rect x="3" y="14" width="7" height="7" rx="1.5" />
             <rect x="14" y="14" width="7" height="7" rx="1.5" />
           </svg>
-          <span>Tools</span>
+          <span>Plugins</span>
         </button>
 
         <button type="button" class="nav-item" data-view="settings">
@@ -84,7 +93,7 @@
       </nav>
 
       <div class="rail__footer">
-        <button type="button" class="pool-pill" id="poolPill" title="Inspect key pool &amp; capabilities">
+        <button type="button" class="pool-pill" id="poolPill" title="Inspect key pool, brain &amp; plugins">
           <span class="pool-pill__left">
             <span class="status-dot" id="railDot"></span>
             <span id="railMode">Standalone</span>
@@ -94,7 +103,7 @@
 
         <div class="rail__actions">
           <button type="button" class="btn btn--ghost btn--sm" id="themeBtn" aria-label="Toggle color theme">
-            <svg class="icon icon--sm" id="themeIcon" viewBox="0 0 24 24" aria-hidden="true">
+            <svg class="icon icon--sm" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="12" cy="12" r="4" />
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
             </svg>
@@ -136,11 +145,41 @@
         </div>
       </header>
 
+      <!-- Global Tier 4 Click-Only Lock Banner (visible across all views) -->
+      <div class="tier4-banner hidden" id="tier4Banner" role="alert">
+        <div class="tier4-banner__left">
+          <span class="badge badge--warn mono">🔒 Tier 4 · Click Only</span>
+          <span class="tier4-banner__text" id="tier4Summary">Critical action requires explicit click approval.</span>
+          <span class="badge badge--ok mono hidden" id="tier4Proof"></span>
+        </div>
+        <div class="tier4-banner__actions">
+          <span class="lock-note">Voice approval disabled</span>
+          <button type="button" class="btn btn--sm" id="tier4DenyBtn">Deny</button>
+          <button type="button" class="btn btn--primary btn--sm" id="tier4ApproveBtn">Approve (Click)</button>
+        </div>
+      </div>
+
       <!-- View 1: Studio -->
       <section class="view view--active" id="view-studio" aria-label="Voice Studio">
         <div class="studio" id="studioLayout">
           <div class="stage-wrap" id="stageWrap">
-            <div class="stage-top" id="capPills" aria-label="Quick capability toggles"></div>
+            <div class="stage-header-stack">
+              <button type="button" class="ambient-pill" id="ambientPill" title="Live desktop context (click to refresh)">
+                <span class="ambient-pill__dot"></span>
+                <span id="ambientWindow">Desktop idle</span>
+                <span class="ambient-pill__sep">·</span>
+                <span class="mono" id="ambientClip">Clip empty</span>
+                <span class="ambient-pill__sep">·</span>
+                <span class="mono" id="ambientMissions">No missions</span>
+              </button>
+
+              <div class="mouse-banner hidden" id="mouseOverrideBanner" role="status">
+                <span>Human mouse override active — GUI automation paused</span>
+                <button type="button" class="btn btn--sm" id="mouseResumeBtn">Resume</button>
+              </div>
+
+              <div class="stage-top" id="capPills" aria-label="Quick capability toggles"></div>
+            </div>
 
             <div class="stage-center">
               <div class="orb-halo">
@@ -152,15 +191,34 @@
               <div class="stage-subtitle" id="stageSubtitle">Press Start call or Alt+Shift+H to speak hands-free.</div>
               <div class="stage-error hidden" id="stageError" role="alert"></div>
 
-              <div class="approval-card hidden" id="studioApproval" role="region" aria-label="Pending file edit approval">
+              <!-- Floating Live Progress Pill -->
+              <div class="progress-pill hidden" id="liveProgressPill" role="status">
+                <div class="progress-pill__top">
+                  <span class="progress-pill__step" id="progressStep">Working…</span>
+                  <span class="progress-pill__detail" id="progressDetail"></span>
+                </div>
+                <div class="progress-pill__track"><div class="progress-pill__fill" id="progressBarFill"></div></div>
+                <div class="progress-pill__controls">
+                  <div class="progress-pill__steer hidden" id="progressSteerWrap">
+                    <input type="text" class="field-input field-input--sm" id="progressSteerInput" placeholder="Steer active mission…" />
+                    <button type="button" class="btn btn--sm" id="progressSteerBtn">Steer</button>
+                  </div>
+                  <button type="button" class="btn btn--sm btn--ghost hidden" id="progressPauseBtn">Pause</button>
+                  <button type="button" class="btn btn--sm btn--warn hidden" id="progressUndoBtn">Undo</button>
+                </div>
+              </div>
+
+              <!-- Studio Inline Approval Card -->
+              <div class="approval-card hidden" id="studioApproval" role="region" aria-label="Pending approval">
                 <div class="approval-card__head">
-                  <span id="studioApprovalTitle">Pending file edit</span>
-                  <span class="badge badge--working mono" id="studioApprovalLine">line —</span>
+                  <span id="studioApprovalTitle">Pending approval</span>
+                  <span class="badge badge--working mono" id="studioApprovalLine">Tier 2</span>
                 </div>
                 <pre class="mono" id="studioApprovalDiff"></pre>
                 <div class="approval-card__actions">
+                  <span class="lock-note hidden" id="studioApprovalLockHint">🔒 Click-only · Voice approval disabled</span>
                   <button type="button" class="btn btn--sm" id="studioDenyBtn">Deny</button>
-                  <button type="button" class="btn btn--primary btn--sm" id="studioApproveBtn">Approve edit</button>
+                  <button type="button" class="btn btn--primary btn--sm" id="studioApproveBtn">Approve</button>
                 </div>
               </div>
 
@@ -175,7 +233,7 @@
             <div class="dock-wrap">
               <div class="dock">
                 <button type="button" class="btn btn--primary btn--dock" id="callBtn">
-                  <svg class="icon icon--sm" id="callBtnIcon" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg class="icon icon--sm" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
                     <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
                     <line x1="12" y1="19" x2="12" y2="22" />
@@ -184,7 +242,7 @@
                 </button>
 
                 <button type="button" class="btn btn--icon" id="muteBtn" disabled title="Mute / unmute microphone (Alt+Shift+M)" aria-label="Mute microphone">
-                  <svg class="icon" id="muteIcon" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
                     <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
                     <line x1="12" y1="19" x2="12" y2="22" />
@@ -205,6 +263,7 @@
                 <select class="dock-select mono" id="modelSelect" aria-label="Live model"></select>
                 <select class="dock-select" id="voiceSelect" aria-label="Voice"></select>
                 <select class="dock-select" id="personaSelect" aria-label="Persona"></select>
+                <select class="dock-select" id="orbSkinQuick" aria-label="Orb skin"></select>
               </div>
             </div>
           </div>
@@ -221,81 +280,187 @@
         </div>
       </section>
 
-      <!-- View 2: Activity -->
-      <section class="view" id="view-activity" aria-label="Activity Timeline">
+      <!-- View 2: Dictate -->
+      <section class="view" id="view-dictate" aria-label="Dictate Studio">
         <div class="page-scroll">
           <div class="page-container">
             <div class="page-header">
               <div>
-                <h1 class="page-title">Activity</h1>
-                <p class="page-desc">Live tool calls, queued tasks, background jobs, and recent call journal.</p>
+                <h1 class="page-title">Dictate</h1>
+                <p class="page-desc">OpenWhispr-Plus speech-to-text with Thai/English dictionary and cursor auto-paste.</p>
               </div>
-              <span class="badge mono" id="queueStatusBadge">Queue idle</span>
-            </div>
-
-            <div class="approval-card hidden" id="activityApproval">
-              <div class="approval-card__head">
-                <span id="activityApprovalTitle">Pending file edit</span>
-                <span class="badge badge--working mono" id="activityApprovalLine">line —</span>
-              </div>
-              <pre class="mono" id="activityApprovalDiff"></pre>
-              <div class="approval-card__actions">
-                <button type="button" class="btn btn--sm" id="activityDenyBtn">Deny</button>
-                <button type="button" class="btn btn--primary btn--sm" id="activityApproveBtn">Approve edit</button>
+              <div class="inline-badges">
+                <span class="kbd" title="Toggle Smart Clean dictation">Alt+Shift+D</span>
+                <span class="kbd" title="Toggle Translate EN dictation">Alt+Shift+T</span>
+                <span class="badge mono" id="dictateStatusBadge">Idle</span>
               </div>
             </div>
 
-            <div class="timeline" id="activityTimeline">
-              <div class="empty-state">No tool activity yet. Start a call to inspect live execution.</div>
+            <div class="mode-bar" id="dictateModes" role="group" aria-label="Dictation modes"></div>
+
+            <div class="dictate-console">
+              <div class="dictate-console__top">
+                <button type="button" class="btn btn--primary" id="dictateRecordBtn">
+                  <svg class="icon icon--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="5" />
+                  </svg>
+                  <span id="dictateRecordLabel">Start Dictation</span>
+                </button>
+                <div class="wave" id="dictateWave" aria-hidden="true"></div>
+                <span class="badge mono" id="dictateTargetApp">Active cursor window</span>
+              </div>
+
+              <textarea class="field-input dictate-output" id="dictateOutput" rows="4" readonly placeholder="Latest dictated text appears here…"></textarea>
+
+              <div class="dictate-console__actions">
+                <button type="button" class="btn btn--sm" id="dictateCopyBtn" disabled>Copy</button>
+                <button type="button" class="btn btn--sm" id="dictateRepasteBtn" disabled>Re-paste</button>
+                <button type="button" class="btn btn--sm btn--ghost" id="dictateAddTermBtn">+ Add to Dictionary</button>
+              </div>
+            </div>
+
+            <div class="subtabs" id="dictateSubtabs" role="tablist">
+              <button type="button" class="subtab subtab--active" data-dtab="history" role="tab">History</button>
+              <button type="button" class="subtab" data-dtab="dictionary" role="tab">Dictionary</button>
+            </div>
+
+            <div id="dictateHistoryPane" class="stack-md">
+              <input type="search" class="field-input" id="dictateHistorySearch" placeholder="Search Thai or English dictation history…" />
+              <div class="timeline" id="dictateHistoryList"></div>
+            </div>
+
+            <div id="dictateDictPane" class="stack-md hidden">
+              <div class="inline-form">
+                <input type="text" class="field-input" id="dictSpokenInput" placeholder="Spoken / phonetic (e.g. แอนตี้กราวิตี้)" />
+                <input type="text" class="field-input mono" id="dictCanonicalInput" placeholder="Canonical (e.g. Antigravity)" />
+                <button type="button" class="btn btn--primary btn--sm" id="dictAddBtn">Add term</button>
+              </div>
+              <div class="timeline" id="dictList"></div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- View 3: Tools & Pool -->
-      <section class="view" id="view-tools" aria-label="Tools and API Key Pool">
+      <!-- View 3: Activity (Missions & Approvals + Evolution & Lessons) -->
+      <section class="view" id="view-activity" aria-label="Activity and Evolution">
         <div class="page-scroll">
           <div class="page-container">
             <div class="page-header">
               <div>
-                <h1 class="page-title">Tools &amp; Key Pool</h1>
-                <p class="page-desc">Toggle local voice capabilities and monitor the auto-rotating free-tier Gemini key pool.</p>
+                <h1 class="page-title">Activity</h1>
+                <p class="page-desc">Autonomous missions, Tier 2–4 approval queue, call continuity digests, and self-evolution ledger.</p>
+              </div>
+              <div class="inline-badges">
+                <span class="badge mono" id="queueStatusBadge">Queue idle</span>
+                <button type="button" class="btn btn--sm" id="refreshActivityBtn">Refresh</button>
+              </div>
+            </div>
+
+            <div class="subtabs" id="activitySubtabs" role="tablist">
+              <button type="button" class="subtab subtab--active" data-atab="missions" role="tab">Missions &amp; Approvals</button>
+              <button type="button" class="subtab" data-atab="evolution" role="tab">Evolution &amp; Lessons</button>
+            </div>
+
+            <div id="activityMissionsPane" class="stack-lg">
+              <div class="inline-form">
+                <input type="text" class="field-input" id="newMissionInput" placeholder="Launch an autonomous mission (e.g. Inspect failing tests and draft a fix)…" />
+                <button type="button" class="btn btn--primary btn--sm" id="newMissionStartBtn">Run Mission</button>
+              </div>
+
+              <div class="section-block">
+                <h2 class="section-title">Pending Approvals</h2>
+                <div class="stack-sm" id="approvalsQueueList"></div>
+              </div>
+
+              <div class="section-block">
+                <h2 class="section-title">Autonomous Missions</h2>
+                <div class="stack-sm" id="missionsList"></div>
+              </div>
+
+              <div class="section-block">
+                <h2 class="section-title">Live Timeline &amp; Call Continuity</h2>
+                <div class="timeline" id="activityTimeline"></div>
+              </div>
+            </div>
+
+            <div id="activityEvolutionPane" class="stack-lg hidden">
+              <div class="section-block">
+                <h2 class="section-title">Recent Incidents</h2>
+                <div class="timeline" id="evolutionIncidentsList"></div>
+              </div>
+
+              <div class="section-block">
+                <h2 class="section-title">Evolution Ledger &amp; Tier 4 Patches</h2>
+                <div class="timeline" id="evolutionLedgerList"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 4: Plugins & Capabilities (keeps id="view-tools" for test compatibility) -->
+      <section class="view" id="view-tools" data-view-alias="plugins" aria-label="Plugins, Trinity and MCP">
+        <div class="page-scroll">
+          <div class="page-container">
+            <div class="page-header">
+              <div>
+                <h1 class="page-title">Plugins &amp; Capabilities</h1>
+                <p class="page-desc">Monitor Brain &amp; Key Pool health, toggle Global Agent Trinity, manage MCP servers, and control local tools.</p>
               </div>
               <button type="button" class="btn btn--sm" id="refreshToolsBtn">Refresh</button>
             </div>
 
             <div class="pool-banner" id="poolBanner">
               <div class="pool-stat">
-                <span class="pool-stat__label">Runtime Mode</span>
-                <span class="pool-stat__val" id="poolMode">—</span>
+                <span class="pool-stat__label">Active Brain</span>
+                <span class="pool-stat__val mono" id="poolMode">—</span>
               </div>
               <div class="pool-stat">
-                <span class="pool-stat__label">Active Keys</span>
+                <span class="pool-stat__label">Gemini Pool</span>
                 <span class="pool-stat__val mono" id="poolKeys">—</span>
               </div>
               <div class="pool-stat">
-                <span class="pool-stat__label">Default Live Model</span>
+                <span class="pool-stat__label">Trinity</span>
                 <span class="pool-stat__val mono" id="poolModel">—</span>
               </div>
               <div class="pool-stat">
-                <span class="pool-stat__label">Memory Provider</span>
+                <span class="pool-stat__label">MCP</span>
                 <span class="pool-stat__val mono" id="poolMemory">—</span>
               </div>
             </div>
 
-            <div class="card-grid" id="toolsGrid"></div>
+            <div class="section-block">
+              <h2 class="section-title">Global Agent Trinity</h2>
+              <div class="card-grid" id="trinityGrid"></div>
+            </div>
+
+            <div class="section-block">
+              <h2 class="section-title">MCP Servers Manager</h2>
+              <div class="inline-form">
+                <input type="text" class="field-input mono" id="mcpAddName" placeholder="name (e.g. filesystem)" />
+                <input type="text" class="field-input mono" id="mcpAddCmd" placeholder="command (e.g. npx)" />
+                <input type="text" class="field-input mono" id="mcpAddArgs" placeholder="args (space separated)" />
+                <button type="button" class="btn btn--primary btn--sm" id="mcpAddBtn">Add MCP</button>
+              </div>
+              <div class="stack-sm" id="mcpList"></div>
+            </div>
+
+            <div class="section-block">
+              <h2 class="section-title">Core Capabilities</h2>
+              <div class="card-grid" id="toolsGrid"></div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- View 4: Settings -->
+      <!-- View 5: Settings -->
       <section class="view" id="view-settings" aria-label="Settings">
         <div class="page-scroll">
           <div class="page-container">
             <div class="page-header">
               <div>
                 <h1 class="page-title">Settings</h1>
-                <p class="page-desc" id="settingsSubline">Fine-tune voice latency, capabilities, memory, and custom personas.</p>
+                <p class="page-desc" id="settingsSubline">Configure brain routing, orb skins, safety tiers, voice pace, memory, and personas.</p>
               </div>
             </div>
 
@@ -332,7 +497,7 @@
           <circle cx="11" cy="11" r="7" />
           <path d="m20 20-3.5-3.5" />
         </svg>
-        <input type="text" class="cmdk__input" id="cmdkInput" placeholder="Jump to view, toggle capability, or run action…" autocomplete="off" />
+        <input type="text" class="cmdk__input" id="cmdkInput" placeholder="Jump to view, pick orb skin, dictate, or toggle capability…" autocomplete="off" />
         <kbd class="kbd">Esc</kbd>
       </div>
       <div class="cmdk__list" id="cmdkList" role="listbox"></div>
@@ -343,6 +508,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/engine.js"></script>
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

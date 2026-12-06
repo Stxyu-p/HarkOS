@@ -500,6 +500,10 @@ function harkTools(env, store, link, wire) {
     return ''
   }
 
+  function isClickOnlyApproval(item) {
+    return Boolean(item && (item.click_only === true || Number(item.tier) >= 4))
+  }
+
   // Approvals stay Hermes': this only surfaces a waiting request and passes on the user's answer.
   // The voice model has no tool for it. A button or, if voice_approval is on, the user's own words
   // answer it, matched here on the microphone transcript and never while the voice is speaking.
@@ -530,10 +534,21 @@ function harkTools(env, store, link, wire) {
       return
     }
     const action = harkClip(next.command || next.description || 'a protected action', 200)
-    d.approval = { id: next.request_id, action, reason: harkClip(next.description || '', 200), after: state.transcript.length }
+    const tier = Number(next.tier || 0)
+    const clickOnly = Boolean(next.click_only === true || tier >= 4)
+    d.approval = {
+      id: next.request_id,
+      action,
+      reason: harkClip(next.description || '', 200),
+      after: state.transcript.length,
+      tier,
+      click_only: clickOnly
+    }
     emit()
-    const gestures = Boolean(env.gestures && env.gestures())
-    const ways = [gestures && 'nod to approve or shake their head to deny', link.voiceApproval() && 'say approve or deny', 'use the buttons on screen'].filter(Boolean)
+    const gestures = !clickOnly && Boolean(env.gestures && env.gestures())
+    const ways = clickOnly
+      ? ['click the buttons on screen (Tier 4 click-only; voice approval is disabled)']
+      : [gestures && 'nod to approve or shake their head to deny', link.voiceApproval() && 'say approve or deny', 'use the buttons on screen'].filter(Boolean)
     const how = `They can ${ways.length > 1 ? `${ways.slice(0, -1).join(', ')} or ${ways[ways.length - 1]}` : ways[0]}.`
     const ask = gestures
       ? "Ask it as one short, plain question, as if it's yours to do, like \"Can I clear out the old build folder?\" Assume they know what the task is for. Then say they can nod or shake."
@@ -541,10 +556,15 @@ function harkTools(env, store, link, wire) {
     queueNotice(`[Hermes update] ${state.agentName} needs the user's approval before it can do this: ${action}. ${ask} ${how} You cannot approve it yourself.`)
   }
 
-  async function answerApproval(choice) {
+  async function answerApproval(choice, source) {
     const d = state.delegation
     const asked = d && d.approval
     if (!asked) {
+      return
+    }
+    const resolvedSource = source === 'voice' ? 'voice' : 'ui_click'
+    // HARD INVARIANT: Tier 4 / click_only approvals MUST NEVER be answered by voice.
+    if (isClickOnlyApproval(asked) && resolvedSource !== 'ui_click') {
       return
     }
     const approved = choice === 'once'
@@ -553,7 +573,7 @@ function harkTools(env, store, link, wire) {
     emit()
     finishActivity(addActivity('approval', approved ? 'Approved' : 'Denied', 'running', asked.action), 'done', asked.action)
     try {
-      await env.rpc('approval.respond', { session_id: d.sessionId, request_id: asked.id, choice: approved ? 'once' : 'deny' }, 300000)
+      await env.rpc('approval.respond', { session_id: d.sessionId, request_id: asked.id, choice: approved ? 'once' : 'deny', source: resolvedSource }, 300000)
       queueNotice(`[Hermes update] The user ${approved ? 'approved' : 'denied'} that request. Acknowledge it in a few words.`)
     } catch (error) {
       addTranscript('system', `Could not send that approval: ${harkClip((error && error.message) || String(error), 160)}`, true)
@@ -591,17 +611,21 @@ function harkTools(env, store, link, wire) {
     if (!link.voiceApproval() || state.modelSpeaking || !line || line.role !== 'user') {
       return
     }
-    // A file edit waiting on screen is answered by the same whole-utterance rule.
+    // A file edit waiting on screen is answered by the same whole-utterance rule,
+    // EXCEPT Tier 4 / click_only items which strictly ignore voice approval.
     const edit = state.editApproval
     if (edit) {
+      if (isClickOnlyApproval(edit)) {
+        return
+      }
       approvalWait = setTimeout(() => {
-        if (state.editApproval !== edit) {
+        if (state.editApproval !== edit || isClickOnlyApproval(edit)) {
           return
         }
         if (GL_APPROVE.test(line.text)) {
-          void wire.answerEdit('approve')
+          void wire.answerEdit('approve', 'voice')
         } else if (GL_DENY.test(line.text)) {
-          void wire.answerEdit('deny')
+          void wire.answerEdit('deny', 'voice')
         }
       }, 600)
 
@@ -609,17 +633,17 @@ function harkTools(env, store, link, wire) {
     }
     const d = state.delegation
     const asked = d && d.approval
-    if (!asked || index < asked.after) {
+    if (!asked || index < asked.after || isClickOnlyApproval(asked)) {
       return
     }
     approvalWait = setTimeout(() => {
-      if (d.approval !== asked) {
+      if (d.approval !== asked || isClickOnlyApproval(asked)) {
         return
       }
       if (GL_APPROVE.test(line.text)) {
-        void answerApproval('once')
+        void answerApproval('once', 'voice')
       } else if (GL_DENY.test(line.text)) {
-        void answerApproval('deny')
+        void answerApproval('deny', 'voice')
       }
     }, 600)
   }

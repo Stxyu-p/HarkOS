@@ -214,7 +214,8 @@ function harkLink(env, store, audio, wire) {
     }
 
     reconnecting = true
-    set({ phase: 'reconnecting' })
+    turnOpen = false
+    set({ phase: 'reconnecting', interactionStatus: 'IDLE' })
     flushPlayback()
     wire.clearToolQueue()
 
@@ -280,6 +281,24 @@ function harkLink(env, store, audio, wire) {
       for (const id of frame.toolCallCancellation.ids) {
         wire.cancelledCalls.add(id)
         wire.cancelQueuedTool(id)
+      }
+    }
+
+    const rawInteraction = frame.interactionStatus || (frame.serverContent && frame.serverContent.interactionStatus)
+    const interactionVal = typeof rawInteraction === 'string'
+      ? rawInteraction
+      : rawInteraction && typeof rawInteraction.status === 'string'
+        ? rawInteraction.status
+        : ''
+    if (interactionVal === 'IN_PROGRESS' || interactionVal === 'IDLE') {
+      if (state.interactionStatus !== interactionVal) {
+        set({ interactionStatus: interactionVal })
+      }
+      if (interactionVal === 'IN_PROGRESS') {
+        turnOpen = true
+      } else {
+        turnOpen = false
+        scheduleNotices(clock().playing ? 0 : 350)
       }
     }
 
@@ -454,6 +473,7 @@ function harkLink(env, store, audio, wire) {
 
   function begin() {
     ending = false
+    turnOpen = false
     reconnectAttempts = 0
     resumeHandle = ''
     pendingSwap = null

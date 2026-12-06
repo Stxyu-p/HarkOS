@@ -34,9 +34,9 @@ def test_timer_persists_and_restores(tmp_path, monkeypatch):
     monkeypatch.setattr(ht, "_TIMERS", {})
     ht._TIMERS.clear()
 
-    out = ht.set_timer({"seconds": 120, "label": "ยาพี่โชค"})
+    out = ht.set_timer({"seconds": 120, "label": "ทานยา"})
     saved = json.loads((tmp_path / "timers.json").read_text(encoding="utf-8"))
-    assert saved[0]["id"] == out["id"] and saved[0]["label"] == "ยาพี่โชค"
+    assert saved[0]["id"] == out["id"] and saved[0]["label"] == "ทานยา"
 
     ht._TIMERS.clear()
     assert ht._restore_timers() == {"restored": 1, "missed": 0}

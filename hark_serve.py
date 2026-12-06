@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Lightweight Standalone Server for hark (no Hermes Desktop required).
+"""Lightweight Standalone Server for hark (FastAPI + uvicorn, no Hermes Desktop required).
 
     python hark_serve.py                 # starts on http://127.0.0.1:7865
     python hark_serve.py --port 8765     # custom port
     python hark_serve.py --open          # open the voice console in your default browser
+    python hark_serve.py --app           # open frameless Edge/Chrome Desktop App window
 
 Runs in Standalone mode by default (``~/.hark/config.json`` + 10-key pool from
-``~/.config/gemini-api/keys.json``), exposing the exact same ``/api/plugins/hark/*`` REST
-API used by Hermes Desktop and serving the dedicated Standalone Web App from
-``src/standalone/{index.html,app.css,app.js}``.
+``~/.config/gemini-api/keys.json``), exposing the exact same ``/api/plugins/hark/*`` REST + SSE
+API used by Hermes Desktop and serving the Standalone Web App from ``src/standalone/``.
 """
 
 from __future__ import annotations
@@ -17,13 +17,19 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import threading
+from typing import Callable, Optional
 import webbrowser
 
 ROOT = Path(__file__).resolve().parent
 DEVDEPS = ROOT / ".devdeps"
 if DEVDEPS.is_dir() and str(DEVDEPS) not in sys.path:
     sys.path.insert(0, str(DEVDEPS))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -66,6 +72,20 @@ def _standalone_asset(name: str) -> str:
     return (ROOT / "src" / "standalone" / name).read_text(encoding="utf-8")
 
 
+def _resolve_standalone_js(file_path: str) -> Path:
+    """Resolve a relative ES module path strictly inside ``src/standalone/js/``."""
+    raw = str(file_path or "").strip()
+    if not raw or "\\" in raw or raw.startswith("/") or ".." in raw.split("/"):
+        raise HTTPException(status_code=404, detail="JS asset not found")
+    js_root = (ROOT / "src" / "standalone" / "js").resolve()
+    target = (js_root / raw).resolve()
+    if target == js_root or js_root not in target.parents:
+        raise HTTPException(status_code=404, detail="JS asset not found")
+    if target.suffix.lower() not in (".js", ".mjs") or not target.is_file():
+        raise HTTPException(status_code=404, detail="JS asset not found")
+    return target
+
+
 _FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
     '<rect width="32" height="32" rx="8" fill="#14161b"/>'
@@ -76,10 +96,69 @@ _FAVICON_SVG = (
 )
 
 
+def _find_app_browser(which_fn: Callable[[str], Optional[str]] = shutil.which) -> tuple[str, str]:
+    """Locate Microsoft Edge or Google Chrome executable for frameless ``--app=`` mode."""
+    for kind, names, win_paths in (
+        (
+            "msedge",
+            ("msedge", "msedge.exe"),
+            (
+                Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+                Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+            ),
+        ),
+        (
+            "chrome",
+            ("chrome", "chrome.exe", "google-chrome", "chromium"),
+            (
+                Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+                Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+                Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            ),
+        ),
+    ):
+        for candidate in names:
+            found = which_fn(candidate)
+            if found:
+                return kind, found
+        if os.name == "nt" and which_fn is shutil.which:
+            for p in win_paths:
+                if p.is_file():
+                    return kind, str(p)
+    return "", ""
+
+
+def launch_desktop_app(
+    url: str,
+    *,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    popen_fn: Callable[..., object] = subprocess.Popen,
+    open_browser_fn: Callable[..., object] = webbrowser.open,
+) -> str:
+    """Launch a frameless Edge/Chrome Desktop App window, falling back to the default browser."""
+    kind, exe = _find_app_browser(which_fn=which_fn)
+    if exe:
+        try:
+            popen_fn(
+                [exe, f"--app={url}"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return kind
+        except OSError:
+            pass
+    open_browser_fn(url, new=2)
+    return "browser"
+
+
 def create_app() -> FastAPI:
     """Build the standalone FastAPI application sharing dashboard/plugin_api.py."""
     os.environ.setdefault("HARK_STANDALONE", "1")
     api = _load_plugin_api()
+    core = api._core()
+    core.COMMAND_BUS = COMMAND_BUS
+
     app = FastAPI(title="hark standalone", docs_url=None, redoc_url=None)
     app.include_router(api.router, prefix="/api/plugins/hark")
 
@@ -94,6 +173,14 @@ def create_app() -> FastAPI:
     @app.get("/app.js")
     async def app_js() -> PlainTextResponse:
         return PlainTextResponse(_standalone_asset("app.js"), media_type="application/javascript; charset=utf-8")
+
+    @app.get("/js/{file_path:path}")
+    async def standalone_js(file_path: str) -> PlainTextResponse:
+        target = _resolve_standalone_js(file_path)
+        return PlainTextResponse(
+            target.read_text(encoding="utf-8"),
+            media_type="application/javascript; charset=utf-8",
+        )
 
     @app.get("/engine.js")
     async def engine_js() -> PlainTextResponse:
@@ -118,129 +205,25 @@ def create_app() -> FastAPI:
             item = COMMAND_BUS.push(str((body or {}).get("action") or ""), source="api")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+        core.PROGRESS_BUS.emit("command", item["action"], "api", meta=item)
         return {"ok": True, "command": item}
 
     return app
 
 
-def _run_stdlib_server(host: str, port: int) -> None:
-    """Zero-dependency ThreadingHTTPServer fallback when uvicorn is not installed."""
-    import asyncio
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    import json
-    import urllib.parse
-
-    api = _load_plugin_api()
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt: str, *args) -> None:
-            return
-
-        def _send(self, code: int, body: bytes, ctype: str) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def _json(self, code: int, data: dict) -> None:
-            self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
-
-        def _read_body(self) -> dict:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0:
-                return {}
-            try:
-                return json.loads(self.rfile.read(length).decode("utf-8"))
-            except ValueError:
-                return {}
-
-        def _dispatch(self, method: str) -> None:
-            parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
-            if method == "GET" and path == "/":
-                self._send(200, _standalone_asset("index.html").encode("utf-8"), "text/html; charset=utf-8")
-                return
-            if method == "GET" and path == "/app.css":
-                self._send(200, _standalone_asset("app.css").encode("utf-8"), "text/css; charset=utf-8")
-                return
-            if method == "GET" and path == "/app.js":
-                self._send(200, _standalone_asset("app.js").encode("utf-8"), "application/javascript; charset=utf-8")
-                return
-            if method == "GET" and path == "/engine.js":
-                self._send(200, _engine_source().encode("utf-8"), "application/javascript; charset=utf-8")
-                return
-            if method == "GET" and path == "/style.css":
-                self._send(200, _style_source().encode("utf-8"), "text/css; charset=utf-8")
-                return
-            if method == "GET" and path == "/favicon.svg":
-                self._send(200, _FAVICON_SVG.encode("utf-8"), "image/svg+xml; charset=utf-8")
-                return
-            prefix = "/api/plugins/hark"
-            if not path.startswith(prefix):
-                self._json(404, {"detail": "Not found"})
-                return
-            sub = path[len(prefix):] or "/"
-            qs = urllib.parse.parse_qs(parsed.query)
-            body = self._read_body() if method == "POST" else {}
-            try:
-                if method == "GET" and sub == "/status":
-                    out = asyncio.run(api.get_status())
-                elif method == "GET" and sub == "/models":
-                    out = asyncio.run(api.get_models(all=qs.get("all", [""])[0].lower() in ("1", "true")))
-                elif method == "GET" and sub == "/journal":
-                    out = asyncio.run(api.get_journal())
-                elif method == "GET" and sub == "/look":
-                    out = asyncio.run(api.get_look())
-                elif method == "GET" and sub == "/memory":
-                    out = asyncio.run(api.get_memory())
-                elif method == "GET" and sub == "/commands":
-                    since = int(qs.get("since", ["0"])[0] or 0)
-                    seq, items = COMMAND_BUS.poll(since)
-                    out = {"ok": True, "seq": seq, "commands": items}
-                elif method == "POST" and sub == "/commands":
-                    try:
-                        item = COMMAND_BUS.push(str(body.get("action") or ""), source="api")
-                    except ValueError as exc:
-                        self._json(400, {"detail": str(exc)})
-                        return
-                    out = {"ok": True, "command": item}
-                elif method == "POST" and sub == "/session":
-                    out = asyncio.run(api.create_session(body))
-                elif method == "POST" and sub == "/tool":
-                    out = asyncio.run(api.run_tool(body))
-                elif method == "POST" and sub == "/log":
-                    out = asyncio.run(api.log_tool_call(body))
-                elif method == "POST" and sub == "/journal/note":
-                    out = asyncio.run(api.post_journal_note(body))
-                elif method == "POST" and sub == "/edit/answer":
-                    out = asyncio.run(api.post_edit_answer(body))
-                elif method == "POST" and sub == "/settings":
-                    out = asyncio.run(api.post_settings(body))
-                elif method == "POST" and sub == "/persona":
-                    out = asyncio.run(api.post_persona(body))
-                elif method == "DELETE" and sub.startswith("/persona/"):
-                    out = asyncio.run(api.remove_persona(sub[len("/persona/"):]))
-                else:
-                    self._json(404, {"detail": f"Unknown route {method} {sub}"})
-                    return
-                self._json(200, out)
-            except Exception as exc:
-                code = int(getattr(exc, "status_code", 500) or 500)
-                detail = str(getattr(exc, "detail", exc))
-                self._json(code, {"detail": detail})
-
-        def do_GET(self) -> None: self._dispatch("GET")
-        def do_POST(self) -> None: self._dispatch("POST")
-        def do_DELETE(self) -> None: self._dispatch("DELETE")
-
-    server = ThreadingHTTPServer((host, port), Handler)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+def _handle_hotkey_action(action: str, api_mod) -> None:
+    """Push hotkey action to COMMAND_BUS + SSE and trigger DictateEngine when applicable."""
+    item = COMMAND_BUS.push(action, source="hotkey")
+    core = api_mod._core()
+    core.PROGRESS_BUS.emit("command", action, "hotkey", meta=item)
+    if action in ("toggle_dictate", "toggle_translate"):
+        mode = "translate_en" if action == "toggle_translate" else "smart"
+        threading.Thread(
+            target=api_mod._toggle_dictate_sync,
+            args=(core, mode, True),
+            name=f"hark-{action}",
+            daemon=True,
+        ).start()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -248,32 +231,43 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("HARK_PORT", "7865")), help="Port (default 7865)")
     parser.add_argument("--open", action="store_true", help="Open the voice console in your default browser")
+    parser.add_argument("--app", action="store_true", help="Launch in frameless Edge/Chrome Desktop App window")
     parser.add_argument("--hotkey", default="alt+shift+h", help="Global call toggle hotkey (default alt+shift+h)")
     parser.add_argument("--mute-hotkey", default="alt+shift+m", help="Global mute toggle hotkey (default alt+shift+m)")
+    parser.add_argument("--dictate-hotkey", default="alt+shift+d", help="Global Dictate toggle hotkey (default alt+shift+d)")
+    parser.add_argument("--translate-hotkey", default="alt+shift+t", help="Global Translate EN dictate hotkey (default alt+shift+t)")
     parser.add_argument("--no-hotkey", action="store_true", help="Disable Windows global hotkeys")
     args = parser.parse_args(argv)
 
     os.environ.setdefault("HARK_STANDALONE", "1")
     url = f"http://{args.host}:{args.port}"
+    api_mod = _load_plugin_api()
+    app = create_app()
+
     listener = None
     if not args.no_hotkey and os.name == "nt":
         listener = _HOTKEY_MOD.GlobalHotkeyListener(
-            {"toggle_call": args.hotkey, "toggle_mute": args.mute_hotkey},
-            lambda act: COMMAND_BUS.push(act, source="hotkey"),
+            {
+                "toggle_call": args.hotkey,
+                "toggle_mute": args.mute_hotkey,
+                "toggle_dictate": args.dictate_hotkey,
+                "toggle_translate": args.translate_hotkey,
+            },
+            lambda act: _handle_hotkey_action(act, api_mod),
         )
         bound = listener.start()
         if bound:
             desc = ", ".join(f"{k}={v}" for k, v in bound.items())
             print(f"hark global hotkeys active: {desc}")
     print(f"hark standalone listening on {url} (Ctrl+C to stop)")
-    if args.open:
+    if args.app:
+        launched = launch_desktop_app(url)
+        print(f"hark desktop app window launched via {launched}")
+    elif args.open:
         webbrowser.open(url, new=2)
     try:
-        try:
-            import uvicorn
-            uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
-        except ImportError:
-            _run_stdlib_server(args.host, args.port)
+        import uvicorn
+        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     finally:
         if listener is not None:
             listener.stop()

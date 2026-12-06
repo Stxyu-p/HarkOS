@@ -60,15 +60,15 @@ const GL_SYMBOLS = {
 
 // First match wins, so the more specific names come first.
 const GL_TOOL_SYMBOLS = [
-  ['mcp', /mcp|connection/],
+  ['mcp', /mcp|connection|plugin/],
   ['calendar', /calendar|reminder/],
   ['clock', /alarm|cron|schedule|timer/],
   ['phone', /mobile|phone/],
   ['home', /^ha_|home/],
   ['board', /kanban/],
   ['todo', /todo|task_list/],
-  ['agent', /delegate|subagent|agent/],
-  ['skill', /skill|catalog/],
+  ['agent', /delegate|subagent|agent|mission/],
+  ['skill', /skill|catalog|evolve/],
   ['memory', /memory|recall|session_search/],
   ['question', /clarify/],
   ['message', /message|discord|^yb_|slack|telegram|whatsapp|email|comment|send_/],
@@ -76,17 +76,117 @@ const GL_TOOL_SYMBOLS = [
   ['video', /video/],
   ['eye', /vision/],
   ['image', /image/],
-  ['audio', /speech|tts|audio|transcri/],
-  ['pointer', /computer_use|gui_tour/],
+  ['audio', /speech|tts|audio|transcri|dictate/],
+  ['pointer', /computer_use|gui_tour|(^|_)act($|_)/],
   ['browser', /browser/],
   ['web', /web|fetch|http/],
   ['search', /search|grep|find/],
   ['terminal', /terminal|shell|bash|process/],
   ['code', /execute_code|python|code/],
-  ['screen', /desktop|window|pane|preview|theme|tip/],
+  ['screen', /desktop|window|pane|preview|theme|tip|screen/],
   ['edit', /patch|edit|write/],
   ['file', /file|(^|_)read/]
 ]
+
+const GL_ORB_SKINS = ['obsidian-mist', 'liquid-aurora', 'acoustic-rings', 'constellation']
+
+const GL_ORB_PALETTES = {
+  dark: {
+    idle: { front: [232, 236, 244], back: [74, 86, 128], glow: [180, 194, 228] },
+    listening: { front: [246, 206, 128], back: [224, 126, 98], glow: [244, 184, 108] },
+    speaking: { front: [106, 232, 182], back: [124, 224, 244], glow: [92, 228, 198] },
+    thinking: { front: [148, 152, 250], back: [52, 92, 212], glow: [114, 132, 246] },
+    dictate: { front: [94, 236, 212], back: [34, 148, 144], glow: [78, 228, 206] },
+    tier4: { front: [248, 196, 86], back: [186, 118, 36], glow: [245, 178, 64] },
+    muted: { front: [212, 172, 98], back: [110, 96, 76], glow: [188, 150, 86] },
+    error: { front: [242, 108, 114], back: [166, 46, 62], glow: [235, 88, 98] }
+  },
+  light: {
+    idle: { front: [26, 29, 36], back: [112, 124, 146], glow: [72, 84, 110] },
+    listening: { front: [196, 134, 28], back: [188, 86, 56], glow: [212, 144, 44] },
+    speaking: { front: [18, 152, 108], back: [26, 148, 178], glow: [24, 164, 128] },
+    thinking: { front: [88, 82, 204], back: [36, 68, 178], glow: [76, 86, 214] },
+    dictate: { front: [14, 148, 132], back: [22, 108, 112], glow: [22, 156, 142] },
+    tier4: { front: [194, 124, 18], back: [146, 84, 18], glow: [202, 132, 24] },
+    muted: { front: [148, 114, 52], back: [102, 92, 78], glow: [142, 110, 56] },
+    error: { front: [204, 48, 58], back: [142, 28, 42], glow: [208, 56, 66] }
+  }
+}
+
+function harkParseRgb(str) {
+  const s = String(str || '').trim()
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s)
+  if (hex) {
+    const h = hex[1]
+    if (h.length === 3) {
+      return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)]
+    }
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s)
+  if (rgb) {
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
+  }
+  return null
+}
+
+function harkIsLightTheme(s) {
+  if (s && (s.theme === 'light' || s.light === true)) {
+    return true
+  }
+  if (s && (s.theme === 'dark' || s.light === false)) {
+    return false
+  }
+  if (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === 'light') {
+    return true
+  }
+  const parsed = harkParseRgb(s && s.color)
+  if (parsed) {
+    const lum = (0.2126 * parsed[0] + 0.7152 * parsed[1] + 0.0722 * parsed[2]) / 255
+    return lum < 0.22
+  }
+  return false
+}
+
+function harkRgb(c, a) {
+  const r = Math.max(0, Math.min(255, Math.round(c[0])))
+  const g = Math.max(0, Math.min(255, Math.round(c[1])))
+  const b = Math.max(0, Math.min(255, Math.round(c[2])))
+  return a === undefined ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${a})`
+}
+
+function harkMixRgb(back, front, f) {
+  const k = f <= 0 ? 0 : f >= 1 ? 1 : f
+  const r = Math.round(back[0] + (front[0] - back[0]) * k)
+  const g = Math.round(back[1] + (front[1] - back[1]) * k)
+  const b = Math.round(back[2] + (front[2] - back[2]) * k)
+  return `rgb(${r},${g},${b})`
+}
+
+function harkStrokeCircle(g, cx, cy, r) {
+  if (r <= 0) {
+    return
+  }
+  g.beginPath()
+  if (typeof g.ellipse === 'function') {
+    g.ellipse(cx, cy, r, r, 0, 0, GL_TAU)
+  } else if (typeof g.moveTo === 'function' && typeof g.lineTo === 'function') {
+    const segs = 36
+    for (let i = 0; i <= segs; i += 1) {
+      const a = (i / segs) * GL_TAU
+      const x = cx + Math.cos(a) * r
+      const y = cy + Math.sin(a) * r
+      if (i === 0) {
+        g.moveTo(x, y)
+      } else {
+        g.lineTo(x, y)
+      }
+    }
+  } else {
+    return
+  }
+  g.stroke()
+}
 
 function harkSymbolFor(name) {
   const n = String(name || '').toLowerCase()
@@ -237,6 +337,7 @@ function harkCreateOrb() {
   const LANDS = 2.4 // seconds until a symbol has opened
   let dots = []
   let plan = { carry: 0, echo: 0, rim: 0, core: 0 }
+  let lastSmall = null
   let clock = 0
   let t = 0
   let sphereTurn = 0
@@ -244,6 +345,14 @@ function harkCreateOrb() {
   let morph = 0
   let mic = 0
   let voice = 0
+  let ptrX = 0
+  let ptrY = 0
+  let curFront = null
+  let curBack = null
+  let curGlow = null
+  let prevMood = 'idle'
+  let ripples = []
+  let lastRippleAt = -9
   let seen = 0
   let slots = []
   let active = 0
@@ -258,6 +367,7 @@ function harkCreateOrb() {
   let seat = 0 // the rider's place on the ring when the trip began; swaps mustn't move the ball
 
   function layout(small) {
+    lastSmall = small
     plan = small ? { carry: 30, echo: 12, rim: 6, core: 60 } : { carry: 132, echo: 44, rim: 22, core: 520 }
     const count = plan.carry + (plan.echo + plan.rim) * NODES + plan.core
     carryCells = harkSample('ring', plan.carry)
@@ -452,11 +562,251 @@ function harkCreateOrb() {
     }
   }
 
-  // `s` is { input, output, phase, working, tools, names, color, reduced, now }; `now` is the
+  function resolveMood(s, live) {
+    const explicit = s && s.mood
+    if (explicit && GL_ORB_PALETTES.dark[explicit]) {
+      return explicit
+    }
+    if (s && s.phase === 'error') {
+      return 'error'
+    }
+    if (s && s.muted) {
+      return 'muted'
+    }
+    if (s && s.working) {
+      return 'thinking'
+    }
+    if ((s && s.modelSpeaking) || (live && voice > 0.12)) {
+      return 'speaking'
+    }
+    if ((s && s.userSpeaking) || (live && mic > 0.14)) {
+      return 'listening'
+    }
+    return 'idle'
+  }
+
+  function spawnRipple(r0, speed, rgb) {
+    if (ripples.length >= 5) {
+      ripples.shift()
+    }
+    ripples.push({ r0, age: 0, speed, rgb: rgb.slice() })
+    lastRippleAt = t
+  }
+
+  function drawHalosAndRipples(g, c, radius, unit, mood, reduced, canStroke) {
+    if (!canStroke) {
+      return
+    }
+    // Expanding acoustic & state ripples (respects reduced motion).
+    if (!reduced && ripples.length) {
+      for (let i = 0; i < ripples.length; i += 1) {
+        const rp = ripples[i]
+        const fade = (1 - rp.age) * (1 - rp.age)
+        if (fade <= 0.01) {
+          continue
+        }
+        g.strokeStyle = harkRgb(rp.rgb)
+        g.lineWidth = Math.max(0.6, 1.15 * unit * (1 - rp.age * 0.4))
+        g.globalAlpha = 0.28 * fade
+        harkStrokeCircle(g, c, c, rp.r0 + rp.age * radius * 0.62)
+      }
+    }
+    // Calm pulsing amber-gold double halo ring for Tier 4 click-only lock.
+    if (mood === 'tier4') {
+      const pulse = reduced ? 0 : 0.5 + 0.5 * Math.sin(t * 2.6)
+      g.strokeStyle = harkRgb(curFront)
+      g.lineWidth = Math.max(0.9, 1.4 * unit)
+      g.globalAlpha = 0.34 + pulse * 0.24
+      harkStrokeCircle(g, c, c, radius * (1.16 + pulse * 0.035))
+      g.strokeStyle = harkRgb(curGlow)
+      g.lineWidth = Math.max(0.6, 0.85 * unit)
+      g.globalAlpha = 0.18 + (1 - pulse) * 0.18
+      harkStrokeCircle(g, c, c, radius * (1.28 + (1 - pulse) * 0.04))
+    }
+  }
+
+  function drawCoreAura(g, c, radius, alphaScale) {
+    if (typeof g.createRadialGradient !== 'function' || radius < 20 || alphaScale <= 0.02) {
+      return
+    }
+    const grad = g.createRadialGradient(c, c, radius * 0.06, c, c, radius * 1.18)
+    grad.addColorStop(0, harkRgb(curGlow, 0.22 * alphaScale))
+    grad.addColorStop(0.55, harkRgb(curBack, 0.08 * alphaScale))
+    grad.addColorStop(1, harkRgb(curBack, 0))
+    g.globalAlpha = 1
+    g.fillStyle = grad
+    g.beginPath()
+    if (typeof g.ellipse === 'function') {
+      g.ellipse(c, c, radius * 1.18, radius * 1.18, 0, 0, GL_TAU)
+      g.fill()
+    }
+  }
+
+  function drawFilaments(g, pts, maxDist, maxLinks, lineWidth, alphaScale, unit) {
+    if (!pts.length || alphaScale <= 0.02 || typeof g.stroke !== 'function' || typeof g.moveTo !== 'function' || typeof g.lineTo !== 'function') {
+      return
+    }
+    const limitSq = maxDist * maxDist
+    g.strokeStyle = harkRgb(curFront)
+    g.lineWidth = Math.max(0.45, lineWidth * unit)
+    for (let i = 0; i < pts.length; i += 1) {
+      const a = pts[i]
+      let links = 0
+      for (let j = i + 1; j < pts.length && links < maxLinks; j += 1) {
+        const b = pts[j]
+        const dx = a.x - b.x
+        const dy = a.y - b.y
+        const d2 = dx * dx + dy * dy
+        if (d2 > 0.01 && d2 < limitSq) {
+          const proximity = 1 - Math.sqrt(d2) / maxDist
+          g.globalAlpha = Math.min(0.48, proximity * ((a.depth + b.depth) * 0.5) * 0.42 * alphaScale)
+          g.beginPath()
+          g.moveTo(a.x, a.y)
+          g.lineTo(b.x, b.y)
+          g.stroke()
+          links += 1
+        }
+      }
+    }
+  }
+
+  function drawLiquidAuroraSkin(g, c, radius, unit, reduced, vis) {
+    if (vis <= 0.02) {
+      return
+    }
+    const canPath = typeof g.moveTo === 'function' && typeof g.lineTo === 'function'
+    const canStroke = typeof g.stroke === 'function' && canPath
+    const pxOff = reduced ? 0 : ptrX * radius * 0.14
+    const pyOff = reduced ? 0 : ptrY * radius * 0.14
+
+    // Soft metaball radial lobes orbiting an organic core.
+    if (typeof g.createRadialGradient === 'function' && typeof g.ellipse === 'function') {
+      const lobeCount = 3
+      for (let i = 0; i < lobeCount; i += 1) {
+        const ang = t * (0.48 + i * 0.16) * (reduced ? 0.25 : 1) + (i * GL_TAU) / lobeCount
+        const dist = radius * (0.24 + voice * 0.12 - mic * 0.06)
+        const lx = c + pxOff * 0.7 + Math.cos(ang) * dist
+        const ly = c + pyOff * 0.7 + Math.sin(ang * 1.15) * dist
+        const lr = radius * (0.76 + 0.12 * Math.sin(t * 1.4 + i * 2.1))
+        const col = i === 0 ? curFront : i === 1 ? curGlow : curBack
+        const grad = g.createRadialGradient(lx, ly, lr * 0.05, lx, ly, lr)
+        grad.addColorStop(0, harkRgb(col, 0.38 * vis))
+        grad.addColorStop(0.58, harkRgb(curBack, 0.14 * vis))
+        grad.addColorStop(1, harkRgb(curBack, 0))
+        g.globalAlpha = 1
+        g.fillStyle = grad
+        g.beginPath()
+        g.ellipse(lx, ly, lr, lr, 0, 0, GL_TAU)
+        g.fill()
+      }
+    }
+
+    // Layered translucent fluid sine-ribbons wrapping the core.
+    if (canPath) {
+      const ribbons = 5
+      const segs = 56
+      for (let rIdx = 0; rIdx < ribbons; rIdx += 1) {
+        const ratio = rIdx / (ribbons - 1)
+        const baseR = radius * (0.58 + ratio * 0.42)
+        const phase = t * (0.65 + rIdx * 0.19) * (reduced ? 0.2 : 1) + rIdx * 1.25
+        const freqA = 2 + (rIdx % 3)
+        const freqB = 3 + ((rIdx + 1) % 3)
+        const amp = reduced ? 0.03 : 0.075 + voice * 0.11 + mic * 0.05
+        const ox = c + pxOff * (0.4 + ratio * 0.6)
+        const oy = c + pyOff * (0.4 + ratio * 0.6)
+        g.beginPath()
+        for (let k = 0; k <= segs; k += 1) {
+          const a = (k / segs) * GL_TAU
+          const wobble = 1 + amp * Math.sin(a * freqA + phase) + amp * 0.55 * Math.cos(a * freqB - phase * 0.8)
+          const rx = ox + Math.cos(a) * baseR * wobble
+          const ry = oy + Math.sin(a) * baseR * wobble * (0.86 + 0.14 * Math.sin(t * 0.45 + rIdx))
+          if (k === 0) {
+            g.moveTo(rx, ry)
+          } else {
+            g.lineTo(rx, ry)
+          }
+        }
+        g.fillStyle = harkMixRgb(curBack, curFront, ratio)
+        g.globalAlpha = (0.1 + ratio * 0.08) * vis
+        g.fill()
+        if (canStroke) {
+          g.strokeStyle = harkMixRgb(curGlow, curFront, ratio)
+          g.lineWidth = Math.max(0.7, (1.1 + ratio * 0.5) * unit)
+          g.globalAlpha = (0.28 + ratio * 0.34) * vis
+          g.stroke()
+        }
+      }
+    }
+  }
+
+  function drawAcousticRingsSkin(g, c, radius, unit, reduced, vis) {
+    if (vis <= 0.02) {
+      return
+    }
+    const canPath = typeof g.moveTo === 'function' && typeof g.lineTo === 'function'
+    const canStroke = typeof g.stroke === 'function' && canPath
+    const pxOff = reduced ? 0 : ptrX * radius * 0.16
+    const pyOff = reduced ? 0 : ptrY * radius * 0.16
+    const rings = 6
+    const segs = 72
+
+    // Precision concentric harmonic rings deforming cleanly with voice & mic.
+    if (canStroke) {
+      for (let i = 0; i < rings; i += 1) {
+        const f = i / (rings - 1)
+        const ringR = radius * (0.28 + f * 0.82)
+        const ox = c + pxOff * (0.25 + f * 0.75)
+        const oy = c + pyOff * (0.25 + f * 0.75)
+        const harm = 2 + (i % 4)
+        const deform = reduced ? 0 : (voice * 0.095 + mic * 0.055 + 0.012) * (0.45 + f * 0.7)
+        const spin = t * (i % 2 === 0 ? 0.55 : -0.42) * (reduced ? 0.2 : 1) + i * 0.9
+        g.beginPath()
+        for (let k = 0; k <= segs; k += 1) {
+          const a = (k / segs) * GL_TAU
+          const mod = 1 + deform * Math.sin(a * harm + spin) + deform * 0.4 * Math.cos(a * (harm + 2) - spin * 1.3)
+          const rx = ox + Math.cos(a) * ringR * mod
+          const ry = oy + Math.sin(a) * ringR * mod
+          if (k === 0) {
+            g.moveTo(rx, ry)
+          } else {
+            g.lineTo(rx, ry)
+          }
+        }
+        g.strokeStyle = harkMixRgb(curBack, curFront, f)
+        g.lineWidth = Math.max(0.65, (i === rings - 1 ? 1.5 : 0.95) * unit)
+        g.globalAlpha = (0.24 + f * 0.54) * vis
+        g.stroke()
+
+        // Precision orbital dots riding each ring.
+        const orbitCount = i < 2 ? 2 : 3
+        for (let o = 0; o < orbitCount; o += 1) {
+          const oa = spin * 1.45 + (o * GL_TAU) / orbitCount + i * 0.618
+          const oMod = 1 + deform * Math.sin(oa * harm + spin)
+          const dx = ox + Math.cos(oa) * ringR * oMod
+          const dy = oy + Math.sin(oa) * ringR * oMod
+          g.fillStyle = harkMixRgb(curGlow, curFront, 0.55 + f * 0.45)
+          g.globalAlpha = (0.45 + f * 0.5) * vis
+          g.beginPath()
+          g.arc(dx, dy, Math.max(1.1, (1.45 + f * 0.9 + voice * 0.8) * unit), 0, GL_TAU)
+          g.fill()
+        }
+      }
+    }
+
+    // Precision central acoustic core dot.
+    g.fillStyle = harkRgb(curFront)
+    g.globalAlpha = 0.9 * vis
+    g.beginPath()
+    g.arc(c + pxOff * 0.2, c + pyOff * 0.2, Math.max(2.2, (3.8 + voice * 3.2 - mic * 1.2) * unit), 0, GL_TAU)
+    g.fill()
+  }
+
+  // `s` is { input, output, phase, working, tools, names, color, reduced, now, skin, mood,
+  //          pointerX, pointerY, userSpeaking, modelSpeaking, muted, theme }; `now` is the
   // animation frame's timestamp in ms, so the motion keeps the same pace on 60 and 120 Hz screens.
   function draw(g, w, s) {
     const small = w < 140
-    if (!dots.length || small !== (plan.blob === 6)) {
+    if (!dots.length || small !== lastSmall) {
       layout(small)
     }
     const now = Number.isFinite(s.now) ? s.now / 1000 : clock + 1 / 60
@@ -467,10 +817,34 @@ function harkCreateOrb() {
     const pace = s.reduced ? 0.25 : 1
     const live = s.phase === 'live'
     const waiting = s.phase === 'connecting' || s.phase === 'reconnecting'
-    mic += ((live ? s.input : 0) - mic) * step(0.1)
-    voice += ((live ? s.output : 0) - voice) * step(0.07)
+    mic += ((live ? s.input || 0 : 0) - mic) * step(0.1)
+    voice += ((live ? s.output || 0 : 0) - voice) * step(0.07)
     morph += ((s.working ? 1 : 0) - morph) * step(0.028)
-    sphereTurn += dt * pace * (waiting ? 0.5 : 0.22)
+
+    // Smooth cursor gravity parallax (-1..1 normalized relative to orb center).
+    const rawPtrX = Number.isFinite(s.pointerX) ? Math.max(-1, Math.min(1, s.pointerX)) : 0
+    const rawPtrY = Number.isFinite(s.pointerY) ? Math.max(-1, Math.min(1, s.pointerY)) : 0
+    ptrX += (rawPtrX - ptrX) * step(0.08)
+    ptrY += (rawPtrY - ptrY) * step(0.08)
+
+    const mood = resolveMood(s, live)
+    const light = harkIsLightTheme(s)
+    const paletteSet = light ? GL_ORB_PALETTES.light : GL_ORB_PALETTES.dark
+    const target = paletteSet[mood] || paletteSet.idle
+    if (!curFront) {
+      curFront = target.front.slice()
+      curBack = target.back.slice()
+      curGlow = target.glow.slice()
+    } else {
+      const cStep = step(0.06)
+      for (let i = 0; i < 3; i += 1) {
+        curFront[i] += (target.front[i] - curFront[i]) * cStep
+        curBack[i] += (target.back[i] - curBack[i]) * cStep
+        curGlow[i] += (target.glow[i] - curGlow[i]) * cStep
+      }
+    }
+
+    sphereTurn += dt * pace * (waiting ? 0.5 : mood === 'dictate' ? 0.34 : 0.22)
     record(s)
 
     // Spin, then swap. The ring eases almost to a stop for the swap, as the iPhone's does.
@@ -503,25 +877,94 @@ function harkCreateOrb() {
 
     const c = w / 2
     const unit = w / 280
-    const radius = w * 0.31 * (1 - mic * 0.1 + voice * 0.07 + (waiting ? 0.02 * Math.sin(t * 2.5) : 0))
-    const cos = Math.cos(sphereTurn)
-    const sin = Math.sin(sphereTurn)
+    // Gentle 4.5s tidal breathing + mood-responsive radius modulation.
+    const breathe = s.reduced ? 0 : Math.sin(t * (GL_TAU / 4.5)) * 0.022
+    const listenPull = mood === 'listening' ? 0.025 : 0
+    const dictatePulse = mood === 'dictate' && !s.reduced ? Math.sin(t * 4.2) * 0.03 : 0
+    const radius = w * 0.31 * (1 + breathe - mic * 0.1 - listenPull + voice * 0.07 + dictatePulse + (waiting ? 0.02 * Math.sin(t * 2.5) : 0))
+
+    // Advance & trigger subtle acoustic ripples (respecting reduced motion).
+    for (let i = ripples.length - 1; i >= 0; i -= 1) {
+      ripples[i].age += dt * ripples[i].speed
+      if (ripples[i].age >= 1) {
+        ripples.splice(i, 1)
+      }
+    }
+    if (!s.reduced && w >= 70) {
+      const peak = Math.max(mic, voice)
+      if (mood === 'error' && prevMood !== 'error') {
+        spawnRipple(radius * 0.96, 1.15, target.front)
+      } else if (mood === 'dictate' && t - lastRippleAt > 1.15) {
+        spawnRipple(radius * 0.92, 0.85, curFront)
+      } else if (peak > 0.22 && t - lastRippleAt > 0.55) {
+        spawnRipple(radius * 0.96, 0.72 + peak * 0.35, curGlow)
+      }
+    }
+    prevMood = mood
+
+    // Zero-gravity dual-axis precession + cursor gravity tilt.
+    const tiltY = sphereTurn + (s.reduced ? 0 : ptrX * 0.38)
+    const tiltX = s.reduced ? 0 : Math.sin(t * 0.31) * 0.28 + ptrY * 0.32
+    const cosY = Math.cos(tiltY)
+    const sinY = Math.sin(tiltY)
+    const cosX = Math.cos(tiltX)
+    const sinX = Math.sin(tiltX)
+    const hasPointer = !s.reduced && Math.hypot(ptrX, ptrY) > 0.01
+
     relayTurn += dt * pace * 0.07
     // Before the first tool the messenger waits inside the orb.
     const [ax, ay] = seen ? nodeAt(active) : [0, 0]
     const carrySize = seen ? NODE_SIZE : 0.024
     const cells = {}
     const echoCells = kind => cells[kind] || (cells[kind] = harkSample(kind, plan.echo))
+
+    const skin = GL_ORB_SKINS.includes(s.skin) ? s.skin : 'obsidian-mist'
+    const canStroke = typeof g.stroke === 'function'
     g.clearRect(0, 0, w, w)
-    g.fillStyle = s.color
+
+    if (w >= 80 && (skin === 'obsidian-mist' || skin === 'constellation')) {
+      drawCoreAura(g, c, radius, (1 - morph * 0.7) * (mood === 'muted' ? 0.55 : 1))
+    }
+    drawHalosAndRipples(g, c, radius, unit, mood, Boolean(s.reduced), canStroke)
+
+    if (skin === 'liquid-aurora') {
+      drawLiquidAuroraSkin(g, c, radius, unit, Boolean(s.reduced), 1 - morph)
+    } else if (skin === 'acoustic-rings') {
+      drawAcousticRingsSkin(g, c, radius, unit, Boolean(s.reduced), 1 - morph)
+    }
+
+    const particleSkin = skin === 'obsidian-mist' || skin === 'constellation'
+    const drawDots = particleSkin || morph > 0.02
+    const filamentPts = []
+    const collectFilaments = !small && canStroke && (
+      (skin === 'constellation' && morph < 0.85) ||
+      (skin === 'obsidian-mist' && mood === 'thinking' && morph < 0.78)
+    )
+    const filamentStride = skin === 'constellation' ? 4 : 7
+    let frontIdx = 0
 
     for (const d of dots) {
-      const px = d.x * cos + d.z * sin
-      const pz = -d.x * sin + d.z * cos
-      const wave = s.reduced ? 1 : 1 + voice * 0.07 * Math.sin(d.y * 5 - t * 3) - mic * 0.07 * Math.sin(d.y * 4 + t * 2.4)
-      const depth = (pz + 1) / 2
+      const rx1 = d.x * cosY + d.z * sinY
+      const rz1 = -d.x * sinY + d.z * cosY
+      const py = d.y * cosX - rz1 * sinX
+      const pz = d.y * sinX + rz1 * cosX
+      const px = rx1
+      let wave = s.reduced ? 1 : 1 + voice * 0.075 * Math.sin(py * 5.2 - t * 3.4) - mic * 0.07 * Math.sin(py * 4 + t * 2.4)
+      if (!s.reduced && mood === 'speaking') {
+        wave += voice * 0.028 * Math.cos(px * 4.5 + t * 2.8)
+      }
+      let ptrBoost = 0
+      if (hasPointer && pz > 0) {
+        const dist = Math.hypot(px - ptrX * 0.88, py - ptrY * 0.88)
+        if (dist < 0.58) {
+          const fall = 1 - dist / 0.58
+          wave += Math.sin(dist * 10 - t * 5) * fall * 0.032
+          ptrBoost = fall
+        }
+      }
+      const depth = Math.max(0, Math.min(1, (pz + 1) / 2))
       const sx = c + px * radius * wave
-      const sy = c + d.y * radius * wave
+      const sy = c + py * radius * wave
       const k = Math.min(1, Math.max(0, morph * 1.5 - d.delay * 0.5))
       const m = k * k * (3 - 2 * k)
       let size
@@ -564,13 +1007,13 @@ function harkCreateOrb() {
         const slot = slots[d.node]
         const since = slot ? t - slot.ready : -1
         const kick = since > 0 ? 0.2 * Math.exp(-2.4 * since) * Math.cos(8 * since) : 0
-        const live = d.node === active && s.working
+        const liveNode = d.node === active && s.working
         const a = d.around + t * (d.node % 2 ? -0.16 : 0.16)
-        const bounce = (live ? 0.05 : 0.025) * Math.sin(d.around * 3 - t * 2.6) + kick
+        const bounce = (liveNode ? 0.05 : 0.025) * Math.sin(d.around * 3 - t * 2.6) + kick
         const [nx, ny] = nodeAt(d.node)
         d.rx = nx + Math.cos(a) * NODE_SIZE * (1.12 + bounce)
         d.ry = ny + Math.sin(a) * NODE_SIZE * (1.12 + bounce)
-        d.strength += ((live ? 0.8 : slot ? 0.42 : 0.24) - d.strength) * step(0.04)
+        d.strength += ((liveNode ? 0.8 : slot ? 0.42 : 0.24) - d.strength) * step(0.04)
         size = 0.95
         alpha = d.strength
       } else {
@@ -594,22 +1037,52 @@ function harkCreateOrb() {
         wobble = 1
       }
 
+      if (!drawDots) {
+        continue
+      }
+
       // Symbols are never quite still: each one floats gently as a whole.
       const home = d.role === 'echo' ? d.node : active
       const driftX = d.qx + wobble * 0.0065 * Math.sin(t * 0.9 + home * 1.7)
       const driftY = d.qy + wobble * 0.0065 * Math.cos(t * 0.75 + home * 2.3)
+      const fx = sx + (c + (d.rx + driftX + shiver) * w - sx) * m
+      const fy = sy + (c + (d.ry + driftY) * w - sy) * m
+
+      if (collectFilaments && d.role !== 'core' && pz > (skin === 'constellation' ? 0.14 : 0.3)) {
+        frontIdx += 1
+        if (frontIdx % filamentStride === 0 && filamentPts.length < (skin === 'constellation' ? 72 : 44)) {
+          filamentPts.push({ x: fx, y: fy, depth })
+        }
+      }
+
       const inner = d.role === 'core' ? 0.22 : 1
-      const r = (0.7 + depth * 1.9) * inner * (1 - m) + size * m
-      g.globalAlpha = Math.max(0.04, Math.min(1, (0.14 + depth * 0.8) * inner * (1 - m) + alpha * m))
+      const starScale = skin === 'constellation' ? 0.82 : 1
+      const r = ((0.7 + depth * 1.9) * starScale + ptrBoost * 0.65) * inner * (1 - m) + size * m
+      const moodDim = mood === 'muted' ? 0.72 : 1
+      const dotOpacity = particleSkin ? 1 : m
+      const baseAlpha = ((0.14 + depth * 0.8 + ptrBoost * 0.18) * inner * (1 - m) + alpha * m) * moodDim * dotOpacity
+      g.fillStyle = harkMixRgb(curBack, curFront, depth * (1 - m) + 0.85 * m)
+      g.globalAlpha = Math.max(0.04, Math.min(1, baseAlpha))
       g.beginPath()
-      g.arc(sx + (c + (d.rx + driftX + shiver) * w - sx) * m, sy + (c + (d.ry + driftY) * w - sy) * m, Math.max(0.3, r) * unit, 0, GL_TAU)
+      g.arc(fx, fy, Math.max(0.3, r) * unit, 0, GL_TAU)
       g.fill()
       if (refused > 0) {
         g.fillStyle = s.danger || '#d23a44'
         g.globalAlpha *= refused * m
         g.fill()
-        g.fillStyle = s.color
       }
+    }
+
+    if (filamentPts.length > 1) {
+      drawFilaments(
+        g,
+        filamentPts,
+        skin === 'constellation' ? radius * 0.44 : radius * 0.36,
+        skin === 'constellation' ? 3 : 2,
+        skin === 'constellation' ? 0.65 : 0.5,
+        1 - morph,
+        unit
+      )
     }
     g.globalAlpha = 1
   }

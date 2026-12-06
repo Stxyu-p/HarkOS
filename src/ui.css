@@ -661,6 +661,99 @@ button.hark-cap:focus-visible {
   border-color: color-mix(in srgb, var(--gl-red) 45%, transparent);
 }
 
+.hark-card--tier4 {
+  border-color: color-mix(in srgb, var(--gl-yellow) 52%, transparent);
+  background: color-mix(in srgb, var(--gl-yellow) 6%, var(--gl-bg));
+}
+
+.hark-card__approval--tier4 {
+  border-top-color: color-mix(in srgb, var(--gl-yellow) 36%, transparent);
+}
+
+.hark-tier4-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--gl-yellow) 45%, transparent);
+  background: color-mix(in srgb, var(--gl-yellow) 12%, transparent);
+  color: var(--gl-yellow);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.hark-tier4-hint {
+  font-size: 11px;
+  color: var(--gl-yellow);
+  opacity: 0.9;
+}
+
+/* Live step progress pill (polled only while call is active) */
+.hark-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 10px;
+  margin-top: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-soft);
+  color: var(--gl-text);
+  font-size: 11px;
+  line-height: 1.4;
+  box-sizing: border-box;
+}
+
+.hark-progress-pill--done {
+  border-color: color-mix(in srgb, var(--gl-green) 36%, transparent);
+  background: color-mix(in srgb, var(--gl-green) 8%, transparent);
+}
+
+.hark-progress-pill--error {
+  border-color: color-mix(in srgb, var(--gl-red) 40%, transparent);
+  background: color-mix(in srgb, var(--gl-red) 8%, transparent);
+  color: var(--gl-red);
+}
+
+.hark-progress-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--gl-accent);
+  animation: hark-pulse 1.4s ease-in-out infinite;
+}
+
+.hark-progress-pill--done .hark-progress-pill__dot {
+  background: var(--gl-green);
+  animation: none;
+}
+
+.hark-progress-pill--error .hark-progress-pill__dot {
+  background: var(--gl-red);
+  animation: none;
+}
+
+.hark-progress-pill__step {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hark-progress-pill__detail {
+  color: var(--gl-dim);
+  max-width: 160px;
+}
+
+.hark-progress-pill__pct {
+  color: var(--gl-dim);
+  flex: none;
+}
+
 .hark-card__head {
   display: flex;
   align-items: center;
@@ -1049,7 +1142,8 @@ button.hark-cap:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .hark-dot,
-  .hark-composer-btn--live {
+  .hark-composer-btn--live,
+  .hark-progress-pill__dot {
     animation: none !important;
   }
   .hark-pickers,

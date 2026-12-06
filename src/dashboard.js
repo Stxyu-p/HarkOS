@@ -178,10 +178,27 @@
     return call.phase === 'connecting' || call.phase === 'live' || call.phase === 'reconnecting'
   }
 
+  function isTier4Lock(item) {
+    return Boolean(item && (item.click_only === true || Number(item.tier) >= 4))
+  }
+
   function Orb(props) {
     const ref = useRef(null)
-    const phaseRef = useRef('idle')
-    phaseRef.current = props.phase
+    const ptrRef = useRef({ x: 0, y: 0 })
+    const liveRef = useRef({ phase: 'idle', muted: false, userSpeaking: false, modelSpeaking: false, mood: '', skin: 'obsidian-mist' })
+    const call = props.call || null
+    const tier4Active = Boolean(
+      (call && isTier4Lock(call.editApproval)) ||
+      (call && call.delegation && isTier4Lock(call.delegation.approval))
+    )
+    liveRef.current = {
+      phase: props.phase || (call ? call.phase : 'idle'),
+      muted: Boolean(call && call.muted),
+      userSpeaking: Boolean(call && call.userSpeaking),
+      modelSpeaking: Boolean(call && call.modelSpeaking),
+      mood: tier4Active ? 'tier4' : '',
+      skin: props.skin || 'obsidian-mist'
+    }
 
     useEffect(() => {
       const canvas = ref.current
@@ -198,7 +215,24 @@
       let raf = 0
 
       const frame = now => {
-        orb.draw(g, canvas.width, { ...engine.levels(), ...engine.visual(), phase: phaseRef.current, color: accent, reduced, now })
+        if (!document.hidden) {
+          const cur = liveRef.current
+          orb.draw(g, canvas.width, {
+            ...engine.levels(),
+            ...engine.visual(),
+            phase: cur.phase,
+            muted: cur.muted,
+            userSpeaking: cur.userSpeaking,
+            modelSpeaking: cur.modelSpeaking,
+            mood: cur.mood || undefined,
+            skin: cur.skin,
+            pointerX: ptrRef.current.x,
+            pointerY: ptrRef.current.y,
+            color: accent,
+            reduced,
+            now
+          })
+        }
         raf = window.requestAnimationFrame(frame)
       }
 
@@ -207,7 +241,87 @@
       return () => window.cancelAnimationFrame(raf)
     }, [props.size])
 
-    return h('canvas', { className: 'hark-orb', ref, style: { height: `${props.size}px`, width: `${props.size}px` } })
+    const interactive = props.size >= 80
+    return h('canvas', {
+      className: 'hark-orb',
+      onPointerMove: interactive
+        ? e => {
+            const rect = e.currentTarget.getBoundingClientRect()
+            if (rect.width > 0 && rect.height > 0) {
+              ptrRef.current.x = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1))
+              ptrRef.current.y = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1))
+            }
+          }
+        : undefined,
+      onPointerLeave: interactive
+        ? () => {
+            ptrRef.current.x = 0
+            ptrRef.current.y = 0
+          }
+        : undefined,
+      ref,
+      style: { height: `${props.size}px`, width: `${props.size}px` }
+    })
+  }
+
+  function LiveProgressPill(props) {
+    const [ev, setEv] = useState(null)
+
+    useEffect(() => {
+      if (!props.live) {
+        setEv(null)
+        return undefined
+      }
+      let stopped = false
+      let unsupported = false
+      let seq = 0
+      let clearTimer = 0
+
+      const poll = async () => {
+        if (stopped || unsupported || document.hidden) return
+        try {
+          const res = await rest(`/progress?since=${seq}`)
+          const list = Array.isArray(res) ? res : (res && res.events) || []
+          if (stopped || !list.length) return
+          const latest = list[list.length - 1]
+          if (latest && Number.isFinite(Number(latest.seq))) {
+            seq = Math.max(seq, Number(latest.seq))
+          }
+          if (latest && latest.step) {
+            setEv(latest)
+            window.clearTimeout(clearTimer)
+            if (latest.status === 'done' || latest.status === 'ok' || latest.status === 'error') {
+              clearTimer = window.setTimeout(() => {
+                if (!stopped) setEv(null)
+              }, 5000)
+            }
+          }
+        } catch (error) {
+          if (/404|not found/i.test(String((error && error.message) || ''))) {
+            unsupported = true
+          }
+        }
+      }
+
+      void poll()
+      const id = window.setInterval(poll, 1200)
+      return () => {
+        stopped = true
+        window.clearInterval(id)
+        window.clearTimeout(clearTimer)
+      }
+    }, [props.live])
+
+    if (!props.live || !ev || !ev.step) return null
+    const st = ev.status === 'done' || ev.status === 'ok' ? 'done' : ev.status === 'error' ? 'error' : 'working'
+    const pct = Number.isFinite(Number(ev.pct)) ? `${Math.round(Number(ev.pct))}%` : ''
+
+    return h('div', { className: `hark-progress-pill hark-progress-pill--${st}`, role: 'status' },
+      h('span', { className: 'hark-progress-pill__dot' }),
+      h('span', { className: 'hark-progress-pill__step' }, ev.step),
+      ev.detail ? h('span', { className: 'hark-progress-pill__detail hark-ellipsis' }, ev.detail) : null,
+      pct ? h('span', { className: 'hark-progress-pill__pct hark-mono' }, pct) : null
+    )
   }
 
   function Elapsed(props) {
@@ -247,7 +361,7 @@
         h(
           'div',
           { className: `hark-line hark-line--${t.role}`, key: t.id },
-          h('span', { className: 'hark-line__who' }, t.role === 'user' ? 'You' : t.role === 'assistant' ? call.agentName : 'Update'),
+          h('span', { className: 'hark-line__who' }, t.role === 'user' ? 'You' : t.role === 'assistant' ? props.call.agentName : 'Update'),
           h('span', { className: 'hark-line__text' }, t.text)
         )
       )
@@ -261,19 +375,24 @@
       'div',
       { className: 'hark-scroll' },
       props.call.editApproval
-        ? h(
-            'div',
-            { className: 'hark-card hark-card--working' },
-            h('div', { className: 'hark-card__head' },
-              h('span', { className: 'hark-strong' }, 'Approve this file change')),
-            h('div', { className: 'hark-card__req' },
-              `${props.call.editApproval.path} · line ${props.call.editApproval.line}`),
-            h('div', { className: 'hark-mono' }, `- ${props.call.editApproval.before || '(nothing)'}`),
-            h('div', { className: 'hark-mono' }, `+ ${props.call.editApproval.after}`),
-            h('div', { className: 'hark-card__actions' },
-              h(Button, { onClick: () => void engine.answerEdit('approve'), size: 'sm' }, 'Approve'),
-              h(Button, { onClick: () => void engine.answerEdit('deny'), size: 'sm', variant: 'secondary' }, 'Deny'))
-          )
+        ? (() => {
+            const locked = isTier4Lock(props.call.editApproval)
+            return h(
+              'div',
+              { className: locked ? 'hark-card hark-card--working hark-card--tier4' : 'hark-card hark-card--working' },
+              h('div', { className: 'hark-card__head' },
+                h('span', { className: 'hark-strong' }, 'Approve this file change'),
+                locked ? h('span', { className: 'hark-tier4-lock' }, '🔒 Tier 4 · Click Only') : null),
+              h('div', { className: 'hark-card__req' },
+                `${props.call.editApproval.path} · line ${props.call.editApproval.line}`),
+              h('div', { className: 'hark-mono' }, `- ${props.call.editApproval.before || '(nothing)'}`),
+              h('div', { className: 'hark-mono' }, `+ ${props.call.editApproval.after}`),
+              locked ? h('div', { className: 'hark-tier4-hint' }, 'Voice approval disabled — click Approve or Deny.') : null,
+              h('div', { className: 'hark-card__actions' },
+                h(Button, { onClick: () => void engine.answerEdit('approve', 'ui_click'), size: 'sm' }, 'Approve'),
+                h(Button, { onClick: () => void engine.answerEdit('deny', 'ui_click'), size: 'sm', variant: 'secondary' }, 'Deny'))
+            )
+          })()
         : null,
       d
         ? h(
@@ -282,23 +401,29 @@
             h(
               'div',
               { className: 'hark-card__head' },
-              h('span', { className: 'hark-strong' }, `${call.agentName} ${d.status === 'working' ? 'is working' : d.status === 'done' ? 'finished' : 'stopped'}`),
+              h('span', { className: 'hark-strong' }, `${props.call.agentName} ${d.status === 'working' ? 'is working' : d.status === 'done' ? 'finished' : 'stopped'}`),
               d.status === 'working' ? h(Button, { onClick: () => void engine.cancelHermes(), size: 'sm', variant: 'secondary' }, 'Stop') : null
             ),
             h('div', { className: 'hark-card__req' }, d.request),
             d.approval
-              ? h(
-                  'div',
-                  { className: 'hark-card__approval' },
-                  h('div', { className: 'hark-strong' }, 'Needs your approval'),
-                  h('div', { className: 'hark-mono' }, d.approval.action),
-                  h(
+              ? (() => {
+                  const locked = isTier4Lock(d.approval)
+                  return h(
                     'div',
-                    { className: 'hark-card__actions' },
-                    h(Button, { onClick: () => void engine.answerApproval('once'), size: 'sm' }, 'Approve'),
-                    h(Button, { onClick: () => void engine.answerApproval('deny'), size: 'sm', variant: 'secondary' }, 'Deny')
+                    { className: locked ? 'hark-card__approval hark-card__approval--tier4' : 'hark-card__approval' },
+                    h('div', { className: 'hark-card__head' },
+                      h('div', { className: 'hark-strong' }, 'Needs your approval'),
+                      locked ? h('span', { className: 'hark-tier4-lock' }, '🔒 Tier 4 · Click Only') : null),
+                    h('div', { className: 'hark-mono' }, d.approval.action),
+                    locked ? h('div', { className: 'hark-tier4-hint' }, 'Voice approval disabled — click Approve or Deny.') : null,
+                    h(
+                      'div',
+                      { className: 'hark-card__actions' },
+                      h(Button, { onClick: () => void engine.answerApproval('once', 'ui_click'), size: 'sm' }, 'Approve'),
+                      h(Button, { onClick: () => void engine.answerApproval('deny', 'ui_click'), size: 'sm', variant: 'secondary' }, 'Deny')
+                    )
                   )
-                )
+                })()
               : null,
             d.status === 'working' && d.lastTool ? h('div', { className: 'hark-dim' }, `Using ${d.lastTool} · ${d.toolCount || 0} tool calls`) : null,
             d.result ? h('div', { className: 'hark-card__result' }, d.result) : null
@@ -585,9 +710,10 @@
         h(
           'div',
           { className: 'hark-stage__hero' },
-          h('div', { className: 'hark-orb-stage' }, h(Orb, { phase: call.phase, size: 204 })),
+          h('div', { className: 'hark-orb-stage' }, h(Orb, { call, phase: call.phase, skin: (status && status.orb_skin) || settings.orb_skin || 'obsidian-mist', size: 204 })),
           h('div', { className: 'hark-stage__phase' }, harkPhaseLabel(call)),
-          h('div', { className: 'hark-stage__meta' }, live ? h('span', null, `${call.model} · ${call.voice} · ${call.personaLabel} · `, h(Elapsed, { since: call.startedAt })) : 'Full-duplex voice with your Hermes agent')
+          h('div', { className: 'hark-stage__meta' }, live ? h('span', null, `${call.model} · ${call.voice} · ${call.personaLabel} · `, h(Elapsed, { since: call.startedAt })) : 'Full-duplex voice with your Hermes agent'),
+          h(LiveProgressPill, { live })
         ),
         h(
           'div',

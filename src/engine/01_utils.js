@@ -187,6 +187,7 @@ function harkSettingsModel(status) {
     fileEdits: settings.file_edits !== false,
     screenLook: settings.screen_look === true,
     adaptiveEndpointing: settings.adaptive_endpointing !== false,
+    orbSkin: settings.orb_skin || 'obsidian-mist',
     line: memory
       ? `Settings · persona ${persona || '—'} · memory ${memory.effective}${memory.project ? ` (${memory.project})` : ''}`
       : 'Settings · restart the gateway to load this screen'
@@ -223,6 +224,15 @@ function harkSettingsSections(status) {
           {
             key: 'turn_detection', kind: 'select', label: 'Turn taking', value: s.turn_detection || 'balanced',
             choices: [{ id: 'patient', label: 'Patient' }, { id: 'balanced', label: 'Balanced' }, { id: 'snappy', label: 'Snappy' }]
+          },
+          {
+            key: 'orb_skin', kind: 'select', label: 'Orb skin', value: s.orb_skin || 'obsidian-mist',
+            choices: [
+              { id: 'obsidian-mist', label: 'Obsidian Mist' },
+              { id: 'liquid-aurora', label: 'Liquid Aurora' },
+              { id: 'acoustic-rings', label: 'Acoustic Rings' },
+              { id: 'constellation', label: 'Constellation' }
+            ]
           }
         ]
       },
