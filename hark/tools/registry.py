@@ -1,0 +1,288 @@
+"""Unified declarative ToolSpec and ToolPipeline middleware for hark v3.
+
+Execution order in ToolPipeline.execute():
+  Enabled Check -> Secret Guard -> Tier Check (parks Tier 2/3/4 in ApprovalQueue;
+  Tier 4 click_only!) -> ProgressBus Emit (start) -> Handler -> Optional Verify-After-Act
+  -> Optional Trimtok Fold (fail-open) -> ProgressBus Emit (done/error) + Incident Callback.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import re
+import time
+import uuid
+from typing import Any, Callable, Optional, Union
+
+TierResolver = Union[int, Callable[[dict[str, Any], dict[str, Any]], int]]
+ToolHandler = Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+VerifyHook = Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], Optional[dict[str, Any]]]
+IncidentHook = Callable[[str, str, dict[str, Any], dict[str, Any]], None]
+
+_FALLBACK_SECRET_RE = re.compile(
+    r"(^|[\\/])(\.env(\.[^\\/]*)?|\.ssh|\.gnupg|\.aws|keys\.json|login\s+data|"
+    r"cookies(\.sqlite)?|.*\.(pem|key|pfx|p12)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|"
+    r".*(secret|credential).*)($|[\\/])",
+    re.IGNORECASE,
+)
+_PATH_KEYS = frozenset({"path", "root", "file", "target", "source", "dest", "dst", "src", "cwd", "command", "cmd"})
+
+
+def _policy_secret_check(value: str) -> Optional[str]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        from hark.core import policy as _policy  # type: ignore[import-not-found]
+        reason_fn = getattr(_policy, "secret_block_reason", None)
+        if callable(reason_fn):
+            res = reason_fn(text)
+            if res:
+                return str(res)
+        elif callable(getattr(_policy, "is_secret_path", None)) and _policy.is_secret_path(text):
+            return f"Blocked by secret guard: {text}"
+    except Exception:
+        pass
+    if _FALLBACK_SECRET_RE.search(text):
+        return f"Blocked by hard secret guard: {text}"
+    return None
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    handler: ToolHandler
+    label: str
+    properties: dict[str, Any] = field(default_factory=dict)
+    required: tuple[str, ...] = ()
+    tier: TierResolver = 0
+    progress_label: str = ""
+    setting: Optional[str] = None
+    default_enabled: bool = True
+    async_reply: bool = False
+    where: str = "server"
+    verify: Optional[VerifyHook] = None
+    trimtok_kind: Optional[str] = None
+
+    def declaration(self) -> dict[str, Any]:
+        decl: dict[str, Any] = {"name": self.name, "description": self.description}
+        if self.properties:
+            decl["parameters"] = {"type": "OBJECT", "properties": self.properties}
+            if self.required:
+                decl["parameters"]["required"] = list(self.required)
+        return decl
+
+    def is_enabled(self, settings: dict[str, Any]) -> bool:
+        return True if self.setting is None else bool(settings.get(self.setting, self.default_enabled))
+
+    def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
+        raw = self.tier(args, ctx) if callable(self.tier) else self.tier
+        return max(0, min(4, int(raw)))
+
+
+class ToolRegistry:
+    """Container of declarative ToolSpecs."""
+
+    def __init__(self) -> None:
+        self._specs: dict[str, ToolSpec] = {}
+
+    def register(self, spec: ToolSpec) -> ToolSpec:
+        self._specs[spec.name] = spec
+        return spec
+
+    def get(self, name: str) -> Optional[ToolSpec]:
+        return self._specs.get(name)
+
+    def names(self) -> list[str]:
+        return list(self._specs.keys())
+
+    def list_specs(self) -> list[ToolSpec]:
+        return list(self._specs.values())
+
+    def catalog(self, settings: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+        cfg = settings if settings is not None else {}
+        return [s.declaration() for s in self._specs.values() if s.is_enabled(cfg)]
+
+
+def _scan_args_for_secrets(args: dict[str, Any], checker: Callable[[str], Optional[str]]) -> Optional[str]:
+    for key, val in args.items():
+        if isinstance(val, str) and (key.lower() in _PATH_KEYS or "\\" in val or "/" in val):
+            if reason := checker(val):
+                return reason
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, str) and (reason := checker(item)):
+                    return reason
+    return None
+
+
+def _emit(bus: Any, kind: str, step: str, detail: str, *, status: str = "working",
+          pct: Optional[int] = None, meta: Optional[dict[str, Any]] = None) -> None:
+    emit_fn = getattr(bus, "emit", None) if bus is not None else None
+    if not callable(emit_fn):
+        return
+    try:
+        emit_fn(kind, step, detail, pct=pct, status=status, meta=meta)
+    except Exception:
+        pass
+
+
+def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], tier: int) -> dict[str, Any]:
+    summary = f"{spec.progress_label or spec.label} ({spec.name})"
+    detail = f"Tier {tier} action requested for {spec.name}"
+    payload = {"tool": spec.name, "args": dict(args)}
+    if queue is not None and callable(getattr(queue, "propose", None)):
+        item = queue.propose(action=spec.name, summary=summary, detail=detail, tier=tier, payload=payload)
+        approval_id = str(item.get("id", "")) if isinstance(item, dict) else str(getattr(item, "id", ""))
+        click_only = bool(item.get("click_only", tier >= 4)) if isinstance(item, dict) else bool(getattr(item, "click_only", tier >= 4))
+    else:
+        approval_id = f"apr_{uuid.uuid4().hex[:10]}"
+        click_only = tier >= 4
+    return {
+        "status": "needs_approval", "approval_id": approval_id, "action": spec.name,
+        "summary": summary, "detail": detail, "tier": tier, "click_only": click_only,
+    }
+
+
+def _fold_trimtok(bridge: Any, result: dict[str, Any], kind: str) -> dict[str, Any]:
+    compress_fn = getattr(bridge, "compress_output", None) if bridge is not None else None
+    if not callable(compress_fn) or not isinstance(result, dict):
+        return result
+    updated = dict(result)
+    for key in ("output", "stdout", "text"):
+        val = updated.get(key)
+        if isinstance(val, str) and val:
+            try:
+                folded = compress_fn(val, kind=kind)
+                if isinstance(folded, dict) and isinstance(folded.get("text"), str):
+                    updated[key] = folded["text"]
+                    if folded.get("compressed"):
+                        updated["_trimtok_folded"] = True
+                elif isinstance(folded, str) and folded:
+                    updated[key] = folded
+            except Exception:
+                pass  # strict fail-open
+    return updated
+
+
+class ToolPipeline:
+    """Middleware runner for registered tools."""
+
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        *,
+        settings_provider: Union[dict[str, Any], Callable[[], dict[str, Any]], None] = None,
+        approval_queue: Any = None,
+        progress_bus: Any = None,
+        trimtok_bridge: Any = None,
+        incident_callback: Optional[IncidentHook] = None,
+        secret_checker: Optional[Callable[[str], Optional[str]]] = None,
+    ) -> None:
+        self.registry = registry
+        self._settings_provider = settings_provider
+        self.approval_queue = approval_queue
+        self.progress_bus = progress_bus
+        self.trimtok_bridge = trimtok_bridge
+        self.incident_callback = incident_callback
+        self._secret_checker = secret_checker or _policy_secret_check
+
+    def _load_settings(self, ctx: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(ctx.get("settings"), dict):
+            return ctx["settings"]
+        if callable(self._settings_provider):
+            try:
+                res = self._settings_provider()
+                return res if isinstance(res, dict) else {}
+            except Exception:
+                return {}
+        return self._settings_provider if isinstance(self._settings_provider, dict) else {}
+
+    def _notify_incident(self, tool_name: str, error: str, args: dict[str, Any], ctx: dict[str, Any]) -> None:
+        if self.incident_callback is not None:
+            try:
+                self.incident_callback(tool_name, error, args, ctx)
+            except Exception:
+                pass
+
+    def execute(
+        self,
+        name: str,
+        args: Optional[dict[str, Any]] = None,
+        ctx: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        call_args = dict(args or {})
+        call_ctx = dict(ctx or {})
+        spec = self.registry.get(name)
+        if spec is None:
+            err = f"Unknown tool: {name}"
+            self._notify_incident(name, err, call_args, call_ctx)
+            return {"error": err, "code": "unknown_tool"}
+
+        # 1. Enabled Check
+        if not spec.is_enabled(self._load_settings(call_ctx)):
+            return {"error": f"Tool '{spec.name}' is disabled ({spec.setting}).", "code": "disabled", "tool": spec.name}
+
+        # 2. Secret Guard
+        if secret_reason := _scan_args_for_secrets(call_args, self._secret_checker):
+            self._notify_incident(spec.name, secret_reason, call_args, call_ctx)
+            return {"error": secret_reason, "code": "secret_blocked", "tool": spec.name}
+
+        # 3. Tier Check (parks Tier 2/3/4; Tier 4 requires UI click_only)
+        tier = spec.resolve_tier(call_args, call_ctx)
+        approved = bool(call_ctx.get("approved") or call_args.get("_approved"))
+        source = str(call_ctx.get("approval_source") or "ui_click")
+        if tier >= 4 and approved and source != "ui_click":
+            err = "Tier 4 approvals require explicit UI click; voice approval is forbidden."
+            self._notify_incident(spec.name, err, call_args, call_ctx)
+            return {"error": err, "code": "click_only_required", "tier": tier, "click_only": True, "tool": spec.name}
+        if tier >= 2 and not approved:
+            parked = _propose(self.approval_queue, spec, call_args, tier)
+            _emit(self.progress_bus, "approval", spec.progress_label or spec.label,
+                  f"Waiting for Tier {tier} approval", status="waiting_approval",
+                  meta={"tool": spec.name, "tier": tier, "click_only": parked["click_only"]})
+            return parked
+
+        # 4. ProgressBus Emit (start)
+        step = spec.progress_label or spec.label
+        t0 = time.monotonic()
+        _emit(self.progress_bus, "tool", step, f"Running {spec.name}", status="working", pct=0,
+              meta={"tool": spec.name, "tier": tier})
+
+        # 5. Handler
+        try:
+            result = spec.handler(call_args, call_ctx)
+            if not isinstance(result, dict):
+                result = {"result": result}
+        except Exception as exc:
+            err = f"{type(exc).__name__}: {exc}"
+            _emit(self.progress_bus, "tool", step, err, status="error", meta={"tool": spec.name, "tier": tier})
+            self._notify_incident(spec.name, err, call_args, call_ctx)
+            return {"error": err, "code": "handler_exception", "tool": spec.name}
+
+        # 6. Optional Verify-After-Act
+        verify_hook = spec.verify or call_ctx.get("verify_after_act")
+        if callable(verify_hook) and not result.get("error"):
+            try:
+                if (vres := verify_hook(call_args, result, call_ctx)) is not None:
+                    result = {**result, "verification": vres}
+            except Exception as exc:
+                result = {**result, "verification": {"ok": False, "error": str(exc)}}
+
+        # 7. Optional Trimtok Fold (fail-open)
+        tk_kind = spec.trimtok_kind or call_ctx.get("trimtok_kind")
+        if tk_kind and self.trimtok_bridge is not None:
+            result = _fold_trimtok(self.trimtok_bridge, result, str(tk_kind))
+
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        # 8. ProgressBus Emit (done/error) + Incident Callback on error
+        if result.get("error"):
+            err_msg = str(result["error"])
+            _emit(self.progress_bus, "tool", step, err_msg[:200], status="error",
+                  meta={"tool": spec.name, "tier": tier, "elapsed_ms": elapsed_ms})
+            self._notify_incident(spec.name, err_msg, call_args, call_ctx)
+        else:
+            _emit(self.progress_bus, "tool", step, f"Finished {spec.name}", status="done", pct=100,
+                  meta={"tool": spec.name, "tier": tier, "elapsed_ms": elapsed_ms})
+        return result

@@ -1,0 +1,347 @@
+"""Unlocked Multi-Root File Toolkit for hark v3.
+
+Configurable ``fs_access_mode``: ``"project"`` | ``"workspace"`` | ``"user_home"``
+(default ``"user_home"`` for READ, ``"workspace"``/``project_root`` for Tier-2 WRITE;
+writes outside workspace escalate to Tier 3/4). Hard Secret Blocklist is ALWAYS enforced.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import difflib
+import fnmatch
+import hashlib
+import os
+from pathlib import Path
+import re
+from typing import Any, Optional
+import xml.etree.ElementTree as ET
+import zipfile
+
+_FILE_MAX_BYTES, _FILE_MAX_LINES = 512_000, 400
+_SKIP_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".mypy_cache", ".pytest_cache"})
+_SECRET_NAME_RE = re.compile(
+    r"^(\.env(\..+)?|keys\.json|login\s+data|cookies(\.sqlite)?|"
+    r"id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|pfx|p12)|.*(secret|credential).*)$",
+    re.IGNORECASE,
+)
+_SECRET_DIRS = frozenset({".ssh", ".gnupg", ".aws", ".azure", ".kube"})
+
+
+def is_secret_path(path: Path | str) -> bool:
+    """Hard secret blocklist enforced unconditionally across all modes."""
+    raw = str(path)
+    try:
+        from hark.core import policy as _policy  # type: ignore[import-not-found]
+        if callable(getattr(_policy, "is_secret_path", None)) and _policy.is_secret_path(raw):
+            return True
+    except Exception:
+        pass
+    return any(p and (p.lower() in _SECRET_DIRS or _SECRET_NAME_RE.match(p)) for p in re.split(r"[\\/]+", raw))
+
+
+def _within(target: Path, root: Path) -> bool:
+    try:
+        target.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+def _ctx_roots(ctx: Optional[dict[str, Any]]) -> tuple[Optional[Path], Optional[Path], Path]:
+    c = ctx or {}
+    proj = Path(c["project_root"]).expanduser().resolve() if c.get("project_root") else None
+    ws_raw = c.get("workspace_root") or c.get("project_root")
+    ws = Path(ws_raw).expanduser().resolve() if ws_raw else proj
+    home = Path(c.get("user_home") or Path.home()).expanduser().resolve()
+    return proj, ws, home
+
+def _allowed_roots(ctx: Optional[dict[str, Any]], *, for_write: bool = False) -> list[Path]:
+    c = ctx or {}
+    proj, ws, home = _ctx_roots(c)
+    mode = str(c.get("fs_write_mode" if for_write and "fs_write_mode" in c else "fs_access_mode")
+               or ("workspace" if for_write else "user_home")).strip().lower()
+    cand = (proj,) if mode == "project" else ((ws, proj) if mode == "workspace" else (home, ws, proj))
+    return list(dict.fromkeys(r for r in cand if r is not None)) or [Path.cwd().resolve()]
+
+def classify_write_tier(raw_path: str, ctx: Optional[dict[str, Any]] = None) -> int:
+    """Tier 2 inside workspace/project, Tier 3 inside user_home, Tier 4 outside."""
+    proj, ws, home = _ctx_roots(ctx)
+    base = proj or ws or Path.cwd().resolve()
+    p = Path(raw_path).expanduser()
+    resolved = (p if p.is_absolute() else base / p).resolve()
+    if (proj and _within(resolved, proj)) or (ws and _within(resolved, ws)):
+        return 2
+    return 3 if _within(resolved, home) else 4
+
+def resolve_scoped_path(raw_path: str, ctx: Optional[dict[str, Any]] = None, *, for_write: bool = False) -> Path:
+    """Resolve relative or absolute path inside allowed scope; always block secrets."""
+    raw = str(raw_path or "").strip()
+    proj, ws, _ = _ctx_roots(ctx)
+    base = proj or ws or Path.cwd().resolve()
+    target = base if not raw else ((Path(raw).expanduser()) if Path(raw).expanduser().is_absolute() else base / Path(raw).expanduser()).resolve()
+    if is_secret_path(raw) or is_secret_path(target):
+        raise PermissionError(f"Access denied by secret blocklist: {raw_path}")
+    roots = _allowed_roots(ctx, for_write=for_write)
+    if not any(_within(target, r) for r in roots):
+        raise PermissionError(f"Path is outside allowed scope ({roots[0]}): {raw_path}")
+    return target
+
+def _clamp(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(int(val), hi))
+    except (TypeError, ValueError):
+        return default
+
+
+def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
+            ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """List directory tree up to ``depth`` levels cleanly, omitting secret paths."""
+    try:
+        root = resolve_scoped_path(path, ctx, for_write=False)
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    if not root.exists():
+        return {"error": f"Path not found: {path or root}"}
+    if root.is_file():
+        return {"root": str(root), "count": 1, "entries": [{"path": root.name, "type": "file", "size": root.stat().st_size}]}
+
+    max_depth, entries, cap = _clamp(depth, 2, 1, 6), [], 300
+
+    def _walk(cur: Path, level: int) -> None:
+        if level > max_depth or len(entries) >= cap:
+            return
+        try:
+            kids = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except OSError:
+            return
+        for ch in kids:
+            if len(entries) >= cap or (not include_hidden and ch.name.startswith(".")) or is_secret_path(ch):
+                continue
+            if ch.is_dir() and ch.name in _SKIP_DIRS:
+                continue
+            rel = ch.relative_to(root).as_posix()
+            if ch.is_dir():
+                entries.append({"path": rel + "/", "type": "dir", "depth": level})
+                _walk(ch, level + 1)
+            else:
+                entries.append({"path": rel, "type": "file", "size": ch.stat().st_size, "depth": level})
+
+    _walk(root, 1)
+    return {"root": str(root), "count": len(entries), "truncated": len(entries) >= cap, "entries": entries}
+
+
+def fs_find(pattern: str, root: str = "", limit: int = 40,
+            ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Glob or case-insensitive Unicode/Thai substring filename search."""
+    pat = str(pattern or "").strip()
+    if not pat:
+        return {"error": "A search pattern is required."}
+    try:
+        base = resolve_scoped_path(root, ctx, for_write=False)
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    if not base.is_dir():
+        return {"error": f"Search root is not a directory: {root or base}"}
+    max_hits, is_glob, pat_low, matches = _clamp(limit, 40, 1, 200), any(c in pat for c in "*?[]"), pat.lower(), []
+    for dp, dirs, files in os.walk(base):
+        cur = Path(dp)
+        dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_DIRS and not is_secret_path(cur / d)]
+        for fn in sorted(files):
+            fp = cur / fn
+            if is_secret_path(fp):
+                continue
+            if fnmatch.fnmatch(fn.lower(), pat_low) if is_glob else (pat_low in fn.lower()):
+                matches.append({"path": str(fp), "rel": fp.relative_to(base).as_posix(), "name": fn})
+                if len(matches) >= max_hits:
+                    return {"root": str(base), "pattern": pat, "count": len(matches), "truncated": True, "matches": matches}
+    return {"root": str(base), "pattern": pat, "count": len(matches), "truncated": False, "matches": matches}
+
+
+def _extract_docx_lines(path: Path) -> list[str]:
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(path, "r") as zf:
+        if "word/document.xml" not in zf.namelist():
+            return []
+        root = ET.fromstring(zf.read("word/document.xml"))
+    return [t for p in root.iter(f"{ns}p") if (t := "".join(n.text or "" for n in p.iter(f"{ns}t")).strip())]
+
+
+def _extract_pdf_lines(path: Path) -> tuple[Optional[list[str]], Optional[str]]:
+    try:
+        import pypdf  # type: ignore[import-not-found]
+        return "\n".join((p.extract_text() or "") for p in pypdf.PdfReader(str(path)).pages).splitlines(), None
+    except ImportError:
+        try:
+            import fitz  # type: ignore[import-not-found]
+            with fitz.open(str(path)) as doc:
+                return "\n".join(p.get_text() for p in doc).splitlines(), None
+        except ImportError:
+            return None, "PDF reading requires pypdf or pymupdf (install with: pip install pypdf)."
+        except Exception as exc:
+            return None, f"Could not read PDF: {exc}"
+
+
+def fs_read(path: str, offset: int = 1, limit: int = 400,
+            ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Read text/code/.docx/.pdf files from relative or absolute allowed paths."""
+    try:
+        target = resolve_scoped_path(path, ctx, for_write=False)
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    if not target.is_file():
+        return {"error": f"File not found: {path}"}
+    lim, suf = _clamp(limit, _FILE_MAX_LINES, 1, _FILE_MAX_LINES), target.suffix.lower()
+    if suf == ".docx":
+        try:
+            lines = _extract_docx_lines(target)
+        except (OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+            return {"error": f"Could not read .docx file: {exc}"}
+    elif suf == ".pdf":
+        lines, err = _extract_pdf_lines(target)
+        if err or lines is None:
+            return {"error": err or "Could not extract PDF text."}
+    else:
+        try:
+            size = target.stat().st_size
+            with target.open("rb") as fh:
+                if b"\x00" in fh.read(4096):
+                    return {"error": "Binary file cannot be read as text."}
+        except OSError as exc:
+            return {"error": f"Could not read file: {exc}"}
+        if size > _FILE_MAX_BYTES:
+            start, win, total = _clamp(offset, 1, 1, 10_000_000), [], 0
+            with target.open("r", encoding="utf-8", errors="replace") as fh:
+                for idx, raw_line in enumerate(fh, 1):
+                    total = idx
+                    if start <= idx <= start + lim - 1:
+                        win.append(f"{idx:>5}  {raw_line.rstrip(chr(10)).rstrip(chr(13))}")
+            return {"path": str(target), "lines": total, "from": start,
+                    "to": start + len(win) - 1 if win else start, "text": "\n".join(win)}
+        lines = target.read_bytes().decode("utf-8", errors="replace").splitlines()
+    start = _clamp(offset, 1, 1, max(1, len(lines)))
+    win = lines[start - 1:start - 1 + lim]
+    return {"path": str(target), "lines": len(lines), "from": start,
+            "to": start + len(win) - 1 if win else start,
+            "text": "\n".join(f"{start + i:>5}  {ln}" for i, ln in enumerate(win))}
+
+
+def fs_grep(pattern: str, root: str = "", glob: str = "*", ignore_case: bool = True,
+            limit: int = 30, ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Regex/literal search across files in allowed scope (Unicode/Thai safe)."""
+    if not pattern:
+        return {"error": "A search pattern is required."}
+    try:
+        base = resolve_scoped_path(root, ctx, for_write=False)
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    flags = re.IGNORECASE if ignore_case else 0
+    try:
+        rx = re.compile(pattern, flags)
+    except re.error:
+        rx = re.compile(re.escape(pattern), flags)
+    max_hits, hits = _clamp(limit, 30, 1, 200), []
+    files = [base] if base.is_file() else []
+    if base.is_dir():
+        for dp, dirs, fns in os.walk(base):
+            cur = Path(dp)
+            dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_DIRS and not is_secret_path(cur / d)]
+            files.extend(cur / fn for fn in sorted(fns) if not is_secret_path(cur / fn) and fnmatch.fnmatch(fn, glob))
+    for fp in files:
+        try:
+            if fp.stat().st_size > _FILE_MAX_BYTES or b"\x00" in (raw := fp.read_bytes())[:2048]:
+                continue
+        except OSError:
+            continue
+        for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+            if rx.search(line):
+                rel = fp.relative_to(base).as_posix() if base.is_dir() else fp.name
+                hits.append({"path": str(fp), "rel": rel, "line": lineno, "text": line[:240]})
+                if len(hits) >= max_hits:
+                    return {"root": str(base), "pattern": pattern, "count": len(hits), "truncated": True, "hits": hits}
+    return {"root": str(base), "pattern": pattern, "count": len(hits), "truncated": False, "hits": hits}
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _apply_hunks(original: str, mode: str, old: str, new: str,
+                 edits: Optional[list[dict[str, Any]]]) -> tuple[Optional[str], Optional[str]]:
+    if mode == "create":
+        return new, None
+    if mode == "append":
+        return original + ("" if not original or original.endswith("\n") else "\n") + new, None
+    updated = original
+    for idx, h in enumerate(edits if isinstance(edits, list) and edits else [{"old": old, "new": new}], 1):
+        tgt, rep = str(h.get("old") or ""), str(h.get("new") or "")
+        if not tgt:
+            return None, f"Edit hunk #{idx} requires non-empty 'old' text."
+        cnt = updated.count(tgt)
+        if cnt == 0:
+            return None, f"Edit hunk #{idx} target not found."
+        if cnt > 1 and not h.get("replace_all"):
+            return None, f"Edit hunk #{idx} matched {cnt} times; provide more context or replace_all=True."
+        updated = updated.replace(tgt, rep) if h.get("replace_all") else updated.replace(tgt, rep, 1)
+    return updated, None
+
+
+def fs_write(path: str, mode: str = "edit", old: str = "", new: str = "",
+             edits: Optional[list[dict[str, Any]]] = None, ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Create, append, or multi-hunk edit with TOCTOU digest guard and .bak-<stamp> backups."""
+    op, c = str(mode or "edit").strip().lower(), (ctx or {})
+    if op not in ("edit", "create", "append"):
+        return {"error": f"Unsupported mode '{mode}'. Use edit, create, or append."}
+    try:
+        target = resolve_scoped_path(path, c, for_write=True)
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    existed = target.is_file()
+    if op == "edit" and not existed:
+        return {"error": f"Cannot edit missing file: {path}"}
+    original = target.read_text(encoding="utf-8", errors="replace") if existed else ""
+    digest = _sha256(original)
+    updated, err = _apply_hunks(original, op, old, new, edits)
+    if err or updated is None:
+        return {"error": err or "Could not compute edit."}
+    diff_text = "".join(difflib.unified_diff(
+        original.splitlines(keepends=True), updated.splitlines(keepends=True),
+        fromfile=f"a/{target.name}", tofile=f"b/{target.name}"))[:4000]
+    tier = classify_write_tier(str(target), c)
+    if not c.get("approved"):
+        return {"status": "needs_approval", "tier": tier, "click_only": tier >= 4,
+                "path": str(target), "mode": op, "digest": digest, "diff": diff_text}
+    if c.get("expected_digest") is not None and c["expected_digest"] != digest:
+        return {"error": "File changed since preview (TOCTOU digest mismatch). Re-read and retry."}
+    backup_name: Optional[str] = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if existed:
+            backup = target.with_name(f"{target.name}.bak-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')}")
+            backup.write_text(original, encoding="utf-8")
+            backup_name = backup.name
+        target.write_text(updated, encoding="utf-8")
+    except OSError as exc:
+        return {"error": f"Could not write file: {exc}"}
+    return {"status": "applied", "path": str(target), "mode": op, "backup": backup_name,
+            "digest": _sha256(updated), "diff": diff_text}
+
+
+def fs_undo(path: str, ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Restore the newest unused .bak-* backup for ``path``."""
+    try:
+        target = resolve_scoped_path(path, ctx, for_write=True)
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    backups = [b for b in sorted(target.parent.glob(f"{target.name}.bak-*")) if not b.name.endswith(".used")]
+    if not backups:
+        return {"error": f"No backup found for {path}."}
+    newest = backups[-1]
+    try:
+        if target.is_file():
+            target.with_name(f"{target.name}.redo-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')}").write_text(
+                target.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+        target.write_text(newest.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+        newest.rename(newest.with_name(f"{newest.name}.used"))
+    except OSError as exc:
+        return {"error": f"Could not restore backup: {exc}"}
+    return {"status": "restored", "path": str(target), "from": newest.name}

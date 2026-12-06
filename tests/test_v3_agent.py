@@ -1,0 +1,505 @@
+"""Comprehensive unit tests for hark/agent/ (Phase 2A + 3 + 4A)."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hark.agent import (
+    TRANSCRIBE_LADDER,
+    CallContinuityStore,
+    DictateEngine,
+    EvolutionEngine,
+    MissionRunner,
+    MissionState,
+    WinMicRecorder,
+    paste_at_cursor,
+)
+from hark.agent.dictate import VK_C, VK_CONTROL, VK_SHIFT, VK_V
+
+
+# --- Lightweight duck-typed test doubles ---
+
+class DummyProgressBus:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    def emit(self, kind: str, step: str, detail: str, pct=None, status: str = "working", meta=None) -> None:
+        self.events.append({"kind": kind, "step": step, "detail": detail, "pct": pct, "status": status, "meta": meta})
+
+
+class DummyApprovalQueue:
+    def __init__(self) -> None:
+        self.items: dict[str, dict[str, Any]] = {}
+        self.counter = 0
+
+    def propose(self, action: str, summary: str, detail: str, tier: int, payload: dict[str, Any], ttl: float = 180.0):
+        self.counter += 1
+        aid = f"apr-{self.counter}"
+        item = {
+            "id": aid,
+            "action": action,
+            "summary": summary,
+            "detail": detail,
+            "tier": tier,
+            "click_only": tier >= 4,
+            "payload": payload,
+            "status": "pending",
+        }
+        self.items[aid] = item
+        return item
+
+    def answer(self, approval_id: str, approve: bool, source: str = "ui_click"):
+        item = self.items[approval_id]
+        if item["tier"] >= 4 and source != "ui_click":
+            raise PermissionError("Tier 4 approvals require explicit UI click; voice approval is forbidden.")
+        item["status"] = "approved" if approve else "denied"
+        item["source"] = source
+        return item
+
+
+class FakeClipboard:
+    def __init__(self, initial: str | None = "original-clip") -> None:
+        self.value: str | None = initial
+        self.history: list[str | None] = [initial]
+
+    def get_text(self) -> str | None:
+        return self.value
+
+    def set_text(self, text: str | None) -> None:
+        self.value = text
+        self.history.append(text)
+
+
+# =============================================================================
+# 1. Call Continuity Engine
+# =============================================================================
+
+def test_continuity_never_expires_and_bounded(tmp_path: Path):
+    store = CallContinuityStore(store_path=tmp_path / "sessions.jsonl", max_digests=4)
+    # Record a very old digest (2023) — must NOT expire after 10 minutes
+    store.record_digest(
+        "คุยเรื่องสถาปัตยกรรม hark v3",
+        open_tasks=["ทำ MissionRunner"],
+        files_touched=["hark/agent/runner.py"],
+        tools_used=["fs_read"],
+        started_at="2023-01-01T10:00:00+00:00",
+        ended_at="2023-01-01T10:15:00+00:00",
+    )
+    for i in range(5):
+        store.record_digest(f"call #{i}", tools_used=["win_run"])
+
+    recent = store.recent_digests(limit=10)
+    assert len(recent) == 4  # bounded to max_digests=4
+    assert recent[0]["summary"] == "call #4"
+
+    # Separate store verifying ancient digest persists forever
+    old_store = CallContinuityStore(store_path=tmp_path / "old.jsonl")
+    old_store.record_digest(
+        "งานเก่าหลายปี",
+        started_at="2022-05-01T00:00:00+00:00",
+        ended_at="2022-05-01T00:20:00+00:00",
+        open_tasks=["ค้างตรวจไฟล์"],
+    )
+    got = old_store.recent_digests(limit=3)
+    assert len(got) == 1
+    assert got[0]["summary"] == "งานเก่าหลายปี"
+
+    ctx_standalone = old_store.build_call_context(limit=3, mode="standalone")
+    ctx_hermes = old_store.build_call_context(limit=3, mode="hermes")
+    assert "standalone" in ctx_standalone and "งานเก่าหลายปี" in ctx_standalone
+    assert "hermes" in ctx_hermes and "ค้างตรวจไฟล์" in ctx_hermes
+
+
+def test_continuity_unicode_thai_and_english_search(tmp_path: Path):
+    store = CallContinuityStore(store_path=tmp_path / "sessions.jsonl")
+    store.record_digest(
+        "ปรับปรุงระบบค้นหาภาษาไทยใน MemCore",
+        open_tasks=["แก้ regex ให้รองรับยูนิโค้ด"],
+        files_touched=["hark/agent/continuity.py"],
+        tools_used=["fs_write", "pytest"],
+    )
+    store.record_digest(
+        "Deploy Cloudflare worker for webhook",
+        open_tasks=["Check DNS"],
+        files_touched=["worker.ts"],
+        tools_used=["win_run"],
+    )
+
+    # Pure Thai substring inside unspaced Thai sentence
+    thai_hits = store.search_digests("ภาษาไทย")
+    assert len(thai_hits) == 1
+    assert "MemCore" in thai_hits[0]["summary"]
+
+    # Mixed Thai + English query
+    mixed_hits = store.search_digests("memcore ยูนิโค้ด")
+    assert len(mixed_hits) == 1
+    assert mixed_hits[0]["files_touched"] == ["hark/agent/continuity.py"]
+
+    # English case-insensitive query
+    en_hits = store.search_digests("cloudflare")
+    assert len(en_hits) == 1
+    assert "worker.ts" in en_hits[0]["files_touched"]
+
+
+def test_continuity_memcore_sync_helper(tmp_path: Path):
+    store = CallContinuityStore(store_path=tmp_path / "sessions.jsonl")
+    d = store.record_digest("สรุปคอลทดสอบ MemCore", open_tasks=["รันเทสต์"])
+    captured: list[list[str]] = []
+    res = store.sync_to_memcore(d, project="hark-calls", runner=lambda cmd: captured.append(cmd) or "mem-abc123")
+    assert res["synced"] is True
+    assert captured and captured[0][0] == "remember"
+    assert "--project" in captured[0]
+
+
+# =============================================================================
+# 2. Autonomous MissionRunner
+# =============================================================================
+
+def test_mission_runner_async_return_playbook_steer_and_multistep(tmp_path: Path):
+    bus = DummyProgressBus()
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    seen_systems: list[str] = []
+    seen_messages: list[list[dict[str, Any]]] = []
+    step_gate = threading.Event()
+
+    def skill_loader(goal: str) -> str:
+        return f"PLAYBOOK FOR: {goal}\n- Always verify before finishing."
+
+    call_idx = {"n": 0}
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        seen_systems.append(system)
+        seen_messages.append(list(messages))
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            return {"text": "Running inspect", "tool_calls": [{"name": "inspect", "args": {"q": "status"}}]}
+        if call_idx["n"] == 2:
+            # Wait briefly so mid-flight steer lands before turn 3
+            return {"text": "Applying steer", "tool_calls": [{"name": "check_steer", "args": {}}]}
+        return {"text": "All done cleanly!", "tool_calls": []}
+
+    def tool_executor(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "inspect":
+            step_gate.wait(timeout=2.0)
+            return {"ok": True, "info": "inspected"}
+        return {"ok": True, "tool": name}
+
+    t0 = time.monotonic()
+    mid = runner.start_mission("Audit workspace", brain, tool_executor, skill_loader=skill_loader, progress_bus=bus)
+    elapsed_ms = (time.monotonic() - t0) * 1000
+    assert elapsed_ms < 300.0  # Immediate return for Live Voice!
+
+    assert runner.steer(mid, "โฟกัสแค่ไฟล์ python นะ") is True
+    step_gate.set()
+
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert rec.state == MissionState.DONE
+    assert rec.result == "All done cleanly!"
+    assert "PLAYBOOK FOR: Audit workspace" in seen_systems[0]
+    assert any("[USER STEERING] โฟกัสแค่ไฟล์ python นะ" in str(m.get("content", "")) for m in seen_messages[-1])
+    assert any(ev["step"] == "done" for ev in bus.events)
+
+
+def test_mission_runner_tier4_approval_pause_resume_and_voice_rejection(tmp_path: Path):
+    aq = DummyApprovalQueue()
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    turns = {"n": 0}
+    approved_calls: list[bool] = []
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns["n"] += 1
+        if turns["n"] == 1:
+            return {"text": "Need push", "tool_calls": [{"name": "git_push", "args": {"branch": "main"}}]}
+        return {"text": "Push completed", "tool_calls": []}
+
+    def tool_executor(name: str, args: dict[str, Any], approved: bool = False) -> dict[str, Any]:
+        approved_calls.append(approved)
+        if not approved:
+            return {"needs_approval": True, "tier": 4, "summary": "Push to main"}
+        return {"ok": True, "pushed": True}
+
+    mid = runner.start_mission("Push release", brain, tool_executor, approval_queue=aq)
+
+    # Wait until mission parks in WAITING_APPROVAL
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        m = runner.get_mission(mid)
+        if m and m.state == MissionState.WAITING_APPROVAL:
+            break
+        time.sleep(0.01)
+
+    m = runner.get_mission(mid)
+    assert m is not None and m.state == MissionState.WAITING_APPROVAL
+    assert m.pending_approval is not None
+    assert m.pending_approval["tier"] == 4
+    assert m.pending_approval["click_only"] is True
+
+    # Voice approval MUST be forbidden for Tier 4!
+    with pytest.raises(PermissionError):
+        runner.resume(mid, approved=True, source="voice")
+
+    # Explicit UI click resumes and executes the approved tool
+    assert runner.resume(mid, approved=True, source="ui_click") is True
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None and rec.state == MissionState.DONE
+    assert approved_calls == [False, True]
+
+
+def test_mission_runner_3_strike_stuck_guard(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps", strike_limit=3)
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        return {"text": "Retrying broken tool", "tool_calls": [{"name": "flaky_tool", "args": {}}]}
+
+    def tool_executor(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"error": "connection refused"}
+
+    mid = runner.start_mission("Run flaky tool", brain, tool_executor, max_steps=10)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert rec.state == MissionState.FAILED
+    assert "3-strike" in rec.error
+    assert "flaky_tool" in rec.error
+    assert len(rec.steps) == 3
+
+
+def test_mission_runner_1_click_multifile_rollback(tmp_path: Path):
+    f1 = tmp_path / "alpha.py"
+    f2 = tmp_path / "beta.txt"
+    f3 = tmp_path / "created_new.md"
+    f1.write_text("x = 1\n", encoding="utf-8")
+    f2.write_text("hello original\n", encoding="utf-8")
+
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    turns = {"n": 0}
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns["n"] += 1
+        if turns["n"] == 1:
+            return {
+                "text": "Editing multiple files",
+                "tool_calls": [
+                    {"name": "fs_write", "args": {"path": str(f1), "content": "x = 999\n"}},
+                    {"name": "fs_write", "args": {"path": str(f1), "content": "x = 1000\n"}},  # second edit on same file
+                    {"name": "fs_write", "args": {"path": str(f2), "content": "mutated\n"}},
+                    {"name": "fs_write", "args": {"path": str(f3), "content": "brand new\n"}},
+                ],
+            }
+        return {"text": "Edited 3 files", "tool_calls": []}
+
+    def tool_executor(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        Path(args["path"]).write_text(args["content"], encoding="utf-8")
+        return {"ok": True}
+
+    mid = runner.start_mission("Refactor files", brain, tool_executor)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None and rec.state == MissionState.DONE
+    assert f1.read_text(encoding="utf-8") == "x = 1000\n"
+    assert f2.read_text(encoding="utf-8") == "mutated\n"
+    assert f3.is_file()
+
+    # 1-Click Mission Rollback reverts f1 & f2 to ORIGINAL pre-mission bytes and deletes f3!
+    rb = runner.rollback(mid)
+    assert rb["ok"] is True
+    assert f1.read_text(encoding="utf-8") == "x = 1\n"
+    assert f2.read_text(encoding="utf-8") == "hello original\n"
+    assert not f3.exists()
+
+
+# =============================================================================
+# 3. Self-Evolution Engine
+# =============================================================================
+
+def test_evolution_incidents_and_antijunk_dictionary(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+
+    inc1 = evo.log_incident("win_run", "Access denied", context={"cmd": "reg add"})
+    inc2 = evo.log_incident("win_run", "Access denied", context={"cmd": "reg add"})
+    assert inc1["count"] == 1
+    assert inc2["count"] == 2
+    assert len(evo.list_incidents(tool="win_run")) == 2
+
+    # Anti-junk threshold: 1st implicit observation is NOT promoted
+    r1 = evo.learn_dictionary_term("เม็มคอร์", "MemCore")
+    assert r1["promoted"] is False and r1["count"] == 1
+    assert "MemCore" not in evo.load_dictionary()["terms"]
+
+    # 2nd implicit observation IS promoted
+    r2 = evo.learn_dictionary_term("เม็มคอร์", "MemCore")
+    assert r2["promoted"] is True and r2["count"] == 2
+    dct = evo.load_dictionary()
+    assert "MemCore" in dct["terms"]
+    assert dct["phonetic_map"]["เม็มคอร์"] == "MemCore"
+
+    # Explicit user fix promotes immediately on 1st call
+    a1 = evo.learn_alias("เปิดโฟลเดอร์ฮาร์ค", r"C:\Users\gugmn\Workspace\hark", explicit_fix=True)
+    assert a1["promoted"] is True
+    assert evo.load_dictionary()["aliases"]["เปิดโฟลเดอร์ฮาร์ค"] == r"C:\Users\gugmn\Workspace\hark"
+
+
+def test_evolution_verified_tier4_patch_pipeline_and_rollback(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+    aq = DummyApprovalQueue()
+
+    target = tmp_path / "calc.py"
+    target.write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    inc = evo.log_incident("calc", "add returned wrong sign")
+
+    # 1) Failing test -> MUST NOT submit to ApprovalQueue, target remains untouched
+    bad_cmd = [sys.executable, "-c", "import calc; assert calc.add(2, 3) == 5"]
+    res_fail = evo.propose_code_patch(
+        inc["id"], target, "return a - b", "return a * b", test_cmd=bad_cmd, approval_queue=aq, cwd=tmp_path
+    )
+    assert res_fail["status"] == "rejected"
+    assert res_fail["test_passed"] is False
+    assert res_fail["approval_id"] is None
+    assert len(aq.items) == 0
+    assert "return a - b" in target.read_text(encoding="utf-8")  # untouched!
+
+    # 2) Passing test -> target STILL untouched pending click, ApprovalQueue gets tier=4 click_only=True
+    res_ok = evo.propose_code_patch(
+        inc["id"], target, "return a - b", "return a + b", test_cmd=bad_cmd, approval_queue=aq, cwd=tmp_path
+    )
+    assert res_ok["status"] == "verified"
+    assert res_ok["test_passed"] is True
+    assert res_ok["tier"] == 4
+    assert res_ok["click_only"] is True
+    assert res_ok["approval_id"] in aq.items
+    assert aq.items[res_ok["approval_id"]]["tier"] == 4
+    assert aq.items[res_ok["approval_id"]]["click_only"] is True
+    assert "return a - b" in target.read_text(encoding="utf-8")  # NOT mutated before click!
+
+    # 3) Applying via voice MUST fail; applying via ui_click succeeds; rollback restores original!
+    with pytest.raises(PermissionError):
+        evo.apply_evolution(res_ok["entry_id"], approved_source="voice")
+
+    applied = evo.apply_evolution(res_ok["entry_id"], approved_source="ui_click")
+    assert applied["status"] == "applied"
+    assert "return a + b" in target.read_text(encoding="utf-8")
+
+    rb = evo.rollback_evolution(res_ok["entry_id"])
+    assert rb["ok"] is True
+    assert "return a - b" in target.read_text(encoding="utf-8")
+
+    # Ledger is strictly append-only (proposed -> rejected, proposed -> verified -> applied -> rolled_back)
+    statuses = [e["status"] for e in evo.ledger_entries()]
+    assert statuses == ["proposed", "rejected", "proposed", "verified", "applied", "rolled_back"]
+
+
+# =============================================================================
+# 4. hark Dictate Engine
+# =============================================================================
+
+def test_win_mic_recorder_mci_commands(tmp_path: Path):
+    sent: list[str] = []
+
+    def fake_mci(cmd: str) -> tuple[int, str]:
+        sent.append(cmd)
+        return 0, ""
+
+    rec = WinMicRecorder(alias="harkmic", mci_send=fake_mci)
+    wav = tmp_path / "clip.wav"
+    out = rec.start(output_path=wav)
+    assert out == wav and rec.is_recording is True
+    saved, dur_ms = rec.stop()
+    assert saved == wav and rec.is_recording is False and dur_ms >= 0
+    assert "open new type waveaudio alias harkmic" in sent
+    assert "record harkmic" in sent
+    assert "stop harkmic" in sent
+    assert f'save harkmic "{wav}"' in sent
+    assert sent[-1] == "close harkmic"
+
+
+def test_paste_at_cursor_preserves_clipboard_and_terminal_shortcut():
+    cb = FakeClipboard(initial="keep-my-clipboard")
+    combos: list[tuple[int, ...]] = []
+
+    # Standard app -> Ctrl+V
+    res_std = paste_at_cursor("สวัสดีครับ", active_window="Visual Studio Code", delay_ms=0, clipboard=cb, sender=combos.append)
+    assert res_std["combo"] == "ctrl+v"
+    assert combos[-1] == (VK_CONTROL, VK_V)
+    assert cb.get_text() == "keep-my-clipboard"
+
+    # Terminal app -> Ctrl+Shift+V
+    res_term = paste_at_cursor("pytest -q", active_window="Windows Terminal - PowerShell", delay_ms=0, clipboard=cb, sender=combos.append)
+    assert res_term["combo"] == "ctrl+shift+v"
+    assert combos[-1] == (VK_CONTROL, VK_SHIFT, VK_V)
+    assert cb.get_text() == "keep-my-clipboard"
+
+    # Clipboard restored even if SendInput fails
+    def boom(_combo):
+        raise RuntimeError("SendInput failed")
+
+    with pytest.raises(RuntimeError):
+        paste_at_cursor("oops", active_window="Notepad", delay_ms=0, clipboard=cb, sender=boom)
+    assert cb.get_text() == "keep-my-clipboard"
+
+
+def test_dictate_engine_modes_dictionary_rewrite_and_history(tmp_path: Path):
+    cb = FakeClipboard(initial="saved-user-clip")
+    combos: list[tuple[int, ...]] = []
+
+    def fake_sender(combo: tuple[int, ...]) -> None:
+        combos.append(combo)
+        if combo == (VK_CONTROL, VK_C):
+            cb.value = "Draft email text"
+
+    seen_ladders: list[tuple[str, ...]] = []
+
+    def fake_transcribe(wav: Path, ladder: tuple[str, ...]) -> str:
+        seen_ladders.append(ladder)
+        return "เอ่อ นัดบ่ายสอง เอ้ย ไม่ใช่ บ่ายสามกับ เม็มคอร์"
+
+    def fake_llm(sys_p: str, text: str) -> str:
+        if "Translate" in sys_p:
+            return "Meeting at 3pm with MemCore."
+        if "Rewrite" in sys_p:
+            return "Polished email: Draft email text!"
+        return text
+
+    engine = DictateEngine(
+        base_dir=tmp_path / ".hark",
+        transcribe_fn=fake_transcribe,
+        llm_fn=fake_llm,
+        clipboard=cb,
+        sender=fake_sender,
+    )
+    engine.dictionary.add_term("เม็มคอร์", "MemCore")
+
+    # 1) Smart mode via WAV -> verifies TRANSCRIBE_LADDER, filler removal, self-correction & dictionary
+    dummy_wav = tmp_path / "sample.wav"
+    dummy_wav.write_bytes(b"RIFF....WAVE")
+    r_smart = engine.dictate_from_wav(dummy_wav, mode="smart", active_window="Slack", auto_paste=True, delay_ms=0)
+    assert seen_ladders[0] == TRANSCRIBE_LADDER == ("gemini-3.5-transcribe", "gemini-3.5-flash-lite")
+    assert r_smart["final_text"] == "บ่ายสามกับ MemCore"
+    assert r_smart["pasted"] is True
+    assert cb.get_text() == "saved-user-clip"
+
+    # 2) Verbatim mode preserves fillers while normalizing dictionary term
+    r_verb = engine.process_text("เอ่อ ทดสอบ เม็มคอร์", mode="verbatim")
+    assert r_verb["final_text"] == "เอ่อ ทดสอบ MemCore"
+
+    # 3) Translate English mode
+    r_en = engine.process_text("ประชุมบ่ายสามกับ เม็มคอร์", mode="translate_en")
+    assert r_en["final_text"] == "Meeting at 3pm with MemCore."
+
+    # 4) Rewrite mode reads highlighted selection via Ctrl+C and pastes rewritten text back
+    r_rw = engine.process_text("ทำให้สุภาพขึ้น", mode="rewrite", active_window="Outlook", auto_paste=True, delay_ms=0)
+    assert r_rw["selection"] == "Draft email text"
+    assert r_rw["final_text"] == "Polished email: Draft email text!"
+    assert (VK_CONTROL, VK_C) in combos
+    assert cb.get_text() == "saved-user-clip"
+
+    # 5) Unicode Thai + English history search (verify Thai tone marks never cause false matches)
+    hist_thai = engine.search_history("บ่ายสาม")
+    assert {h["mode"] for h in hist_thai} == {"smart", "translate_en"}
+    assert all(h["mode"] != "verbatim" for h in hist_thai)
+    hist_en = engine.search_history("MemCore")
+    assert len(hist_en) == 3
