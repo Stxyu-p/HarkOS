@@ -273,6 +273,7 @@
           fields: [
             { key: 'project_root', kind: 'text', label: 'Folder', hint: 'The only folder it can read or edit.', value: s.project_root || '' },
             { key: 'file_tools', kind: 'toggle', label: 'Read files and search', value: on('file_tools') },
+            { key: 'browser_tools', kind: 'toggle', label: 'Web page control', hint: 'Open, read, click and fill a page in Chromium.', value: on('browser_tools') },
             { key: 'file_edits', kind: 'toggle', label: 'Propose edits', hint: 'Nothing is written without your click.', value: on('file_edits') },
             { key: 'screen_look', kind: 'toggle', label: 'Look at the screen', hint: 'One compressed screenshot, only when visual context is needed.', value: on('screen_look') }
           ]

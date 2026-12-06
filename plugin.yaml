@@ -128,6 +128,11 @@ config_schema:
     default: true
     label: "Project file reads"
     description: "Let the voice read text files and search inside the project folder (read-only, never hidden files, never outside the folder). Needs a project folder set."
+  browser_tools:
+    type: bool
+    default: false
+    label: "Web page control"
+    description: "Let the voice open a page in Chromium, read its controls, click and fill them. Off by default because it starts a browser process."
   file_edits:
     type: bool
     default: true

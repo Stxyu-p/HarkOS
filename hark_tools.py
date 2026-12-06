@@ -1957,6 +1957,44 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     return res
 
 
+def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
+    """Reading a page is safe; pressing something on it can submit or pay."""
+    return 2 if str(args.get("action") or "").strip().lower() in ("click", "fill") else 1
+
+
+def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Web page control: open, snapshot, click, fill, close. Refs come from the last snapshot."""
+    _ensure_hark_pkg()
+    from hark.tools import browser as web
+
+    action = str(args.get("action") or "snapshot").strip().lower()
+    _emit_progress("browser", f"browser.{action}", str(args.get("url") or args.get("ref") or "")[:80], pct=30)
+    try:
+        if action == "open":
+            url = str(args.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                return {"error": "open needs an http(s) url."}
+            res = web.SESSION.open(url)
+        elif action == "snapshot":
+            res = web.SESSION.snapshot(int(args.get("limit") or 60))
+        elif action == "click":
+            if args.get("ref") is None:
+                return {"error": "ref is required: the number the last snapshot returned."}
+            res = web.SESSION.click(int(args["ref"]))
+        elif action == "fill":
+            if args.get("ref") is None:
+                return {"error": "ref is required: the number the last snapshot returned."}
+            res = web.SESSION.fill(int(args["ref"]), str(args.get("text") or ""))
+        elif action == "close":
+            res = web.SESSION.close()
+        else:
+            return {"error": "browser action must be open, snapshot, click, fill, or close."}
+    except Exception as exc:
+        return {"error": f"browser {action} failed: {type(exc).__name__}: {exc}"}
+    _emit_progress("browser", f"browser.{action}", "done", pct=100, status="error" if "error" in res else "done")
+    return res
+
+
 def _act_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
     """Tier an action by what it can do, not by its name: a blind click and ctrl+enter count."""
     action = str(args.get("action") or "").strip().lower()
@@ -2367,6 +2405,27 @@ def _register_builtin_desktop_tools() -> None:
         required=("action",),
         tier=_act_tier,
         handler=v3_act,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="browser",
+        label="Used the web page",
+        setting="browser_tools",
+        default_enabled=False,
+        async_reply=True,
+        description=(
+            "Drive a Chromium page: open a url, snapshot the controls it shows (each with a ref "
+            "number), then click or fill one by its ref. Snapshot again after anything changes."
+        ),
+        properties={
+            "action": {**_S, "enum": ["open", "snapshot", "click", "fill", "close"]},
+            "url": {**_S, "description": "http(s) url for open."},
+            "ref": {"type": "INTEGER", "description": "Element ref from the last snapshot."},
+            "text": {**_S, "description": "Text to type into the field at ref (fill)."},
+            "limit": {"type": "INTEGER", "description": "How many controls to list (default 60)."},
+        },
+        required=("action",),
+        tier=_browser_tier,
+        handler=v3_browser,
     ))
     REGISTRY.register(ToolSpec(
         name="screen",
