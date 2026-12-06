@@ -1,16 +1,19 @@
 function harkToolOutcome(result) {
   // A non-ok row must say why in the log, or a real call cannot be diagnosed afterwards.
+  const verified = result && result.verification && typeof result.verification === 'object'
+    ? Boolean(result.verification.changed)
+    : undefined
   if (!result) {
-    return { status: 'ok', detail: undefined }
+    return { status: 'ok', detail: undefined, verified }
   }
   if (result.refused) {
-    return { status: 'refused', detail: harkClip(String(result.reason || result.note || 'refused'), 200) }
+    return { status: 'refused', detail: harkClip(String(result.reason || result.note || 'refused'), 200), verified }
   }
   if (result.error) {
-    return { status: 'error', detail: harkClip(String(result.error), 200) }
+    return { status: 'error', detail: harkClip(String(result.error), 200), verified }
   }
 
-  return { status: 'ok', detail: undefined }
+  return { status: 'ok', detail: undefined, verified }
 }
 
 function harkTools(env, store, link, wire) {
@@ -287,6 +290,7 @@ function harkTools(env, store, link, wire) {
                 tool: name,
                 status: outcome.status,
                 detail: outcome.detail,
+                verified: outcome.verified,
                 ms: harkNow() - startedAt,
                 job: (state.delegation && state.delegation.id) || ''
               })
@@ -339,6 +343,7 @@ function harkTools(env, store, link, wire) {
       tool: name,
       status: outcome.status,
       detail: outcome.detail,
+      verified: outcome.verified,
       ms: harkNow() - startedAt,
       job: (state.delegation && state.delegation.id) || ''
     })

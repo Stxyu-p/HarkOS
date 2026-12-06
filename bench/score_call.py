@@ -86,6 +86,28 @@ def _pct(values: list[float], q: float) -> float:
     return s[min(len(s) - 1, int(round(q * (len(s) - 1))))]
 
 
+def _postconditions(ends: list[dict]) -> dict:
+    """Did the tool prove its effect, and did a failure get followed by a success?"""
+    verified = [r for r in ends if isinstance(r.get("verified"), bool)]
+    unchanged = [r for r in verified if r.get("verified") is False]
+    # A retry is the same tool failing, then succeeding: any later success proves nothing.
+    failed = [i for i, r in enumerate(ends) if str(r.get("status") or "ok") != "ok"]
+    recovered = 0
+    for i in failed:
+        tool = ends[i].get("tool")
+        if any(str(ends[j].get("status") or "ok") == "ok" and ends[j].get("tool") == tool
+               for j in range(i + 1, len(ends))):
+            recovered += 1
+    return {
+        "checked": len(verified),
+        "unchanged_after_action": len(unchanged),
+        "wrong_target_rate": round(len(unchanged) / len(verified), 3) if verified else 0.0,
+        "errors": len(failed),
+        "errors_retried_successfully": recovered,
+        "recovery_rate": round(recovered / len(failed), 3) if failed else 0.0,
+    }
+
+
 def summarize(rows: list[dict], since: str = "", until: str = "") -> dict:
     """Aggregate one real call window, so a change has a number to move."""
     rows = [r for r in rows
@@ -114,6 +136,7 @@ def summarize(rows: list[dict], since: str = "", until: str = "") -> dict:
                   "errors_without_detail": sum(1 for r in failed if not r.get("detail")),
                   "errors_by_tool": dict(sorted(Counter(str(r.get("tool", "?")) for r in failed).items())),
                   "median_ms": _pct(tool_ms, 0.5), "p90_ms": _pct(tool_ms, 0.9), "by_name": by_name},
+        "postconditions": _postconditions(ends),
         "jobs": {"started": len(jobs_in), "ended": len(jobs_out),
                  "duplicate_end": len(job_ids) - len(set(job_ids)),
                  "started_without_end": len(set(started_ids) - set(job_ids)),

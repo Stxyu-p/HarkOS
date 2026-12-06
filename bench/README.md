@@ -51,6 +51,10 @@ python bench/score_call.py --events ~/.hark/hark/events.jsonl --since "2026-12-0
 `bench/baselines/` holds the JSON, `bench/out/` is scratch and gitignored. 12 turns on the standalone
 call carried no `first_audio_ms`; treat that field as a sample, not a census.
 
+`postconditions` answers the two questions a tool error rate cannot: `wrong_target_rate` is the share of
+verified actions whose window did not change (`act` now reports `verified` on every click), and
+`recovery_rate` is the share of failed tools that the same tool later completed in that call.
+
 What this does **not** cover: routing accuracy. That needs the script in `cases.json` spoken on one
 live call (`--script fact-disk,...`), which no run has done yet — so any claim about picking the right
 tool is still an opinion.
