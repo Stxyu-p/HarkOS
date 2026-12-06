@@ -61,12 +61,26 @@ def _style_source() -> str:
     return (ROOT / "src" / "ui.css").read_text(encoding="utf-8")
 
 
+_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="8" fill="#14161b"/>'
+    '<circle cx="16" cy="16" r="10.5" fill="none" stroke="#8f97a6" stroke-width="1.6" stroke-opacity="0.45"/>'
+    '<circle cx="16" cy="16" r="6.5" fill="none" stroke="#eef0f4" stroke-width="1.8" stroke-opacity="0.82"/>'
+    '<circle cx="16" cy="16" r="2.8" fill="#eef0f4"/>'
+    '</svg>'
+)
+
+
 _INDEX_HTML = """<!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="th" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>hark · Voice Secretary</title>
+<link id="favicon" rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
 <link rel="stylesheet" href="/style.css" />
 <style>
   :root, [data-theme="dark"] {
@@ -104,12 +118,20 @@ _INDEX_HTML = """<!doctype html>
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
-    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Thai", system-ui, sans-serif;
+    font: 13px/1.55 "Inter", "IBM Plex Sans Thai", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     background: var(--ui-bg-primary);
     color: var(--ui-text-primary);
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+  .hark-kbd, .sa-edit-pre {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .sa-brand__mark {
+    width: 22px;
+    height: 22px;
+    flex: none;
   }
   @media (max-width: 800px) { body { overflow: auto; } }
 
@@ -189,7 +211,8 @@ _INDEX_HTML = """<!doctype html>
     background: var(--ui-accent);
     color: var(--ui-on-accent);
     border-color: transparent;
-    min-width: 128px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    min-width: 136px;
   }
   .sa-btn--primary:hover:not(:disabled) { opacity: 0.9; }
   .sa-btn--danger {
@@ -238,8 +261,14 @@ _INDEX_HTML = """<!doctype html>
 <body>
 <header class="sa-header">
   <div class="sa-brand">
-    <span id="hdrDot" class="hark-dot hark-dot--idle" aria-hidden="true"></span>
+    <svg class="sa-brand__mark" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="currentColor" fill-opacity="0.08" />
+      <circle cx="16" cy="16" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.32" />
+      <circle cx="16" cy="16" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-opacity="0.72" />
+      <circle id="brandCore" cx="16" cy="16" r="2.8" fill="currentColor" />
+    </svg>
     <span class="sa-brand__name">hark</span>
+    <span id="hdrDot" class="hark-dot hark-dot--idle" aria-hidden="true" style="margin-top:0"></span>
     <span id="hdrMeta" class="sa-brand__sub">Connecting…</span>
   </div>
   <div class="sa-header__right">
@@ -255,12 +284,15 @@ _INDEX_HTML = """<!doctype html>
   <div class="hark-page">
     <section id="stage" class="hark-stage" aria-label="Voice controls">
       <div class="hark-stage__hero">
-        <canvas id="orb" class="hark-orb" width="408" height="408" style="width:204px;height:204px"></canvas>
+        <div class="hark-orb-stage">
+          <canvas id="orb" class="hark-orb" width="408" height="408" style="width:204px;height:204px"></canvas>
+        </div>
+        <div id="meter" class="hark-meter" aria-hidden="true"></div>
         <div id="phase" class="hark-stage__phase">Ready</div>
         <div id="stageMeta" class="hark-stage__meta">Standalone voice secretary</div>
       </div>
 
-      <div id="caps" class="hark-caps"></div>
+      <div id="caps" class="hark-caps" aria-label="Quick capabilities"></div>
       <div id="errBox" class="hark-error" style="display:none"></div>
 
       <div class="hark-controls">
@@ -305,6 +337,7 @@ _INDEX_HTML = """<!doctype html>
     </section>
   </div>
 </div>
+<div id="toast" class="hark-toast" role="status" aria-live="polite"></div>
 
 <script src="/engine.js"></script>
 <script>
@@ -369,8 +402,48 @@ _INDEX_HTML = """<!doctype html>
   const panelTranscript = $('panelTranscript')
   const panelActivity = $('panelActivity')
   const panelSettings = $('panelSettings')
+  const meterEl = $('meter')
+  const toastEl = $('toast')
+  const faviconEl = $('favicon')
+  const brandCoreEl = $('brandCore')
   const canvas = $('orb')
   const orb = harkCreateOrb()
+
+  // Build 16 live audio meter bars once
+  const meterBars = []
+  for (let i = 0; i < 16; i += 1) {
+    const bar = document.createElement('span')
+    bar.className = 'hark-meter__bar'
+    meterEl.appendChild(bar)
+    meterBars.push(bar)
+  }
+
+  let toastTimer = 0
+  function showToast(msg) {
+    if (!msg) return
+    toastEl.textContent = msg
+    toastEl.className = 'hark-toast hark-toast--show'
+    window.clearTimeout(toastTimer)
+    toastTimer = window.setTimeout(() => { toastEl.className = 'hark-toast' }, 2200)
+  }
+
+  let lastFavState = ''
+  function updateFavicon(mode) {
+    if (mode === lastFavState) return
+    lastFavState = mode
+    const map = {
+      idle:  { ring: '#eef0f4', outer: '#8f97a6', core: '#eef0f4', slash: false, title: 'hark · Voice Secretary' },
+      live:  { ring: '#45b97c', outer: '#45b97c', core: '#45b97c', slash: false, title: '● Live · hark' },
+      muted: { ring: '#d9a441', outer: '#d9a441', core: '#d9a441', slash: true,  title: 'Muted · hark' },
+      error: { ring: '#e56363', outer: '#e56363', core: '#e56363', slash: false, title: '! Error · hark' }
+    }
+    const cfg = map[mode] || map.idle
+    const slash = cfg.slash ? `<line x1="7" y1="7" x2="25" y2="25" stroke="${cfg.core}" stroke-width="2.2" stroke-linecap="round"/>` : ''
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#14161b"/><circle cx="16" cy="16" r="10.5" fill="none" stroke="${cfg.outer}" stroke-width="1.6" stroke-opacity="0.45"/><circle cx="16" cy="16" r="6.5" fill="none" stroke="${cfg.ring}" stroke-width="1.8" stroke-opacity="0.88"/><circle cx="16" cy="16" r="2.8" fill="${cfg.core}"/>${slash}</svg>`
+    faviconEl.href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
+    document.title = cfg.title
+    if (brandCoreEl) brandCoreEl.setAttribute('fill', mode === 'idle' ? 'currentColor' : cfg.core)
+  }
 
   let snap = engine.snapshot()
   let statusData = null
@@ -379,6 +452,7 @@ _INDEX_HTML = """<!doctype html>
   let openSection = 'voice'
   let settingsNote = ''
   let personaDraft = { name: '', style: '' }
+  let pendingPrompt = ''
 
   function isLive(s) {
     return s && (s.phase === 'live' || s.phase === 'connecting' || s.phase === 'reconnecting')
@@ -405,17 +479,23 @@ _INDEX_HTML = """<!doctype html>
     const s = (statusData && statusData.settings) || {}
     const poolKeys = (statusData && statusData.pool && statusData.pool.keys) || 0
     const list = [
-      { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(statusData && statusData.configured) },
-      { label: 'Vision', on: s.screen_look !== false },
-      { label: 'Desktop', on: s.desktop_tools !== false },
-      { label: 'Voice approve', on: Boolean(s.voice_approval) }
+      { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(statusData && statusData.configured), key: '' },
+      { label: 'Vision', on: s.screen_look !== false, key: 'screen_look' },
+      { label: 'Desktop', on: s.desktop_tools !== false, key: 'desktop_tools' },
+      { label: 'Voice approve', on: Boolean(s.voice_approval), key: 'voice_approval' },
+      { label: 'Web', on: s.google_search !== false, key: 'google_search' }
     ]
     capsEl.innerHTML = ''
     for (const c of list) {
-      const span = document.createElement('span')
-      span.className = c.on ? 'hark-cap hark-cap--on' : 'hark-cap'
-      span.innerHTML = `<span class="hark-cap__dot"></span><span>${c.label}</span>`
-      capsEl.appendChild(span)
+      const el = document.createElement(c.key ? 'button' : 'span')
+      el.className = c.on ? 'hark-cap hark-cap--on' : 'hark-cap'
+      el.innerHTML = `<span class="hark-cap__dot"></span><span>${c.label}</span>`
+      if (c.key) {
+        el.type = 'button'
+        el.title = `Toggle ${c.label} (applies next call)`
+        el.onclick = () => void writeSetting({ [c.key]: !c.on }, `${c.label} ${!c.on ? 'on' : 'off'}`)
+      }
+      capsEl.appendChild(el)
     }
   }
 
@@ -437,10 +517,40 @@ _INDEX_HTML = """<!doctype html>
     selModel.disabled = isLive(snap)
   }
 
+  const QUICK_PROMPTS = [
+    'ดูหน้าจอนี้ให้หน่อย',
+    'เปิดเพลงฟังสบายๆ',
+    'อากาศกรุงเทพวันนี้',
+    'เช็กสิ่งที่ก๊อปไว้ให้หน่อย'
+  ]
+
   function renderTranscript() {
     const rows = (snap.transcript || []).slice(-100)
     if (!rows.length) {
-      panelTranscript.innerHTML = '<div class="hark-empty">The conversation appears here as you talk.</div>'
+      panelTranscript.innerHTML = ''
+      const empty = document.createElement('div')
+      empty.className = 'hark-empty'
+      const msg = document.createElement('div')
+      msg.textContent = 'Start a call and speak naturally, or try a quick action below.'
+      const chips = document.createElement('div')
+      chips.className = 'hark-prompts'
+      for (const q of QUICK_PROMPTS) {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = 'hark-prompt'
+        b.textContent = q
+        b.onclick = () => {
+          if (isLive(snap)) {
+            engine.sendText(q)
+          } else {
+            pendingPrompt = q
+            engine.start({ model: selModel.value, voice: selVoice.value, persona: selPersona.value })
+          }
+        }
+        chips.appendChild(b)
+      }
+      empty.append(msg, chips)
+      panelTranscript.appendChild(empty)
       return
     }
     panelTranscript.innerHTML = ''
@@ -496,17 +606,24 @@ _INDEX_HTML = """<!doctype html>
     }
   }
 
-  async function writeSetting(patch) {
+  async function writeSetting(patch, toastLabel) {
     settingsNote = ''
     try {
       await rest('/settings', { method: 'POST', body: patch })
-      settingsNote = 'Saved — applies to the next call.'
+      showToast(toastLabel ? `Saved · ${toastLabel}` : 'Saved · applies next call')
       await refreshStatus()
     } catch (err) {
       settingsNote = harkWriteError(err)
+      showToast(settingsNote)
       renderSettings()
     }
   }
+
+  const PRESETS = [
+    { name: 'Hands-Free', desc: 'Vision, desktop, voice approve', patch: { screen_look: true, desktop_tools: true, voice_approval: true, google_search: true } },
+    { name: 'Coding', desc: 'Files, edits, vision, concise', patch: { file_tools: true, file_edits: true, screen_look: true, persona: 'concise' } },
+    { name: 'Private', desc: 'Voice only, no screen or desktop', patch: { screen_look: false, desktop_tools: false, voice_approval: false } }
+  ]
 
   function renderSettings() {
     panelSettings.innerHTML = ''
@@ -518,6 +635,20 @@ _INDEX_HTML = """<!doctype html>
     const personas = harkSettingsModel(statusData)
     const wrap = document.createElement('div')
     wrap.className = 'hark-settings'
+
+    const presetGrid = document.createElement('div')
+    presetGrid.className = 'hark-presets'
+    for (const p of PRESETS) {
+      const pb = document.createElement('button')
+      pb.type = 'button'
+      pb.className = 'hark-preset'
+      pb.innerHTML = `<span class="hark-preset__name"></span><span class="hark-preset__desc"></span>`
+      pb.querySelector('.hark-preset__name').textContent = p.name
+      pb.querySelector('.hark-preset__desc').textContent = p.desc
+      pb.onclick = () => void writeSetting(p.patch, `${p.name} preset`)
+      presetGrid.appendChild(pb)
+    }
+    wrap.appendChild(presetGrid)
 
     for (const sec of model.sections) {
       const isOpen = openSection === sec.id
@@ -648,8 +779,15 @@ _INDEX_HTML = """<!doctype html>
 
   function render() {
     const live = isLive(snap)
-    stageEl.className = live ? 'hark-stage hark-stage--live' : 'hark-stage'
+    const err = snap.phase === 'error'
+    stageEl.className = ['hark-stage', live ? 'hark-stage--live' : '', live && snap.muted ? 'hark-stage--muted' : '', err ? 'hark-stage--error' : ''].filter(Boolean).join(' ')
     hdrDot.className = live ? (snap.muted ? 'hark-dot hark-dot--muted' : 'hark-dot') : 'hark-dot hark-dot--idle'
+    updateFavicon(err ? 'error' : live ? (snap.muted ? 'muted' : 'live') : 'idle')
+    if (snap.phase === 'live' && pendingPrompt) {
+      const q = pendingPrompt
+      pendingPrompt = ''
+      window.setTimeout(() => engine.sendText(q), 350)
+    }
     phaseEl.textContent = harkPhaseLabel(snap)
     stageMeta.textContent = live
       ? `${snap.model} · ${snap.voice} · ${snap.personaLabel || snap.persona} · ${formatElapsed(snap.startedAt)}`
@@ -729,10 +867,21 @@ _INDEX_HTML = """<!doctype html>
     }
   }, 1000)
 
-  // Orb animation loop
-  function tick() {
+  // Orb + live audio meter animation loop
+  function tick(now) {
     const g = canvas.getContext('2d')
-    orb.draw(g, canvas.width, snap)
+    const lv = (engine.levels && engine.levels()) || { input: 0, output: 0 }
+    const vis = (engine.visual && engine.visual()) || {}
+    orb.draw(g, canvas.width, Object.assign({}, snap, lv, vis))
+    const energy = isLive(snap) ? Math.max(lv.input || 0, lv.output || 0) : 0
+    const t = (now || 0) * 0.006
+    for (let i = 0; i < meterBars.length; i += 1) {
+      const dist = Math.abs(i - 7.5) / 7.5
+      const shape = 1 - dist * 0.65
+      const wave = 0.55 + 0.45 * Math.sin(t + i * 0.7)
+      const h = energy > 0.01 ? Math.max(4, Math.min(18, Math.round(4 + energy * 14 * shape * wave))) : 4
+      meterBars[i].style.height = h + 'px'
+    }
     requestAnimationFrame(tick)
   }
   requestAnimationFrame(tick)
@@ -806,6 +955,10 @@ def create_app() -> FastAPI:
     async def style_css() -> PlainTextResponse:
         return PlainTextResponse(_style_source(), media_type="text/css; charset=utf-8")
 
+    @app.get("/favicon.svg")
+    async def favicon_svg() -> PlainTextResponse:
+        return PlainTextResponse(_FAVICON_SVG, media_type="image/svg+xml; charset=utf-8")
+
     @app.get("/api/plugins/hark/commands")
     async def get_commands(since: int = 0) -> dict:
         seq, items = COMMAND_BUS.poll(since)
@@ -865,6 +1018,9 @@ def _run_stdlib_server(host: str, port: int) -> None:
                 return
             if method == "GET" and path == "/style.css":
                 self._send(200, _style_source().encode("utf-8"), "text/css; charset=utf-8")
+                return
+            if method == "GET" and path == "/favicon.svg":
+                self._send(200, _FAVICON_SVG.encode("utf-8"), "image/svg+xml; charset=utf-8")
                 return
             prefix = "/api/plugins/hark"
             if not path.startswith(prefix):

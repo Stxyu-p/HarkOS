@@ -4046,7 +4046,18 @@
       h('span', null, label),
       h('span', { className: 'hark-set__chev' }, openId === id ? '\u25be' : '\u25b8'))
 
+    const PRESETS = [
+      { name: 'Hands-Free', desc: 'Vision, desktop, voice approve', patch: { screen_look: true, desktop_tools: true, voice_approval: true, google_search: true } },
+      { name: 'Coding', desc: 'Files, edits, vision, concise', patch: { file_tools: true, file_edits: true, screen_look: true, persona: 'concise' } },
+      { name: 'Private', desc: 'Voice only, no screen or desktop', patch: { screen_look: false, desktop_tools: false, voice_approval: false } }
+    ]
+
     return h('div', { className: 'hark-settings' },
+      h('div', { className: 'hark-presets' },
+        PRESETS.map(p => h('button', {
+          key: p.name, className: 'hark-preset', type: 'button', disabled: !model.ready,
+          onClick: () => void write(p.patch)
+        }, h('span', { className: 'hark-preset__name' }, p.name), h('span', { className: 'hark-preset__desc' }, p.desc)))),
       model.stale ? h('div', { className: 'hark-error hark-small' }, 'Restart the gateway once to load this screen.') : null,
       model.sections.map(section => h('div', { className: openId === section.id ? 'hark-set hark-set--open' : 'hark-set', key: section.id },
         title(section.id, section.title, section.fields.length),
@@ -4120,12 +4131,24 @@
     const voice = choice.voice || call.voice || settings.voice || 'Laomedeia'
     const persona = choice.persona || call.persona || settings.persona || 'hermes'
     const poolKeys = (status && status.pool && status.pool.keys) || 0
+    const toggleSetting = (key, cur) => {
+      void rest('/settings', { method: 'POST', body: { [key]: !cur } })
+        .then(() => reload())
+        .catch(() => undefined)
+    }
     const caps = [
-      { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(status && status.configured) },
-      { label: 'Vision', on: settings.screen_look !== false },
-      { label: 'Desktop', on: settings.desktop_tools !== false },
-      { label: 'Voice approve', on: Boolean(settings.voice_approval) }
+      { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(status && status.configured), key: '' },
+      { label: 'Vision', on: settings.screen_look !== false, key: 'screen_look' },
+      { label: 'Desktop', on: settings.desktop_tools !== false, key: 'desktop_tools' },
+      { label: 'Voice approve', on: Boolean(settings.voice_approval), key: 'voice_approval' },
+      { label: 'Web', on: settings.google_search !== false, key: 'google_search' }
     ]
+    const stageClass = [
+      'hark-stage',
+      live ? 'hark-stage--live' : '',
+      live && call.muted ? 'hark-stage--muted' : '',
+      call.phase === 'error' ? 'hark-stage--error' : ''
+    ].filter(Boolean).join(' ')
     const modelOptions = models.length ? models.map(m => ({ id: m.id, label: m.label })) : [{ id: model, label: model }]
     if (!modelOptions.some(o => o.id === model)) modelOptions.unshift({ id: model, label: model })
     const voiceOptions = ((status && status.voices) || [voice]).map(v => ({ id: v, label: v }))
@@ -4137,18 +4160,25 @@
       { className: 'hark-page' },
       h(
         'section',
-        { className: live ? 'hark-stage hark-stage--live' : 'hark-stage' },
+        { className: stageClass },
         h(
           'div',
           { className: 'hark-stage__hero' },
-          h(Orb, { phase: call.phase, size: 204 }),
+          h('div', { className: 'hark-orb-stage' }, h(Orb, { phase: call.phase, size: 204 })),
           h('div', { className: 'hark-stage__phase' }, harkPhaseLabel(call)),
           h('div', { className: 'hark-stage__meta' }, live ? h('span', null, `${call.model} · ${call.voice} · ${call.personaLabel} · `, h(Elapsed, { since: call.startedAt })) : 'Full-duplex voice with your Hermes agent')
         ),
         h(
           'div',
           { className: 'hark-caps' },
-          caps.map(c => h('span', { className: c.on ? 'hark-cap hark-cap--on' : 'hark-cap', key: c.label }, h('span', { className: 'hark-cap__dot' }), h('span', null, c.label)))
+          caps.map(c =>
+            c.key
+              ? h('button', {
+                  className: c.on ? 'hark-cap hark-cap--on' : 'hark-cap', key: c.label, type: 'button',
+                  title: `Toggle ${c.label} (applies next call)`, onClick: () => toggleSetting(c.key, c.on)
+                }, h('span', { className: 'hark-cap__dot' }), h('span', null, c.label))
+              : h('span', { className: c.on ? 'hark-cap hark-cap--on' : 'hark-cap', key: c.label }, h('span', { className: 'hark-cap__dot' }), h('span', null, c.label))
+          )
         ),
         call.phase === 'error' ? h('div', { className: 'hark-error' }, call.error) : null,
         status && status.ok === false ? h('div', { className: 'hark-error' }, status.error || 'The hark backend is not reachable. Is the plugin enabled?') : null,

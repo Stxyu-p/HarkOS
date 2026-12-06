@@ -60,6 +60,7 @@
   border: 1px solid var(--gl-line);
   border-radius: 12px;
   background: var(--gl-surface);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   min-height: 0;
   overflow: auto;
 }
@@ -70,6 +71,75 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+}
+
+/* Ambient halo strictly scoped behind the Orb */
+.hark-orb-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+}
+
+.hark-orb-stage::before {
+  content: '';
+  position: absolute;
+  inset: -14px;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--gl-accent) 10%, transparent) 0%, transparent 68%);
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity 280ms ease, background 280ms ease, transform 280ms ease;
+}
+
+.hark-stage--live .hark-orb-stage::before {
+  background: radial-gradient(circle, color-mix(in srgb, var(--gl-green) 22%, transparent) 0%, transparent 70%);
+  opacity: 0.9;
+  transform: scale(1.04);
+}
+
+.hark-stage--muted .hark-orb-stage::before {
+  background: radial-gradient(circle, color-mix(in srgb, var(--gl-yellow) 18%, transparent) 0%, transparent 70%);
+  opacity: 0.7;
+}
+
+.hark-stage--error .hark-orb-stage::before {
+  background: radial-gradient(circle, color-mix(in srgb, var(--gl-red) 22%, transparent) 0%, transparent 70%);
+  opacity: 0.85;
+}
+
+/* Compact 16-bar live audio level meter */
+.hark-meter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 8px;
+  opacity: 0.35;
+  transition: opacity 200ms ease;
+}
+
+.hark-stage--live .hark-meter {
+  opacity: 1;
+}
+
+.hark-meter__bar {
+  width: 2px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--gl-dim);
+  transition: height 70ms linear, background-color 150ms ease;
+}
+
+.hark-stage--live .hark-meter__bar {
+  background: var(--gl-green);
+}
+
+.hark-stage--muted .hark-meter__bar {
+  background: var(--gl-yellow);
+  opacity: 0.5;
 }
 
 .hark-stage__phase {
@@ -101,7 +171,7 @@
   width: 100%;
 }
 
-/* Quiet capability strip (model pool, vision, voice approval) */
+/* Interactive capability pills (click to toggle Vision / Desktop / Voice approve / Web) */
 .hark-caps {
   display: flex;
   flex-wrap: wrap;
@@ -115,18 +185,38 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 8px;
-  border-radius: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
   border: 1px solid var(--gl-line);
   background: transparent;
   color: var(--gl-dim);
+  font: inherit;
   font-size: 11px;
-  line-height: 1.6;
+  font-weight: 500;
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+button.hark-cap {
+  cursor: pointer;
+}
+
+button.hark-cap:hover {
+  background: var(--gl-soft);
+  border-color: color-mix(in srgb, var(--gl-text) 22%, transparent);
+  color: var(--gl-text);
+}
+
+button.hark-cap:focus-visible {
+  outline: 2px solid var(--gl-accent);
+  outline-offset: 2px;
 }
 
 .hark-cap--on {
-  color: var(--gl-secondary);
+  color: var(--gl-text);
+  background: color-mix(in srgb, var(--gl-green) 9%, transparent);
+  border-color: color-mix(in srgb, var(--gl-green) 32%, transparent);
 }
 
 .hark-cap__dot {
@@ -134,13 +224,14 @@
   height: 6px;
   border-radius: 50%;
   background: var(--gl-dim);
-  opacity: 0.45;
+  opacity: 0.4;
   flex: none;
+  transition: background-color 150ms ease, opacity 150ms ease;
 }
 
 .hark-cap--on .hark-cap__dot {
   background: var(--gl-green);
-  opacity: 0.9;
+  opacity: 1;
 }
 
 /* Keycap signature detail */
@@ -280,6 +371,7 @@
   border: 1px solid var(--gl-line);
   border-radius: 12px;
   background: var(--gl-surface);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   overflow: hidden;
 }
 
@@ -335,10 +427,127 @@
 }
 
 .hark-empty {
-  padding: 40px 16px;
+  padding: 40px 20px;
   color: var(--gl-dim);
   text-align: center;
   font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  margin: auto 0;
+}
+
+.hark-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 440px;
+}
+
+.hark-prompt {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-bg);
+  color: var(--gl-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.hark-prompt:hover {
+  color: var(--gl-text);
+  border-color: color-mix(in srgb, var(--gl-text) 26%, transparent);
+  background: var(--gl-soft);
+  transform: translateY(-1px);
+}
+
+.hark-prompt:focus-visible {
+  outline: 2px solid var(--gl-accent);
+  outline-offset: 2px;
+}
+
+/* One-click mode presets in Settings */
+.hark-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 520px) {
+  .hark-presets { grid-template-columns: 1fr; }
+}
+
+.hark-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-bg);
+  color: var(--gl-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.hark-preset:hover {
+  background: var(--gl-soft);
+  border-color: color-mix(in srgb, var(--gl-text) 24%, transparent);
+}
+
+.hark-preset:focus-visible {
+  outline: 2px solid var(--gl-accent);
+  outline-offset: 2px;
+}
+
+.hark-preset__name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--gl-text);
+}
+
+.hark-preset__desc {
+  font-size: 11px;
+  color: var(--gl-dim);
+  line-height: 1.35;
+}
+
+/* Floating save toast */
+.hark-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-surface);
+  color: var(--gl-text);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.hark-toast--show {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 /* ── transcript (sentence case, editorial rhythm) ──────────────────────────────────────────── */
@@ -742,21 +951,61 @@
   flex: none;
 }
 
+/* Tactile pill toggle switch (replaces raw browser checkboxes in both Plugin and Standalone) */
 .hark-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
-  min-height: 32px;
+  min-height: 36px;
   font-size: 13px;
 }
 
 .hark-row > input[type='checkbox'] {
-  margin-top: 3px;
-  width: 16px;
-  height: 16px;
-  accent-color: var(--gl-accent);
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  order: 2;
+  margin: 0 0 0 auto;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-soft);
   cursor: pointer;
   flex: none;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.hark-row > input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--gl-dim);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+}
+
+.hark-row > input[type='checkbox']:checked {
+  background: var(--gl-green);
+  border-color: transparent;
+}
+
+.hark-row > input[type='checkbox']:checked::after {
+  transform: translateX(16px);
+  background: #ffffff;
+}
+
+.hark-row > input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--gl-accent);
+  outline-offset: 2px;
+}
+
+.hark-row > input[type='checkbox'][disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .hark-row--stack {
@@ -809,7 +1058,13 @@
   .hark-input,
   .hark-thread--open,
   .hark-link,
-  .hark-set__title {
+  .hark-set__title,
+  .hark-orb-stage::before,
+  .hark-meter__bar,
+  .hark-row > input[type='checkbox'],
+  .hark-row > input[type='checkbox']::after,
+  .hark-prompt,
+  .hark-toast {
     transition: none !important;
   }
 }

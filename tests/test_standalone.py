@@ -64,6 +64,9 @@ def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch):
     r_css = client.get("/style.css")
     assert r_css.status_code == 200 and ".hark-page" in r_css.text
 
+    r_fav = client.get("/favicon.svg")
+    assert r_fav.status_code == 200 and "<svg" in r_fav.text
+
     r_js = client.get("/engine.js")
     assert r_js.status_code == 200 and "createGeminiLiveEngine" in r_js.text
 

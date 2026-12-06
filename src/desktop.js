@@ -754,9 +754,28 @@ function SettingsPanel({ status, onChanged }) {
     children: [jsx('span', { children: label }), jsx('span', { className: 'hark-set__chev', children: openId === id ? '\u25be' : '\u25b8' })]
   })
 
+  const PRESETS = [
+    { name: 'Hands-Free', desc: 'Vision, desktop, voice approve', patch: { screen_look: true, desktop_tools: true, voice_approval: true, google_search: true } },
+    { name: 'Coding', desc: 'Files, edits, vision, concise', patch: { file_tools: true, file_edits: true, screen_look: true, persona: 'concise' } },
+    { name: 'Private', desc: 'Voice only, no screen or desktop', patch: { screen_look: false, desktop_tools: false, voice_approval: false } }
+  ]
+
   return jsxs('div', {
     className: 'hark-settings',
     children: [
+      jsx('div', {
+        className: 'hark-presets',
+        children: PRESETS.map(p => jsxs('button', {
+          className: 'hark-preset',
+          type: 'button',
+          disabled: !model.ready,
+          onClick: () => void write(p.patch),
+          children: [
+            jsx('span', { className: 'hark-preset__name', children: p.name }),
+            jsx('span', { className: 'hark-preset__desc', children: p.desc })
+          ]
+        }, p.name))
+      }),
       model.stale
         ? jsx('div', { className: 'hark-error hark-small', children: 'Restart the gateway once to load this screen.' })
         : null,
@@ -843,12 +862,24 @@ function ConsolePage() {
   const voice = choice.voice || (call && call.voice) || settings.voice || 'Laomedeia'
   const persona = choice.persona || (call && call.persona) || settings.persona || 'hermes'
   const poolKeys = (status && status.pool && status.pool.keys) || 0
+  const toggleSetting = (key, cur) => {
+    void rest('/settings', { method: 'POST', body: { [key]: !cur } })
+      .then(() => refreshStatus())
+      .catch(() => undefined)
+  }
   const caps = [
-    { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(status && status.configured) },
-    { label: 'Vision', on: settings.screen_look !== false },
-    { label: 'Desktop', on: settings.desktop_tools !== false },
-    { label: 'Voice approve', on: Boolean(settings.voice_approval) }
+    { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(status && status.configured), key: '' },
+    { label: 'Vision', on: settings.screen_look !== false, key: 'screen_look' },
+    { label: 'Desktop', on: settings.desktop_tools !== false, key: 'desktop_tools' },
+    { label: 'Voice approve', on: Boolean(settings.voice_approval), key: 'voice_approval' },
+    { label: 'Web', on: settings.google_search !== false, key: 'google_search' }
   ]
+  const stageClass = [
+    'hark-stage',
+    live ? 'hark-stage--live' : '',
+    live && call && call.muted ? 'hark-stage--muted' : '',
+    call && call.phase === 'error' ? 'hark-stage--error' : ''
+  ].filter(Boolean).join(' ')
   const modelOptions = models.length ? models.map(m => ({ id: m.id, label: m.label })) : [{ id: model, label: model }]
   if (!modelOptions.some(o => o.id === model)) {
     modelOptions.unshift({ id: model, label: model })
@@ -863,12 +894,12 @@ function ConsolePage() {
     className: 'hark-page',
     children: [
       jsxs('section', {
-        className: live ? 'hark-stage hark-stage--live' : 'hark-stage',
+        className: stageClass,
         children: [
           jsxs('div', {
             className: 'hark-stage__hero',
             children: [
-              jsx(Orb, { size: 204 }),
+              jsx('div', { className: 'hark-orb-stage', children: jsx(Orb, { size: 204 }) }),
               jsx('div', { className: 'hark-stage__phase', children: harkPhaseLabel(call) }),
               jsx('div', {
                 className: 'hark-stage__meta',
@@ -879,10 +910,18 @@ function ConsolePage() {
           jsx('div', {
             className: 'hark-caps',
             children: caps.map(c =>
-              jsxs('span', {
-                className: c.on ? 'hark-cap hark-cap--on' : 'hark-cap',
-                children: [jsx('span', { className: 'hark-cap__dot' }), jsx('span', { children: c.label })]
-              }, c.label)
+              c.key
+                ? jsxs('button', {
+                    className: c.on ? 'hark-cap hark-cap--on' : 'hark-cap',
+                    type: 'button',
+                    title: `Toggle ${c.label} (applies next call)`,
+                    onClick: () => toggleSetting(c.key, c.on),
+                    children: [jsx('span', { className: 'hark-cap__dot' }), jsx('span', { children: c.label })]
+                  }, c.label)
+                : jsxs('span', {
+                    className: c.on ? 'hark-cap hark-cap--on' : 'hark-cap',
+                    children: [jsx('span', { className: 'hark-cap__dot' }), jsx('span', { children: c.label })]
+                  }, c.label)
             )
           }),
           call && call.phase === 'error' ? jsx('div', { className: 'hark-error', children: call.error }) : null,
