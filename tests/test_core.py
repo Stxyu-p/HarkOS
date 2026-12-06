@@ -39,7 +39,7 @@ def test_session_locks_setup_and_never_returns_the_key(home, core, monkeypatch):
     mint = calls[-1]
     assert mint["key"] == "sk-test-123" and mint["body"]["uses"] == 1
     setup = mint["body"]["bidiGenerateContentSetup"]
-    assert setup["model"] == "models/gemini-3.8-live"
+    assert setup["model"] == "models/gemini-4-live"
     assert setup["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Kore"
     names = {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
     assert {"ask_hermes", "list_threads", "message_thread", "recall_memory", "end_call"} <= names

@@ -67,7 +67,7 @@ WS_URL = ("wss://generativelanguage.googleapis.com/ws/"
 # Gemini for chat does not paste the same key twice.
 KEY_ENV_NAMES = ("GEMINI_LIVE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
 
-DEFAULT_MODEL = "gemini-3.8-live"
+DEFAULT_MODEL = "gemini-4-live"
 DEFAULT_VOICE = "Laomedeia"
 # Prebuilt Live voices (Gemini speech config). Free text stays allowed for new voices.
 VOICES = (

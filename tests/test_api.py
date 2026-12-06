@@ -51,7 +51,7 @@ def test_log_survives_a_broken_payload(home):
 
 def test_status_without_key(home):
     body = _client().get("/api/plugins/hark/status").json()
-    assert body["configured"] is False and body["model"] == "gemini-3.8-live"
+    assert body["configured"] is False and body["model"] == "gemini-4-live"
     assert {p["id"] for p in body["personas"]} >= {"hermes", "concise"}
 
 

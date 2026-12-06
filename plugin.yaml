@@ -24,9 +24,9 @@ config_schema:
     description: "From aistudio.google.com/apikey. Optional if GEMINI_API_KEY or GOOGLE_API_KEY is already set for this profile."
   model:
     type: str
-    default: gemini-3.8-live
+    default: gemini-4-live
     label: "Live model"
-    description: "Any Gemini Live model id your key can use (gemini-3.8-live, gemini-3.8-live-extended-thinking, gemini-2.5-flash-native-audio-latest, ...). The call screen lists them."
+    description: "Any Gemini Live model id your key can use (gemini-4-live, gemini-3.8-live, gemini-3.8-live-extended-thinking, gemini-2.5-flash-native-audio-latest, ...). The call screen lists them."
   voice:
     type: str
     default: Laomedeia
