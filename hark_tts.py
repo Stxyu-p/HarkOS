@@ -22,6 +22,12 @@ import threading
 from typing import Any, Optional
 
 _THAI_RE = re.compile(r"[\u0E00-\u0E7F]")
+_MIN_AUDIO_BYTES = 1024
+_EDGE_ATTEMPTS = 3
+_EDGE_TIMEOUT = 45
+# Windows SAPI language ids (Attributes\Language is hex, no 0x prefix).
+_TH_LANG = "41e"
+_EN_LANGS = {"409", "809", "c09", "1009"}
 
 
 def _detect_engine() -> str:
@@ -42,6 +48,68 @@ def _pick_edge_voice(text: str, requested: str = "") -> str:
     return "th-TH-PremwadeeNeural" if _THAI_RE.search(text) else "en-US-AriaNeural"
 
 
+def _sapi_languages() -> set[str]:
+    found: set[str] = set()
+    if os.name != "nt":
+        return found
+    try:
+        import winreg
+
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Speech\Voices\Tokens")
+    except OSError:
+        return found
+    try:
+        for index in range(winreg.QueryInfoKey(root)[0]):
+            name = winreg.EnumKey(root, index)
+            try:
+                with winreg.OpenKey(root, name + r"\Attributes") as attrs:
+                    found.add(str(winreg.QueryValueEx(attrs, "Language")[0]).strip().lower())
+            except OSError:
+                continue
+    finally:
+        root.Close()
+    return found
+
+
+def _sapi_supports(text: str) -> bool:
+    """True only when an installed SAPI voice speaks the text's language."""
+    languages = _sapi_languages()
+    return bool(languages & {_TH_LANG}) if _THAI_RE.search(text) else bool(languages & _EN_LANGS)
+
+
+def _edge_tts_to_file(voice: str, txt_file: Path, mp3: Path, *,
+                      attempts: int = _EDGE_ATTEMPTS, timeout: int = _EDGE_TIMEOUT) -> tuple[bool, str]:
+    """Synthesise speech, retrying transient service drops. Returns (ok, last_error)."""
+    last = "no attempt made"
+    for _ in range(attempts):
+        try:
+            done = subprocess.run(
+                ["edge-tts", "--voice", voice, "--file", str(txt_file), "--write-media", str(mp3)],
+                capture_output=True, text=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            last = f"timed out after {timeout}s"
+            continue
+        except OSError as exc:
+            return False, f"could not start: {exc}"
+        size = mp3.stat().st_size if mp3.exists() else 0
+        if done.returncode == 0 and size >= _MIN_AUDIO_BYTES:
+            return True, ""
+        lines = (done.stderr or done.stdout or "").strip().splitlines()
+        last = (lines[-1] if lines else f"exit {done.returncode} with {size} bytes of audio")[:300]
+        try:
+            mp3.unlink()
+        except OSError:
+            pass
+    return False, last
+
+
+def _play(cmd: list[str]) -> subprocess.Popen:
+    return subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
 class LocalSpeaker:
     """Thread-safe managed background TTS player."""
 
@@ -51,10 +119,22 @@ class LocalSpeaker:
         self._tmp_dir: Optional[Path] = None
         self._engine: str = "none"
 
+    def _alive(self) -> bool:
+        proc = self._proc
+        if proc is None:
+            return False
+        poll = getattr(proc, "poll", None)
+        if poll is None:
+            return False
+        try:
+            return poll() is None
+        except Exception:
+            return False
+
     def _cleanup_locked(self) -> None:
         if self._proc is not None:
             try:
-                if self._proc.poll() is None:
+                if self._alive():
                     self._proc.terminate()
                     try:
                         self._proc.wait(timeout=1.5)
@@ -69,17 +149,18 @@ class LocalSpeaker:
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
-            was_speaking = self._proc is not None and self._proc.poll() is None
+            was_speaking = self._alive()
             self._cleanup_locked()
         return {"status": "stopped" if was_speaking else "idle"}
 
     def status(self) -> dict[str, Any]:
         with self._lock:
-            speaking = self._proc is not None and self._proc.poll() is None
+            speaking = self._alive()
             engine = self._engine if speaking else _detect_engine()
         return {"speaking": speaking, "engine": engine}
 
-    def speak(self, text: str, *, voice: str = "", rate: int = 0) -> dict[str, Any]:
+    def speak(self, text: str, *, voice: str = "", rate: int = 0,
+              attempts: int = _EDGE_ATTEMPTS, timeout: int = _EDGE_TIMEOUT) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", str(text or "")).strip()[:8000]
         if not clean:
             return {"error": "Nothing to speak."}
@@ -87,31 +168,37 @@ class LocalSpeaker:
         if engine == "none":
             return {"error": "No local TTS engine available on this machine."}
 
+        thai = bool(_THAI_RE.search(clean))
+        problems: list[str] = []
         with self._lock:
             self._cleanup_locked()
-            self._engine = engine
             tmp = Path(tempfile.mkdtemp(prefix="hark-tts-"))
             self._tmp_dir = tmp
             txt_file = tmp / "speech.txt"
             txt_file.write_text(clean, encoding="utf-8")
 
-            try:
-                if engine == "edge-tts":
-                    mp3 = tmp / "speech.mp3"
-                    v = _pick_edge_voice(clean, voice)
+            if engine == "edge-tts":
+                mp3 = tmp / "speech.mp3"
+                ok, why = _edge_tts_to_file(_pick_edge_voice(clean, voice), txt_file, mp3,
+                                            attempts=attempts, timeout=timeout)
+                if ok:
                     player = shutil.which("mpv") or shutil.which("ffplay")
-                    play_cmd = [player, "--no-video", "--really-quiet", str(mp3)] if Path(player).name.lower().startswith("mpv") else [player, "-nodisp", "-autoexit", "-loglevel", "quiet", str(mp3)]
-                    # Generate then play inside a lightweight Python wrapper subprocess so stop() kills both.
-                    runner = (
-                        "import subprocess, sys; "
-                        f"subprocess.run(['edge-tts', '--voice', {v!r}, '--file', {str(txt_file)!r}, '--write-media', {str(mp3)!r}], check=True); "
-                        f"subprocess.run({play_cmd!r}, check=False)"
-                    )
-                    self._proc = subprocess.Popen(
-                        [sys.executable, "-c", runner],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    )
-                elif engine == "windows-sapi":
+                    if Path(player).name.lower().startswith("mpv"):
+                        cmd = [player, "--no-video", "--really-quiet", str(mp3)]
+                    else:
+                        cmd = [player, "-nodisp", "-autoexit", "-loglevel", "error", str(mp3)]
+                    try:
+                        self._proc = _play(cmd)
+                    except OSError as exc:
+                        problems.append(f"player: could not start {Path(player).name}: {exc}")
+                    else:
+                        self._engine = "edge-tts"
+                        return {"status": "speaking_local", "engine": "edge-tts", "chars": len(clean)}
+                else:
+                    problems.append(f"edge-tts: {why}")
+
+            if os.name == "nt":
+                if _sapi_supports(clean):
                     clamped_rate = max(-5, min(int(rate), 5))
                     ps_script = (
                         "Add-Type -AssemblyName System.Speech; "
@@ -120,26 +207,38 @@ class LocalSpeaker:
                         f"$t = [System.IO.File]::ReadAllText('{str(txt_file).replace(chr(92), '/')}', [System.Text.Encoding]::UTF8); "
                         "$s.Speak($t)"
                     )
-                    self._proc = subprocess.Popen(
-                        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    )
-                elif engine == "macos-say":
-                    self._proc = subprocess.Popen(
-                        ["say", "-f", str(txt_file)],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    )
+                    try:
+                        self._proc = _play(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script])
+                    except OSError as exc:
+                        problems.append(f"windows-sapi: could not start: {exc}")
+                    else:
+                        self._engine = "windows-sapi"
+                        return {"status": "speaking_local", "engine": "windows-sapi", "chars": len(clean)}
                 else:
-                    exe = shutil.which("espeak-ng") or shutil.which("espeak")
-                    self._proc = subprocess.Popen(
-                        [exe, "-f", str(txt_file)],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    )
-            except Exception as exc:
-                self._cleanup_locked()
-                return {"error": f"Local TTS failed: {exc}"}
+                    problems.append(f"windows-sapi: no {'Thai' if thai else 'English'} voice installed")
+            elif sys.platform == "darwin" and shutil.which("say"):
+                try:
+                    self._proc = _play(["say", "-f", str(txt_file)])
+                except OSError as exc:
+                    problems.append(f"say: could not start: {exc}")
+                else:
+                    self._engine = "macos-say"
+                    return {"status": "speaking_local", "engine": "macos-say", "chars": len(clean)}
+            else:
+                exe = shutil.which("espeak-ng") or shutil.which("espeak")
+                if exe:
+                    try:
+                        self._proc = _play([exe, "-f", str(txt_file)])
+                    except OSError as exc:
+                        problems.append(f"espeak: could not start: {exc}")
+                    else:
+                        self._engine = "espeak"
+                        return {"status": "speaking_local", "engine": "espeak", "chars": len(clean)}
+                else:
+                    problems.append("espeak: not installed")
 
-        return {"status": "speaking_local", "engine": engine, "chars": len(clean)}
+            self._cleanup_locked()
+        return {"error": "Local TTS produced no audio. " + " | ".join(problems)}
 
 
 SPEAKER = LocalSpeaker()

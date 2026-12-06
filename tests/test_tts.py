@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 
 def test_tts_voice_selection_picks_thai_or_english(core):
     tts = core._tts()
@@ -34,3 +36,48 @@ def test_read_aloud_local_tts_offload_and_stop(home, core, monkeypatch):
     # action='stop' halts local TTS immediately
     st = core.run_server_tool("read_aloud", {"action": "stop"})
     assert st["status"] == "stopped" and stopped == [True]
+
+
+def test_empty_audio_is_reported_not_reported_as_speaking(core, monkeypatch):
+    """edge-tts exits 0 but writes a 0-byte file: the silence must surface as an error."""
+    tts = core._tts()
+    monkeypatch.setattr(tts, "_detect_engine", lambda: "edge-tts")
+    monkeypatch.setattr(tts, "_sapi_supports", lambda text: False)
+    monkeypatch.setattr(tts.shutil, "which", lambda name: "/usr/bin/ffplay" if name == "ffplay" else None)
+
+    def fake_run(cmd, **kw):
+        target = cmd[cmd.index("--write-media") + 1]
+        open(target, "wb").close()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(tts.subprocess, "run", fake_run)
+    result = tts.SPEAKER.speak("hello there")
+    assert "error" in result, result
+    assert "edge-tts" in result["error"]
+    assert tts.SPEAKER.status()["speaking"] is False
+
+
+def test_edge_tts_retries_then_reports_success(core, monkeypatch):
+    """A transient service drop must be retried, not reported as a dead engine."""
+    tts = core._tts()
+    monkeypatch.setattr(tts, "_detect_engine", lambda: "edge-tts")
+    monkeypatch.setattr(tts.shutil, "which", lambda name: "/usr/bin/ffplay" if name == "ffplay" else None)
+    monkeypatch.setattr(tts, "_play", lambda cmd: subprocess.CompletedProcess(cmd, 0, "", ""))
+
+    calls = {"n": 0}
+
+    def fake_run(cmd, **kw):
+        calls["n"] += 1
+        target = cmd[cmd.index("--write-media") + 1]
+        if calls["n"] == 1:
+            open(target, "wb").close()
+            return subprocess.CompletedProcess(cmd, 1, "", "ConnectionClosedBeforeAudio close 1006")
+        with open(target, "wb") as fh:
+            fh.write(b"x" * 4096)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(tts.subprocess, "run", fake_run)
+    result = tts.SPEAKER.speak("hello there")
+    assert result["status"] == "speaking_local", result
+    assert calls["n"] == 2
+    tts.SPEAKER.stop()
