@@ -955,6 +955,10 @@ def _mcp():
     return _load_sibling("hermes_hark_mcp", "hark_mcp.py")
 
 
+def _tts():
+    return _load_sibling("hermes_hark_tts", "hark_tts.py")
+
+
 def _tools():
     mod = _load_sibling("hermes_hark_tools", "hark_tools.py")
     mod.register_core_tools(sys.modules[__name__])

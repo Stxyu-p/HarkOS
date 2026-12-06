@@ -680,6 +680,10 @@ def read_aloud(
     source = str(args.get("source") or "").strip()
     action = str(args.get("action") or ("start" if source else "next")).strip().lower()
     mode = str(args.get("mode") or "verbatim").strip().lower()
+    speak = str(args.get("speak") or "voice").strip().lower()
+    if action == "stop":
+        core = _core()
+        return core._tts().SPEAKER.stop() if core is not None else {"status": "idle"}
     if action == "list":
         bm = _load_bookmarks()
         return {
@@ -692,11 +696,13 @@ def read_aloud(
             "files": _list_readable_files(project_root),
         }
 
+    max_chunk = 6000 if speak == "local" else 3000
+    default_chunk = 3500 if speak == "local" else _READER_DEFAULT_CHARS
     try:
-        chunk_chars = int(args.get("chars") or _READER_DEFAULT_CHARS)
+        chunk_chars = int(args.get("chars") or default_chunk)
     except (TypeError, ValueError):
-        chunk_chars = _READER_DEFAULT_CHARS
-    chunk_chars = max(300, min(chunk_chars, 3000))
+        chunk_chars = default_chunk
+    chunk_chars = max(300, min(chunk_chars, max_chunk))
 
     if source and action in ("start", "next", "resume"):
         if source.lower() == "clipboard":
@@ -727,6 +733,20 @@ def read_aloud(
             _READER_STATE[scope] = book
         if source.lower() != "clipboard":
             _save_bookmark(source, title, start_idx, len(chunks), chunk_chars)
+        if speak == "local":
+            tts_res = _core()._tts().SPEAKER.speak(chunks[start_idx])
+            if "error" in tts_res:
+                return tts_res
+            return {
+                "status": "speaking_local",
+                "engine": tts_res.get("engine", ""),
+                "title": title,
+                "mode": mode,
+                "chunk": start_idx + 1,
+                "total_chunks": len(chunks),
+                "has_more": start_idx + 1 < len(chunks),
+                "note": "Local TTS is reading this passage aloud on the computer. Confirm in a few words; do not read the passage yourself.",
+            }
         return {
             "status": "reading",
             "title": title,
@@ -803,6 +823,19 @@ def read_aloud(
 
     if src_name.lower() != "clipboard":
         _save_bookmark(src_name, title, idx, total, c_size)
+    if speak == "local":
+        tts_res = _core()._tts().SPEAKER.speak(text)
+        if "error" in tts_res:
+            return tts_res
+        return {
+            "status": "speaking_local",
+            "engine": tts_res.get("engine", ""),
+            "title": title,
+            "chunk": idx + 1,
+            "total_chunks": total,
+            "has_more": idx + 1 < total,
+            "note": "Local TTS is reading this passage aloud on the computer. Confirm briefly; do not read it yourself.",
+        }
     return {
         "status": "reading",
         "title": title,
@@ -1352,18 +1385,21 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         description=(
             "Universal reader: read any novel, document, web article URL, or 'clipboard' aloud in "
-            "bite-sized passages with persistent multi-book bookmarks across calls. Use mode='summary' "
-            "to condense long articles before reading, or mode='verbatim' (default) for novels. "
-            "Actions: start, resume, next, previous, status, list."
+            "passages with persistent multi-book bookmarks across calls. Use mode='summary' to "
+            "condense long articles, or mode='verbatim' (default) for novels. Set speak='local' for "
+            "long novel chapters to offload playback to local TTS (zero Gemini TPM cost), and "
+            "action='stop' to halt local TTS immediately."
         ),
         properties={
             "source": {**_S, "description": "Relative file path, http(s) URL, or 'clipboard'."},
-            "action": {**_S, "enum": ["start", "resume", "next", "previous", "status", "list"],
-                       "description": "start, resume, next, previous, status, or list."},
+            "action": {**_S, "enum": ["start", "resume", "next", "previous", "status", "list", "stop"],
+                       "description": "start, resume, next, previous, status, list, or stop (halts local TTS)."},
             "mode": {**_S, "enum": ["verbatim", "summary"],
                      "description": "verbatim (default, full text) or summary (condense before reading)."},
+            "speak": {**_S, "enum": ["voice", "local"],
+                      "description": "voice (default, Gemini Live reads it) or local (offload to local TTS for long chapters)."},
             "chars": {"type": "INTEGER",
-                      "description": "Approximate characters per passage (300-3000, default 1200)."},
+                      "description": "Approximate characters per passage (default 1200 for voice, 3500 for local)."},
         },
         handler=read_aloud,
     ))
