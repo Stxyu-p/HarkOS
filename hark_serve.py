@@ -3,11 +3,11 @@
 
     python hark_serve.py                 # starts on http://127.0.0.1:7865
     python hark_serve.py --port 8765     # custom port
-    python hark_serve.py --open          # open the voice console in your browser
+    python hark_serve.py --open          # open the voice console in your default browser
 
 Runs in Standalone mode by default (``~/.hark/config.json`` + 10-key pool from
 ``~/.config/gemini-api/keys.json``), exposing the exact same ``/api/plugins/hark/*`` REST
-API used by Hermes Desktop and the web dashboard.
+API and ``src/ui.css`` design system used by Hermes Desktop and the web dashboard.
 """
 
 from __future__ import annotations
@@ -57,70 +57,272 @@ def _engine_source() -> str:
     return "".join(p.read_text(encoding="utf-8") for p in parts)
 
 
+def _style_source() -> str:
+    return (ROOT / "src" / "ui.css").read_text(encoding="utf-8")
+
+
 _INDEX_HTML = """<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>hark · Standalone Voice Secretary</title>
+<title>hark · Voice Secretary</title>
+<link rel="stylesheet" href="/style.css" />
 <style>
-  :root { color-scheme: dark; --bg:#0d1016; --panel:#151a23; --border:#252c3b; --fg:#e8edf5; --muted:#8f9ab0; --accent:#5ec2ff; --danger:#ff6b6b; --ok:#4ade80; }
+  :root, [data-theme="dark"] {
+    color-scheme: dark;
+    --ui-bg-primary: #111214;
+    --ui-bg-secondary: #17181c;
+    --ui-bg-tertiary: #1e2026;
+    --ui-bg-quaternary: rgba(255, 255, 255, 0.05);
+    --ui-text-primary: #eef0f4;
+    --ui-text-secondary: #a1a8b5;
+    --ui-text-tertiary: #767d8b;
+    --ui-stroke-tertiary: rgba(255, 255, 255, 0.09);
+    --ui-accent: #eef0f4;
+    --ui-on-accent: #111214;
+    --ui-green: #45b97c;
+    --ui-red: #e56363;
+    --ui-yellow: #d9a441;
+  }
+  [data-theme="light"] {
+    color-scheme: light;
+    --ui-bg-primary: #f6f7f9;
+    --ui-bg-secondary: #ffffff;
+    --ui-bg-tertiary: #eceff3;
+    --ui-bg-quaternary: rgba(15, 23, 42, 0.045);
+    --ui-text-primary: #14171f;
+    --ui-text-secondary: #4b5563;
+    --ui-text-tertiary: #6b7280;
+    --ui-stroke-tertiary: rgba(15, 23, 42, 0.1);
+    --ui-accent: #14171f;
+    --ui-on-accent: #ffffff;
+    --ui-green: #16874e;
+    --ui-red: #c93737;
+    --ui-yellow: #b07a16;
+  }
   * { box-sizing: border-box; }
-  body { margin:0; font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--fg); display:flex; flex-direction:column; min-height:100vh; }
-  header { display:flex; align-items:center; justify-content:space-between; padding:12px 20px; border-bottom:1px solid var(--border); background:var(--panel); }
-  header h1 { margin:0; font-size:15px; font-weight:600; letter-spacing:.02em; }
-  .pill { font-size:12px; color:var(--muted); padding:3px 10px; border:1px solid var(--border); border-radius:999px; }
-  main { flex:1; display:grid; grid-template-columns: 320px 1fr; gap:16px; padding:16px; max-width:1180px; width:100%; margin:0 auto; }
-  @media (max-width:800px) { main { grid-template-columns: 1fr; } }
-  .card { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:16px; display:flex; flex-direction:column; gap:12px; }
-  .orb-wrap { display:flex; flex-direction:column; align-items:center; gap:10px; padding:10px 0; }
-  canvas { width:180px; height:180px; }
-  .controls { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
-  button { background:#1f2736; color:var(--fg); border:1px solid var(--border); border-radius:10px; padding:8px 14px; cursor:pointer; font-weight:500; }
-  button.primary { background:var(--accent); color:#081018; border-color:transparent; }
-  button.danger { background:var(--danger); color:#180808; border-color:transparent; }
-  button:disabled { opacity:.45; cursor:not-allowed; }
-  .phase { font-size:13px; color:var(--muted); min-height:20px; }
-  .feed { flex:1; overflow:auto; max-height:62vh; display:flex; flex-direction:column; gap:8px; }
-  .msg { padding:8px 11px; border-radius:10px; background:#10141c; border:1px solid var(--border); white-space:pre-wrap; }
-  .msg.user { border-left:3px solid var(--accent); }
-  .msg.assistant { border-left:3px solid var(--ok); }
-  .msg.system { border-left:3px solid var(--muted); color:var(--muted); font-size:12px; }
-  .activity { font-size:12px; color:var(--muted); display:flex; flex-direction:column; gap:4px; max-height:180px; overflow:auto; }
-  .edit-box { border:1px solid var(--accent); border-radius:10px; padding:10px; background:#0e1724; font-size:12px; }
-  .edit-box pre { margin:6px 0; overflow:auto; max-height:120px; background:#090d14; padding:6px; border-radius:6px; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Thai", system-ui, sans-serif;
+    background: var(--ui-bg-primary);
+    color: var(--ui-text-primary);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  @media (max-width: 800px) { body { overflow: auto; } }
+
+  .sa-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 48px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--ui-stroke-tertiary);
+    background: var(--ui-bg-secondary);
+    flex: none;
+  }
+  .sa-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .sa-brand__name {
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .sa-brand__sub {
+    font-size: 12px;
+    color: var(--ui-text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sa-header__right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .sa-hotkey-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--ui-text-tertiary);
+  }
+  @media (max-width: 720px) { .sa-hotkey-hint { display: none; } }
+
+  .sa-shell {
+    flex: 1;
+    min-height: 0;
+    max-width: 1280px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .sa-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 0 16px;
+    border-radius: 8px;
+    border: 1px solid var(--ui-stroke-tertiary);
+    background: var(--ui-bg-tertiary);
+    color: var(--ui-text-primary);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 150ms ease, background-color 150ms ease, border-color 150ms ease;
+  }
+  .sa-btn:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ui-text-primary) 24%, transparent); }
+  .sa-btn:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+  .sa-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .sa-btn--primary {
+    background: var(--ui-accent);
+    color: var(--ui-on-accent);
+    border-color: transparent;
+    min-width: 128px;
+  }
+  .sa-btn--primary:hover:not(:disabled) { opacity: 0.9; }
+  .sa-btn--danger {
+    background: transparent;
+    color: var(--ui-red);
+    border-color: color-mix(in srgb, var(--ui-red) 42%, transparent);
+  }
+  .sa-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-red) 12%, transparent); }
+  .sa-btn--icon {
+    min-height: 32px;
+    width: 32px;
+    padding: 0;
+    background: transparent;
+  }
+  .sa-btn--sm { min-height: 30px; padding: 0 12px; font-size: 12px; }
+
+  .sa-icon {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .sa-edit-pre {
+    margin: 4px 0 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--ui-bg-primary);
+    border: 1px solid var(--ui-stroke-tertiary);
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow: auto;
+    max-height: 140px;
+    white-space: pre-wrap;
+    color: var(--ui-text-secondary);
+  }
+  .sa-type-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>hark · Standalone Voice Secretary</h1>
-  <span id="meta" class="pill">connecting…</span>
+<header class="sa-header">
+  <div class="sa-brand">
+    <span id="hdrDot" class="hark-dot hark-dot--idle" aria-hidden="true"></span>
+    <span class="sa-brand__name">hark</span>
+    <span id="hdrMeta" class="sa-brand__sub">Connecting…</span>
+  </div>
+  <div class="sa-header__right">
+    <span class="sa-hotkey-hint" title="Global Windows hotkeys">
+      <kbd class="hark-kbd">Alt+Shift+H</kbd> call
+      <kbd class="hark-kbd">Alt+Shift+M</kbd> mute
+    </span>
+    <button id="btnTheme" class="sa-btn sa-btn--icon" type="button" aria-label="Toggle color theme" title="Toggle theme"></button>
+  </div>
 </header>
-<main>
-  <section class="card">
-    <div class="orb-wrap">
-      <canvas id="orb" width="360" height="360"></canvas>
-      <div id="phase" class="phase">Idle</div>
-      <div class="controls">
-        <button id="btnCall" class="primary">Start Call</button>
-        <button id="btnMute" disabled>Mute</button>
+
+<div class="sa-shell">
+  <div class="hark-page">
+    <section id="stage" class="hark-stage" aria-label="Voice controls">
+      <div class="hark-stage__hero">
+        <canvas id="orb" class="hark-orb" width="408" height="408" style="width:204px;height:204px"></canvas>
+        <div id="phase" class="hark-stage__phase">Ready</div>
+        <div id="stageMeta" class="hark-stage__meta">Standalone voice secretary</div>
       </div>
-    </div>
-    <div id="editBox" class="edit-box" style="display:none"></div>
-    <div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Activity</div>
-      <div id="activity" class="activity"></div>
-    </div>
-  </section>
-  <section class="card">
-    <div style="font-size:12px;color:var(--muted)">Transcript</div>
-    <div id="feed" class="feed"></div>
-  </section>
-</main>
+
+      <div id="caps" class="hark-caps"></div>
+      <div id="errBox" class="hark-error" style="display:none"></div>
+
+      <div class="hark-controls">
+        <button id="btnCall" class="sa-btn sa-btn--primary" type="button"></button>
+        <button id="btnMute" class="sa-btn" type="button" style="display:none"></button>
+      </div>
+
+      <div id="editCard" class="hark-card" style="display:none;width:100%"></div>
+
+      <div class="hark-pickers">
+        <label class="hark-field">
+          <span class="hark-field__label">Model</span>
+          <select id="selModel" class="hark-native-select" aria-label="Live model"></select>
+        </label>
+        <label class="hark-field">
+          <span class="hark-field__label">Voice</span>
+          <select id="selVoice" class="hark-native-select" aria-label="Voice"></select>
+        </label>
+        <label class="hark-field">
+          <span class="hark-field__label">Persona</span>
+          <select id="selPersona" class="hark-native-select" aria-label="Persona"></select>
+        </label>
+      </div>
+
+      <form id="typeForm" class="hark-type" style="display:none">
+        <div class="sa-type-row">
+          <input id="typeInput" class="hark-input" type="text" placeholder="Type a message to the voice…" autocomplete="off" />
+          <kbd class="hark-kbd">Enter</kbd>
+        </div>
+      </form>
+    </section>
+
+    <section class="hark-side" aria-label="Console panel">
+      <div class="hark-tabs" role="tablist">
+        <button class="hark-tab hark-tab--on" data-tab="transcript" role="tab" aria-selected="true" type="button">Transcript</button>
+        <button class="hark-tab" data-tab="activity" role="tab" aria-selected="false" type="button">Activity</button>
+        <button class="hark-tab" data-tab="settings" role="tab" aria-selected="false" type="button">Settings</button>
+      </div>
+      <div id="panelTranscript" class="hark-scroll" role="tabpanel"></div>
+      <div id="panelActivity" class="hark-scroll" role="tabpanel" style="display:none"></div>
+      <div id="panelSettings" class="hark-scroll" role="tabpanel" style="display:none"></div>
+    </section>
+  </div>
+</div>
+
 <script src="/engine.js"></script>
 <script>
 (function () {
+  'use strict'
   const API = '/api/plugins/hark'
+
+  const ICONS = {
+    mic: '<svg class="sa-icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>',
+    micOff: '<svg class="sa-icon" viewBox="0 0 24 24"><line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/></svg>',
+    phoneOff: '<svg class="sa-icon" viewBox="0 0 24 24"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="22" x2="2" y1="2" y2="22"/></svg>',
+    sun: '<svg class="sa-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+    moon: '<svg class="sa-icon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+    check: '<svg class="sa-icon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
+    x: '<svg class="sa-icon" viewBox="0 0 24 24"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>',
+    clock: '<svg class="sa-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>'
+  }
+
   async function rest(path, opts) {
     const init = opts && opts.method ? { method: opts.method } : {}
     if (opts && opts.body !== undefined) {
@@ -133,65 +335,401 @@ _INDEX_HTML = """<!doctype html>
     return data
   }
 
+  // Theme toggle (persisted)
+  const btnTheme = document.getElementById('btnTheme')
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme)
+    btnTheme.innerHTML = theme === 'dark' ? ICONS.sun : ICONS.moon
+    try { localStorage.setItem('hark.theme', theme) } catch {}
+  }
+  applyTheme((() => { try { return localStorage.getItem('hark.theme') || 'dark' } catch { return 'dark' } })())
+  btnTheme.onclick = () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark')
+
   const engine = createGeminiLiveEngine({
     rest,
     rpc: async () => { throw new Error('Hermes gateway is offline (standalone mode)') }
   })
 
-  const btnCall = document.getElementById('btnCall')
-  const btnMute = document.getElementById('btnMute')
-  const phaseEl = document.getElementById('phase')
-  const feedEl = document.getElementById('feed')
-  const actEl = document.getElementById('activity')
-  const metaEl = document.getElementById('meta')
-  const editBox = document.getElementById('editBox')
-  const canvas = document.getElementById('orb')
+  const $ = id => document.getElementById(id)
+  const stageEl = $('stage')
+  const hdrDot = $('hdrDot')
+  const hdrMeta = $('hdrMeta')
+  const phaseEl = $('phase')
+  const stageMeta = $('stageMeta')
+  const capsEl = $('caps')
+  const errBox = $('errBox')
+  const btnCall = $('btnCall')
+  const btnMute = $('btnMute')
+  const editCard = $('editCard')
+  const selModel = $('selModel')
+  const selVoice = $('selVoice')
+  const selPersona = $('selPersona')
+  const typeForm = $('typeForm')
+  const typeInput = $('typeInput')
+  const panelTranscript = $('panelTranscript')
+  const panelActivity = $('panelActivity')
+  const panelSettings = $('panelSettings')
+  const canvas = $('orb')
   const orb = harkCreateOrb()
+
   let snap = engine.snapshot()
+  let statusData = null
+  let modelsData = []
+  let activeTab = 'transcript'
+  let openSection = 'voice'
+  let settingsNote = ''
+  let personaDraft = { name: '', style: '' }
+
+  function isLive(s) {
+    return s && (s.phase === 'live' || s.phase === 'connecting' || s.phase === 'reconnecting')
+  }
+
+  function formatElapsed(since) {
+    if (!since) return '00:00'
+    const sec = Math.max(0, Math.floor((Date.now() - since) / 1000))
+    return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
+  }
+
+  function populateSelect(sel, options, current) {
+    sel.innerHTML = ''
+    for (const o of options) {
+      const opt = document.createElement('option')
+      opt.value = o.id
+      opt.textContent = o.label
+      if (o.id === current) opt.selected = true
+      sel.appendChild(opt)
+    }
+  }
+
+  function renderCaps() {
+    const s = (statusData && statusData.settings) || {}
+    const poolKeys = (statusData && statusData.pool && statusData.pool.keys) || 0
+    const list = [
+      { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(statusData && statusData.configured) },
+      { label: 'Vision', on: s.screen_look !== false },
+      { label: 'Desktop', on: s.desktop_tools !== false },
+      { label: 'Voice approve', on: Boolean(s.voice_approval) }
+    ]
+    capsEl.innerHTML = ''
+    for (const c of list) {
+      const span = document.createElement('span')
+      span.className = c.on ? 'hark-cap hark-cap--on' : 'hark-cap'
+      span.innerHTML = `<span class="hark-cap__dot"></span><span>${c.label}</span>`
+      capsEl.appendChild(span)
+    }
+  }
+
+  function renderPickers() {
+    if (!statusData) return
+    const s = statusData.settings || {}
+    const curModel = snap.model || s.model || 'gemini-4-live'
+    const curVoice = snap.voice || s.voice || 'Laomedeia'
+    const curPersona = snap.persona || s.persona || 'hermes'
+
+    const mOpts = modelsData.length ? modelsData.map(m => ({ id: m.id, label: m.label })) : [{ id: curModel, label: curModel }]
+    if (!mOpts.some(o => o.id === curModel)) mOpts.unshift({ id: curModel, label: curModel })
+    const vOpts = (statusData.voices || [curVoice]).map(v => ({ id: v, label: v }))
+    const pOpts = (statusData.personas || [{ id: curPersona, label: curPersona }]).map(p => ({ id: p.id, label: p.label }))
+
+    populateSelect(selModel, mOpts, curModel)
+    populateSelect(selVoice, vOpts, curVoice)
+    populateSelect(selPersona, pOpts, curPersona)
+    selModel.disabled = isLive(snap)
+  }
+
+  function renderTranscript() {
+    const rows = (snap.transcript || []).slice(-100)
+    if (!rows.length) {
+      panelTranscript.innerHTML = '<div class="hark-empty">The conversation appears here as you talk.</div>'
+      return
+    }
+    panelTranscript.innerHTML = ''
+    for (const row of rows) {
+      const div = document.createElement('div')
+      div.className = `hark-line hark-line--${row.role || 'system'}`
+      const who = document.createElement('span')
+      who.className = 'hark-line__who'
+      who.textContent = row.role === 'user' ? 'You' : row.role === 'assistant' ? (snap.agentName || 'Hermes') : 'Update'
+      const txt = document.createElement('span')
+      txt.className = 'hark-line__text'
+      txt.textContent = row.text || ''
+      div.append(who, txt)
+      panelTranscript.appendChild(div)
+    }
+    panelTranscript.scrollTop = panelTranscript.scrollHeight
+  }
+
+  function renderActivity() {
+    const queue = harkTaskQueue(snap)
+    const items = (snap.activity || []).slice(-20).reverse()
+    if (!queue.length && !items.length) {
+      panelActivity.innerHTML = '<div class="hark-empty">Tool calls and background tasks appear here.</div>'
+      return
+    }
+    panelActivity.innerHTML = ''
+    if (queue.length) {
+      const box = document.createElement('div')
+      box.className = 'hark-task-queue'
+      const head = document.createElement('div')
+      head.className = 'hark-task-queue__head'
+      head.innerHTML = `<span class="hark-strong">Task queue</span><span class="hark-dim hark-small hark-mono">${queue.length}</span>`
+      box.appendChild(head)
+      for (const row of queue) {
+        const el = document.createElement('div')
+        el.className = `hark-task${row.status === 'failed' ? ' hark-task--failed' : ''}`
+        const ico = row.status === 'failed' ? ICONS.x : row.status === 'done' ? ICONS.check : ICONS.clock
+        el.innerHTML = `${ico}<div class="hark-task__body"><span class="hark-strong"></span><span class="hark-dim hark-small"></span></div><span class="hark-task__status hark-task__status--${row.status}">${row.status}</span>`
+        el.querySelector('.hark-strong').textContent = row.title
+        el.querySelector('.hark-dim').textContent = row.detail || ''
+        box.appendChild(el)
+      }
+      panelActivity.appendChild(box)
+    }
+    for (const item of items) {
+      const el = document.createElement('div')
+      el.className = `hark-act${item.status === 'error' ? ' hark-act--error' : ''}`
+      const ico = item.status === 'error' ? ICONS.x : item.status === 'done' ? ICONS.check : ICONS.clock
+      el.innerHTML = `${ico}<span class="hark-strong"></span><span class="hark-dim hark-ellipsis"></span>`
+      el.querySelector('.hark-strong').textContent = item.label || item.name
+      el.querySelector('.hark-dim').textContent = item.detail || ''
+      panelActivity.appendChild(el)
+    }
+  }
+
+  async function writeSetting(patch) {
+    settingsNote = ''
+    try {
+      await rest('/settings', { method: 'POST', body: patch })
+      settingsNote = 'Saved — applies to the next call.'
+      await refreshStatus()
+    } catch (err) {
+      settingsNote = harkWriteError(err)
+      renderSettings()
+    }
+  }
+
+  function renderSettings() {
+    panelSettings.innerHTML = ''
+    if (!statusData) {
+      panelSettings.innerHTML = '<div class="hark-empty">Loading settings…</div>'
+      return
+    }
+    const model = harkSettingsSections(statusData)
+    const personas = harkSettingsModel(statusData)
+    const wrap = document.createElement('div')
+    wrap.className = 'hark-settings'
+
+    for (const sec of model.sections) {
+      const isOpen = openSection === sec.id
+      const box = document.createElement('div')
+      box.className = isOpen ? 'hark-set hark-set--open' : 'hark-set'
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'hark-set__title'
+      btn.innerHTML = `<span>${sec.title}</span><span class="hark-set__chev">${isOpen ? '▾' : '▸'}</span>`
+      btn.onclick = () => { openSection = isOpen ? '' : sec.id; renderSettings() }
+      box.appendChild(btn)
+
+      if (isOpen) {
+        const body = document.createElement('div')
+        body.className = 'hark-set__body'
+        for (const f of sec.fields) {
+          const row = document.createElement('label')
+          if (f.kind === 'toggle') {
+            row.className = 'hark-row'
+            const cb = document.createElement('input')
+            cb.type = 'checkbox'
+            cb.checked = Boolean(f.value)
+            cb.onchange = () => void writeSetting({ [f.key]: cb.checked })
+            const meta = document.createElement('span')
+            meta.className = 'hark-row__body'
+            meta.innerHTML = `<span class="hark-row__label"></span>${f.hint ? '<span class="hark-dim hark-small"></span>' : ''}`
+            meta.querySelector('.hark-row__label').textContent = f.label
+            if (f.hint) meta.querySelector('.hark-dim').textContent = f.hint
+            row.append(cb, meta)
+          } else if (f.kind === 'select') {
+            row.className = 'hark-row hark-row--select'
+            const meta = document.createElement('span')
+            meta.className = 'hark-row__body'
+            meta.innerHTML = `<span class="hark-row__label"></span>`
+            meta.querySelector('.hark-row__label').textContent = f.label
+            const sel = document.createElement('select')
+            sel.className = 'hark-native-select'
+            populateSelect(sel, f.choices || [], f.value)
+            sel.onchange = () => void writeSetting({ [f.key]: sel.value })
+            row.append(meta, sel)
+          } else {
+            row.className = 'hark-row hark-row--stack'
+            const meta = document.createElement('span')
+            meta.className = 'hark-row__body'
+            meta.innerHTML = `<span class="hark-row__label"></span>${f.hint ? '<span class="hark-dim hark-small"></span>' : ''}`
+            meta.querySelector('.hark-row__label').textContent = f.label
+            if (f.hint) meta.querySelector('.hark-dim').textContent = f.hint
+            const inp = document.createElement('input')
+            inp.className = f.kind === 'number' ? 'hark-input hark-input--num' : 'hark-input'
+            inp.type = f.kind === 'number' ? 'number' : 'text'
+            if (f.min != null) inp.min = String(f.min)
+            if (f.max != null) inp.max = String(f.max)
+            inp.value = String(f.value == null ? '' : f.value)
+            const commit = () => {
+              const val = f.kind === 'number' ? Number(inp.value) : inp.value
+              if (val !== f.value) void writeSetting({ [f.key]: val })
+            }
+            inp.onblur = commit
+            inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commit() } }
+            row.append(meta, inp)
+          }
+          body.appendChild(row)
+        }
+        box.appendChild(body)
+      }
+      wrap.appendChild(box)
+    }
+
+    // Custom personas section
+    const pOpen = openSection === 'personas'
+    const pBox = document.createElement('div')
+    pBox.className = pOpen ? 'hark-set hark-set--open' : 'hark-set'
+    const pBtn = document.createElement('button')
+    pBtn.type = 'button'
+    pBtn.className = 'hark-set__title'
+    pBtn.innerHTML = `<span>Your personas</span><span class="hark-set__chev">${pOpen ? '▾' : '▸'}</span>`
+    pBtn.onclick = () => { openSection = pOpen ? '' : 'personas'; renderSettings() }
+    pBox.appendChild(pBtn)
+    if (pOpen) {
+      const body = document.createElement('div')
+      body.className = 'hark-set__body'
+      for (const name of personas.names) {
+        const row = document.createElement('div')
+        row.className = 'hark-row'
+        const lbl = document.createElement('span')
+        lbl.className = 'hark-row__body'
+        lbl.textContent = name === personas.persona ? `${name} · in use` : name
+        const ed = document.createElement('button')
+        ed.type = 'button'; ed.className = 'hark-link'; ed.textContent = 'Edit'
+        ed.onclick = () => { personaDraft = { name, style: personas.custom[name] }; renderSettings() }
+        const del = document.createElement('button')
+        del.type = 'button'; del.className = 'hark-link'; del.textContent = 'Delete'
+        del.onclick = async () => {
+          await rest(`/persona/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(() => {})
+          await refreshStatus()
+        }
+        row.append(lbl, ed, del)
+        body.appendChild(row)
+      }
+      const nInp = document.createElement('input')
+      nInp.className = 'hark-input'; nInp.placeholder = 'Persona name'; nInp.value = personaDraft.name
+      nInp.oninput = () => { personaDraft.name = nInp.value }
+      const sInp = document.createElement('textarea')
+      sInp.className = 'hark-input'; sInp.rows = 3; sInp.placeholder = 'Speaking style instructions'; sInp.value = personaDraft.style
+      sInp.oninput = () => { personaDraft.style = sInp.value }
+      const saveBtn = document.createElement('button')
+      saveBtn.type = 'button'; saveBtn.className = 'sa-btn sa-btn--sm'; saveBtn.textContent = 'Save persona'
+      saveBtn.onclick = async () => {
+        if (!personaDraft.name.trim() || !personaDraft.style.trim()) return
+        await rest('/persona', { method: 'POST', body: personaDraft }).catch(e => { settingsNote = harkWriteError(e) })
+        personaDraft = { name: '', style: '' }
+        await refreshStatus()
+      }
+      body.append(nInp, sInp, saveBtn)
+      pBox.appendChild(body)
+    }
+    wrap.appendChild(pBox)
+
+    if (settingsNote) {
+      const noteEl = document.createElement('div')
+      noteEl.className = 'hark-dim hark-small'
+      noteEl.style.paddingTop = '8px'
+      noteEl.textContent = settingsNote
+      wrap.appendChild(noteEl)
+    }
+    panelSettings.appendChild(wrap)
+  }
 
   function render() {
-    const live = snap.phase === 'live' || snap.phase === 'connecting' || snap.phase === 'reconnecting'
-    btnCall.textContent = live ? 'End Call' : 'Start Call'
-    btnCall.className = live ? 'danger' : 'primary'
-    btnMute.disabled = !live
-    btnMute.textContent = snap.muted ? 'Unmute' : 'Mute'
+    const live = isLive(snap)
+    stageEl.className = live ? 'hark-stage hark-stage--live' : 'hark-stage'
+    hdrDot.className = live ? (snap.muted ? 'hark-dot hark-dot--muted' : 'hark-dot') : 'hark-dot hark-dot--idle'
     phaseEl.textContent = harkPhaseLabel(snap)
+    stageMeta.textContent = live
+      ? `${snap.model} · ${snap.voice} · ${snap.personaLabel || snap.persona} · ${formatElapsed(snap.startedAt)}`
+      : 'Standalone voice secretary'
 
-    feedEl.innerHTML = ''
-    for (const row of (snap.transcript || []).slice(-60)) {
-      const div = document.createElement('div')
-      div.className = 'msg ' + (row.role || 'system')
-      div.textContent = (row.role === 'user' ? 'You: ' : row.role === 'assistant' ? (snap.agentName + ': ') : '') + (row.text || '')
-      feedEl.appendChild(div)
-    }
-    feedEl.scrollTop = feedEl.scrollHeight
+    btnCall.innerHTML = live ? `${ICONS.phoneOff}<span>End call</span>` : `${ICONS.mic}<span>Start call</span>`
+    btnCall.className = live ? 'sa-btn sa-btn--danger' : 'sa-btn sa-btn--primary'
+    btnMute.style.display = live ? 'inline-flex' : 'none'
+    btnMute.innerHTML = snap.muted ? `${ICONS.micOff}<span>Unmute</span>` : `${ICONS.mic}<span>Mute</span>`
+    typeForm.style.display = live ? 'block' : 'none'
+    selModel.disabled = live
 
-    actEl.innerHTML = ''
-    for (const item of (snap.activity || []).slice(-12).reverse()) {
-      const div = document.createElement('div')
-      div.textContent = `${item.status === 'error' ? '✗' : item.status === 'running' ? '…' : '✓'} ${item.label}${item.detail ? ' — ' + item.detail : ''}`
-      actEl.appendChild(div)
+    if (snap.phase === 'error' && snap.error) {
+      errBox.style.display = 'block'
+      errBox.textContent = snap.error
+    } else {
+      errBox.style.display = 'none'
     }
 
     if (snap.editApproval) {
       const e = snap.editApproval
-      editBox.style.display = 'block'
-      editBox.innerHTML = `<div><b>Approve edit:</b> ${e.path} (line ${e.line})</div><pre>${(e.before || '')} → ${(e.after || '')}</pre><div class="controls"><button id="edYes" class="primary">Approve</button><button id="edNo" class="danger">Deny</button></div>`
-      document.getElementById('edYes').onclick = () => engine.answerEdit(true)
-      document.getElementById('edNo').onclick = () => engine.answerEdit(false)
+      editCard.style.display = 'flex'
+      editCard.innerHTML = `<div class="hark-card__head"><span class="hark-strong">Approve edit</span><span class="hark-dim hark-small">${e.path} · line ${e.line}</span></div><pre class="sa-edit-pre"></pre><div class="hark-card__actions"><button id="edYes" class="sa-btn sa-btn--primary sa-btn--sm" type="button">Approve</button><button id="edNo" class="sa-btn sa-btn--danger sa-btn--sm" type="button">Deny</button></div>`
+      editCard.querySelector('.sa-edit-pre').textContent = `${e.before || '(append)'}\n→\n${e.after || ''}`
+      $('edYes').onclick = () => engine.answerEdit(true)
+      $('edNo').onclick = () => engine.answerEdit(false)
     } else {
-      editBox.style.display = 'none'
+      editCard.style.display = 'none'
     }
+
+    renderTranscript()
+    renderActivity()
+  }
+
+  // Tabs
+  document.querySelectorAll('.hark-tab').forEach(btn => {
+    btn.onclick = () => {
+      activeTab = btn.dataset.tab
+      document.querySelectorAll('.hark-tab').forEach(b => {
+        const on = b.dataset.tab === activeTab
+        b.className = on ? 'hark-tab hark-tab--on' : 'hark-tab'
+        b.setAttribute('aria-selected', String(on))
+      })
+      panelTranscript.style.display = activeTab === 'transcript' ? 'flex' : 'none'
+      panelActivity.style.display = activeTab === 'activity' ? 'flex' : 'none'
+      panelSettings.style.display = activeTab === 'settings' ? 'flex' : 'none'
+      if (activeTab === 'settings') renderSettings()
+    }
+  })
+
+  // Controls & pickers
+  btnCall.onclick = () => {
+    if (isLive(snap)) engine.stop()
+    else engine.start({ model: selModel.value, voice: selVoice.value, persona: selPersona.value })
+  }
+  btnMute.onclick = () => engine.setMuted(!snap.muted)
+  selModel.onchange = () => void writeSetting({ model: selModel.value })
+  selVoice.onchange = () => {
+    void writeSetting({ voice: selVoice.value })
+    if (isLive(snap)) engine.switchVoice(selVoice.value)
+  }
+  selPersona.onchange = () => {
+    void writeSetting({ persona: selPersona.value })
+    if (isLive(snap)) engine.switchPersona(selPersona.value)
+  }
+  typeForm.onsubmit = e => {
+    e.preventDefault()
+    if (engine.sendText(typeInput.value)) typeInput.value = ''
   }
 
   engine.subscribe(next => { snap = next; render() })
-  btnCall.onclick = () => {
-    const live = snap.phase === 'live' || snap.phase === 'connecting' || snap.phase === 'reconnecting'
-    if (live) engine.stop()
-    else engine.start()
-  }
-  btnMute.onclick = () => engine.setMuted(!snap.muted)
 
+  // Elapsed timer tick while live
+  window.setInterval(() => {
+    if (isLive(snap)) {
+      stageMeta.textContent = `${snap.model} · ${snap.voice} · ${snap.personaLabel || snap.persona} · ${formatElapsed(snap.startedAt)}`
+    }
+  }, 1000)
+
+  // Orb animation loop
   function tick() {
     const g = canvas.getContext('2d')
     orb.draw(g, canvas.width, snap)
@@ -199,19 +737,33 @@ _INDEX_HTML = """<!doctype html>
   }
   requestAnimationFrame(tick)
 
-  rest('/status').then(s => {
-    const keys = (s.pool && s.pool.keys) || 0
-    metaEl.textContent = `${s.host_mode || 'standalone'} · ${s.model} · ${keys} keys · Alt+Shift+H`
-  }).catch(() => { metaEl.textContent = 'offline' })
+  async function refreshStatus() {
+    try {
+      statusData = await rest('/status')
+      const keys = (statusData.pool && statusData.pool.keys) || 0
+      hdrMeta.textContent = `${statusData.host_mode || 'standalone'} · ${statusData.model} · ${keys} keys`
+      renderCaps()
+      renderPickers()
+      if (activeTab === 'settings') renderSettings()
+    } catch {
+      hdrMeta.textContent = 'offline'
+    }
+  }
 
-  // Poll global hotkey / remote command bus so Alt+Shift+H and Alt+Shift+M work from any window.
+  refreshStatus().then(() => {
+    if (statusData && statusData.configured) {
+      rest('/models').then(m => { modelsData = (m && m.models) || []; renderPickers() }).catch(() => {})
+    }
+  })
+
+  // Global hotkey / remote command bus polling
   let cmdSeq = 0
   function handleCommand(action) {
-    const live = snap.phase === 'live' || snap.phase === 'connecting' || snap.phase === 'reconnecting'
+    const live = isLive(snap)
     if (action === 'toggle_call') {
-      if (live) engine.stop(); else engine.start()
+      if (live) engine.stop(); else engine.start({ model: selModel.value, voice: selVoice.value, persona: selPersona.value })
     } else if (action === 'start_call' && !live) {
-      engine.start()
+      engine.start({ model: selModel.value, voice: selVoice.value, persona: selPersona.value })
     } else if (action === 'stop_call' && live) {
       engine.stop()
     } else if (action === 'toggle_mute' && live) {
@@ -222,9 +774,7 @@ _INDEX_HTML = """<!doctype html>
     try {
       const res = await rest('/commands?since=' + cmdSeq)
       if (res && typeof res.seq === 'number') cmdSeq = res.seq
-      for (const item of (res && res.commands) || []) {
-        handleCommand(item.action)
-      }
+      for (const item of (res && res.commands) || []) handleCommand(item.action)
     } catch {}
   }
   rest('/commands?since=0').then(r => { if (r && typeof r.seq === 'number') cmdSeq = r.seq }).catch(() => {})
@@ -252,6 +802,10 @@ def create_app() -> FastAPI:
     async def engine_js() -> PlainTextResponse:
         return PlainTextResponse(_engine_source(), media_type="application/javascript; charset=utf-8")
 
+    @app.get("/style.css")
+    async def style_css() -> PlainTextResponse:
+        return PlainTextResponse(_style_source(), media_type="text/css; charset=utf-8")
+
     @app.get("/api/plugins/hark/commands")
     async def get_commands(since: int = 0) -> dict:
         seq, items = COMMAND_BUS.poll(since)
@@ -278,7 +832,7 @@ def _run_stdlib_server(host: str, port: int) -> None:
     api = _load_plugin_api()
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt: str, *args) -> None:  # keep console quiet
+        def log_message(self, fmt: str, *args) -> None:
             return
 
         def _send(self, code: int, body: bytes, ctype: str) -> None:
@@ -308,6 +862,9 @@ def _run_stdlib_server(host: str, port: int) -> None:
                 return
             if method == "GET" and path == "/engine.js":
                 self._send(200, _engine_source().encode("utf-8"), "application/javascript; charset=utf-8")
+                return
+            if method == "GET" and path == "/style.css":
+                self._send(200, _style_source().encode("utf-8"), "text/css; charset=utf-8")
                 return
             prefix = "/api/plugins/hark"
             if not path.startswith(prefix):

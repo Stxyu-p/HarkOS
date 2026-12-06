@@ -537,9 +537,16 @@
 
     const live = isActive(call)
     const settings = (status && status.settings) || {}
-    const model = choice.model || call.model || settings.model || 'gemini-3.8-live'
+    const model = choice.model || call.model || settings.model || 'gemini-4-live'
     const voice = choice.voice || call.voice || settings.voice || 'Laomedeia'
     const persona = choice.persona || call.persona || settings.persona || 'hermes'
+    const poolKeys = (status && status.pool && status.pool.keys) || 0
+    const caps = [
+      { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(status && status.configured) },
+      { label: 'Vision', on: settings.screen_look !== false },
+      { label: 'Desktop', on: settings.desktop_tools !== false },
+      { label: 'Voice approve', on: Boolean(settings.voice_approval) }
+    ]
     const modelOptions = models.length ? models.map(m => ({ id: m.id, label: m.label })) : [{ id: model, label: model }]
     if (!modelOptions.some(o => o.id === model)) modelOptions.unshift({ id: model, label: model })
     const voiceOptions = ((status && status.voices) || [voice]).map(v => ({ id: v, label: v }))
@@ -551,10 +558,19 @@
       { className: 'hark-page' },
       h(
         'section',
-        { className: 'hark-stage' },
-        h(Orb, { phase: call.phase, size: 208 }),
-        h('div', { className: 'hark-stage__phase' }, harkPhaseLabel(call)),
-        h('div', { className: 'hark-dim' }, live ? h('span', null, `${call.model} · ${call.voice} · ${call.personaLabel} · `, h(Elapsed, { since: call.startedAt })) : 'Full-duplex voice with your Hermes agent'),
+        { className: live ? 'hark-stage hark-stage--live' : 'hark-stage' },
+        h(
+          'div',
+          { className: 'hark-stage__hero' },
+          h(Orb, { phase: call.phase, size: 204 }),
+          h('div', { className: 'hark-stage__phase' }, harkPhaseLabel(call)),
+          h('div', { className: 'hark-stage__meta' }, live ? h('span', null, `${call.model} · ${call.voice} · ${call.personaLabel} · `, h(Elapsed, { since: call.startedAt })) : 'Full-duplex voice with your Hermes agent')
+        ),
+        h(
+          'div',
+          { className: 'hark-caps' },
+          caps.map(c => h('span', { className: c.on ? 'hark-cap hark-cap--on' : 'hark-cap', key: c.label }, h('span', { className: 'hark-cap__dot' }), h('span', null, c.label)))
+        ),
         call.phase === 'error' ? h('div', { className: 'hark-error' }, call.error) : null,
         status && status.ok === false ? h('div', { className: 'hark-error' }, status.error || 'The hark backend is not reachable. Is the plugin enabled?') : null,
         notConfigured

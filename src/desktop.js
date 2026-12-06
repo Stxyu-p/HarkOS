@@ -839,9 +839,16 @@ function ConsolePage() {
 
   const live = active(call)
   const settings = (status && status.settings) || {}
-  const model = choice.model || (call && call.model) || settings.model || 'gemini-3.8-live'
+  const model = choice.model || (call && call.model) || settings.model || 'gemini-4-live'
   const voice = choice.voice || (call && call.voice) || settings.voice || 'Laomedeia'
   const persona = choice.persona || (call && call.persona) || settings.persona || 'hermes'
+  const poolKeys = (status && status.pool && status.pool.keys) || 0
+  const caps = [
+    { label: poolKeys > 1 ? `${poolKeys} keys` : '1 key', on: Boolean(status && status.configured) },
+    { label: 'Vision', on: settings.screen_look !== false },
+    { label: 'Desktop', on: settings.desktop_tools !== false },
+    { label: 'Voice approve', on: Boolean(settings.voice_approval) }
+  ]
   const modelOptions = models.length ? models.map(m => ({ id: m.id, label: m.label })) : [{ id: model, label: model }]
   if (!modelOptions.some(o => o.id === model)) {
     modelOptions.unshift({ id: model, label: model })
@@ -856,13 +863,27 @@ function ConsolePage() {
     className: 'hark-page',
     children: [
       jsxs('section', {
-        className: 'hark-stage',
+        className: live ? 'hark-stage hark-stage--live' : 'hark-stage',
         children: [
-          jsx(Orb, { size: 208 }),
-          jsx('div', { className: 'hark-stage__phase', children: harkPhaseLabel(call) }),
+          jsxs('div', {
+            className: 'hark-stage__hero',
+            children: [
+              jsx(Orb, { size: 204 }),
+              jsx('div', { className: 'hark-stage__phase', children: harkPhaseLabel(call) }),
+              jsx('div', {
+                className: 'hark-stage__meta',
+                children: live ? jsxs('span', { children: [`${call.model} · ${call.voice} · ${call.personaLabel} · `, jsx(Ticker, { since: call.startedAt })] }) : 'Full-duplex voice with your Hermes agent'
+              })
+            ]
+          }),
           jsx('div', {
-            className: 'hark-dim',
-            children: live ? jsxs('span', { children: [`${call.model} · ${call.voice} · ${call.personaLabel} · `, jsx(Ticker, { since: call.startedAt })] }) : 'Full-duplex voice with your Hermes agent'
+            className: 'hark-caps',
+            children: caps.map(c =>
+              jsxs('span', {
+                className: c.on ? 'hark-cap hark-cap--on' : 'hark-cap',
+                children: [jsx('span', { className: 'hark-cap__dot' }), jsx('span', { children: c.label })]
+              }, c.label)
+            )
           }),
           call && call.phase === 'error' ? jsx('div', { className: 'hark-error', children: call.error }) : null,
           notConfigured
