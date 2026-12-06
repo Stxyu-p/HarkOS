@@ -590,13 +590,13 @@ def test_an_edit_refuses_what_it_cannot_pin_down(home, core, monkeypatch):
     assert "outside the project" in core.edit_project_file({"path": "../a.md", "new": "x"})["error"]
 
 
-def test_look_is_off_until_the_user_turns_it_on(home, core, monkeypatch):
-    monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS})
+def test_look_is_on_by_default_and_can_be_turned_off(home, core, monkeypatch):
+    monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS, "screen_look": False})
     assert "is off" in core.capture_screen()["error"]
-    names = {t["declaration"]["name"] for t in core.tool_catalog(core.DEFAULT_SETTINGS)}
-    assert "look" not in names
-    names = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "screen_look": True})}
-    assert "look" in names
+    off_names = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "screen_look": False})}
+    assert "look" not in off_names
+    on_names = {t["declaration"]["name"] for t in core.tool_catalog(core.DEFAULT_SETTINGS)}
+    assert "look" in on_names
 
 
 def test_look_returns_an_image_when_it_can(home, core, monkeypatch):

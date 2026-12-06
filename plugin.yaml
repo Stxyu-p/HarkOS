@@ -135,9 +135,9 @@ config_schema:
     description: "Let the voice propose one small change to a project file (replace exact text or append a line). Nothing is written until you approve it on screen, and every write keeps a .bak copy."
   screen_look:
     type: bool
-    default: false
+    default: true
     label: "Let the voice look at the screen"
-    description: "Off by default. When on, the voice may take ONE screenshot of your main display — only when you ask what is on screen — and see it in the call. Nothing is stored; the frame goes to Gemini and nowhere else."
+    description: "On by default. Lets the voice take ONE compressed JPEG screenshot of your main display when visual context is genuinely needed. Nothing is stored; the frame goes to Gemini and nowhere else."
   desktop_tools:
     type: bool
     default: true
