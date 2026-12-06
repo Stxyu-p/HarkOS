@@ -411,23 +411,41 @@ def test_the_live_persona_allows_a_real_list(home, core):
     assert "one item per sentence" in style
 
 
-def test_a_noisy_room_widens_end_of_speech(home, core, monkeypatch):
-    """Adaptive endpointing: the engine's measured ambient level picks the wider window."""
+def test_the_default_turn_sends_a_patient_end_of_speech_window(home, core, monkeypatch):
+    """An absent realtimeInputConfig lets Gemini cut the turn at short pauses (Thai especially)."""
     home.write(env="GEMINI_LIVE_API_KEY=sk-test-123\n")
     calls = _stub_google(core, monkeypatch)
 
-    core.create_session({"noise": 0.05})
-    rtc = calls[-1]["body"]["bidiGenerateContentSetup"]["realtimeInputConfig"]
-    assert rtc["automaticActivityDetection"]["endOfSpeechSensitivity"] == "END_SENSITIVITY_LOW"
-    assert rtc["automaticActivityDetection"]["silenceDurationMs"] == 900
+    core.create_session({})
+    aad = calls[-1]["body"]["bidiGenerateContentSetup"]["realtimeInputConfig"]["automaticActivityDetection"]
+    assert aad == {"endOfSpeechSensitivity": "END_SENSITIVITY_LOW", "silenceDurationMs": 900}
+
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "turn_detection": "snappy"})
+    core.create_session({})
+    aad = calls[-1]["body"]["bidiGenerateContentSetup"]["realtimeInputConfig"]["automaticActivityDetection"]
+    assert aad["silenceDurationMs"] == 350
+
+
+def test_a_noisy_room_widens_end_of_speech(home, core, monkeypatch):
+    """Adaptive endpointing: the engine's measured ambient level widens the window further."""
+    home.write(env="GEMINI_LIVE_API_KEY=sk-test-123\n")
+    calls = _stub_google(core, monkeypatch)
+
+    def window():
+        return calls[-1]["body"]["bidiGenerateContentSetup"]["realtimeInputConfig"]["automaticActivityDetection"]
 
     core.create_session({"noise": 0.005})
-    assert "realtimeInputConfig" not in calls[-1]["body"]["bidiGenerateContentSetup"]
+    assert window()["silenceDurationMs"] == 900
+
+    core.create_session({"noise": 0.05})
+    assert window()["endOfSpeechSensitivity"] == "END_SENSITIVITY_LOW"
+    assert window()["silenceDurationMs"] == 1400
 
     monkeypatch.setattr(core, "load_settings",
                         lambda: {**core.DEFAULT_SETTINGS, "adaptive_endpointing": False})
     core.create_session({"noise": 0.05})
-    assert "realtimeInputConfig" not in calls[-1]["body"]["bidiGenerateContentSetup"]
+    assert window()["silenceDurationMs"] == 900
 
 
 def test_tool_earcon_is_a_setting_the_session_reports(home, core, monkeypatch):

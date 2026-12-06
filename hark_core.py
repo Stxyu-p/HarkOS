@@ -786,14 +786,16 @@ def _condense_carry_over(raw: str) -> str:
     return text[-1500:]
 
 
-def _activity_detection(mode: str) -> dict[str, Any]:
-    if mode == "patient":
-        return {"automaticActivityDetection": {"endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
-                                               "silenceDurationMs": 900}}
+def _activity_detection(mode: str, *, noise: float = 0.0, adaptive: bool = True) -> dict[str, Any]:
+    """Never return {}: an absent config lets Gemini use END_SENSITIVITY_HIGH and cut the turn."""
     if mode == "snappy":
         return {"automaticActivityDetection": {"endOfSpeechSensitivity": "END_SENSITIVITY_HIGH",
                                                "silenceDurationMs": 350}}
-    return {}
+    silence = 900
+    if mode != "patient" and adaptive and noise > NOISY_ROOM_LEVEL:
+        silence = 1400
+    return {"automaticActivityDetection": {"endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
+                                           "silenceDurationMs": silence}}
 
 
 # Above this ambient level the room is noisy: widen the end-of-speech window so background
@@ -811,7 +813,8 @@ def _live_supports_search(model: str) -> bool:
 
 
 def build_setup(settings: dict[str, Any], *, model: str, voice: str, persona: str,
-                context: dict[str, Any], resume_handle: str = "") -> tuple[dict[str, Any], list[dict]]:
+                context: dict[str, Any], resume_handle: str = "",
+                noise: float = 0.0) -> tuple[dict[str, Any], list[dict]]:
     catalog = tool_catalog(settings)
     name = agent_name()
     declarations = [json.loads(_named(json.dumps(t["declaration"]), name))
@@ -835,7 +838,8 @@ def build_setup(settings: dict[str, Any], *, model: str, voice: str, persona: st
         "contextWindowCompression": {"slidingWindow": {}},
         "sessionResumption": {"handle": resume_handle} if resume_handle else {},
     }
-    rtc = _activity_detection(str(settings.get("turn_detection") or "balanced"))
+    rtc = _activity_detection(str(settings.get("turn_detection") or "balanced"), noise=noise,
+                              adaptive=bool(settings.get("adaptive_endpointing", True)))
     if rtc:
         setup["realtimeInputConfig"] = rtc
     routes = [
@@ -882,16 +886,13 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
         noise = float(body.get("noise") or 0.0)
     except (TypeError, ValueError):
         noise = 0.0
-    mode = str(settings.get("turn_detection") or "balanced")
-    if mode == "balanced" and settings.get("adaptive_endpointing", True) and noise > NOISY_ROOM_LEVEL:
-        settings = {**settings, "turn_detection": "patient"}
     handle = str(body.get("resume_handle") or "").strip()
     if handle and not re.fullmatch(r"[A-Za-z0-9_\-./=+:]{8,2048}", handle):
         handle = ""
     context = body.get("context") if isinstance(body.get("context"), dict) else {}
 
     setup, routes = build_setup(settings, model=model, voice=voice, persona=persona,
-                                context=context, resume_handle=handle)
+                                context=context, resume_handle=handle, noise=noise)
     now = _dt.datetime.now(_dt.timezone.utc)
     expires = now + _dt.timedelta(minutes=TOKEN_TTL_MINUTES)
     token = _google_request(TOKEN_URL, key, {
