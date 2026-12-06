@@ -1917,6 +1917,13 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     return res
 
 
+def _shell_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
+    """A shell command is as risky as what it does; the pipeline parks it above Tier 1."""
+    from hark.core.policy import classify_shell_command
+
+    return int(classify_shell_command(str(args.get("command") or ""))["tier"])
+
+
 def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Canonical v3 Windows shell runner backed by hark.tools.shell.win_run (Tier 0/1/2/4)."""
     _ensure_hark_pkg()
@@ -1928,7 +1935,7 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
         pr = core._project_root()
         if pr is not None:
             ctx["project_root"] = str(pr)
-    ctx.setdefault("enforce_tier", True)
+    ctx.setdefault("enforce_tier", False)  # the pipeline gates the tier, not win_run
 
     cmd = str(args.get("command") or "").strip()
     cwd = str(args.get("cwd") or "").strip() or None
@@ -1937,26 +1944,6 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     _emit_progress("shell", "shell.run", cmd[:100], pct=25)
 
     res = shell_mod.win_run(cmd, cwd=cwd, shell=sh_name, timeout=timeout, ctx=ctx)
-    if res.get("status") == "needs_approval" and core is not None and not ctx.get("mission"):
-        tier = int(res.get("tier") or 2)
-
-        def _shell_cb(item: Any, approved: bool) -> None:
-            if approved:
-                out = shell_mod.win_run(cmd, cwd=cwd, shell=sh_name, timeout=timeout, ctx={**ctx, "approved": True})
-                item.payload["result"] = out
-
-        qitem = core.APPROVAL_QUEUE.propose(
-            action="shell",
-            summary=f"Run Tier {tier} command: {cmd[:80]}",
-            detail=cmd,
-            tier=tier,
-            payload={"command": cmd, "cwd": cwd, "shell": sh_name},
-            callback=_shell_cb,
-        )
-        res["approval_id"] = qitem.id
-        res["click_only"] = qitem.click_only
-        _emit_progress("approval", "proposed", qitem.summary, status="waiting", meta=qitem.to_dict())
-        return res
 
     # Fail-open Trimtok compression for verbose terminal outputs
     if core is not None and res.get("output"):
@@ -2353,6 +2340,7 @@ def _register_builtin_desktop_tools() -> None:
             "timeout": {"type": "INTEGER", "description": "Timeout in seconds (default 25, max 120)."},
         },
         required=("command",),
+        tier=_shell_tier,
         handler=v3_shell,
     ))
     REGISTRY.register(ToolSpec(

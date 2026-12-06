@@ -47,3 +47,38 @@ def test_a_disabled_tool_never_reaches_the_handler(home, core, monkeypatch):
     out = core.run_server_tool("read_file", {"path": "a.txt"})
 
     assert "turned off" in out.get("error", "") and called == []
+
+
+def test_a_tiered_tool_parks_at_the_pipeline_not_in_its_handler(home, core, monkeypatch):
+    """shell used to propose its own approval; the pipeline owns that gate now."""
+    tools = core._tools()
+    parked: list[dict] = []
+
+    class Queue:
+        def propose(self, action, summary, detail="", tier=2, payload=None, *, callback=None, test_proof=None):
+            parked.append({"action": action, "tier": tier, "callback": callback, "payload": payload})
+            return type("Item", (), {"id": "a1", "click_only": tier >= 4, "summary": summary,
+                                     "to_dict": lambda self: {"id": "a1"}})()
+
+    monkeypatch.setattr(tools.REGISTRY.pipeline(), "approval_queue", Queue())
+
+    out = core.run_server_tool("shell", {"command": "rm -rf /tmp/x"})
+
+    assert out["status"] == "needs_approval" and out["tier"] >= 2
+    assert parked and parked[0]["action"] == "shell", "the pipeline must park it"
+    assert parked[0]["callback"], "an approval that cannot re-run the command is theatre"
+
+
+def test_an_approved_shell_command_runs(home, core, monkeypatch):
+    from dataclasses import replace
+
+    tools = core._tools()
+    seen: list[dict] = []
+    spec = tools.REGISTRY.get("shell")
+    monkeypatch.setitem(tools.REGISTRY._tools, "shell", replace(
+        spec, tier=lambda a, c: 3, handler=lambda args, ctx: seen.append(ctx.get("approved")) or {"ok": True}))
+
+    out = core.run_server_tool("shell", {"command": "deploy"},
+                               {"approved": True, "approval_source": "ui_click"})
+
+    assert out == {"ok": True} and seen == [True]

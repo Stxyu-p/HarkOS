@@ -128,12 +128,14 @@ def _emit(bus: Any, kind: str, step: str, detail: str, *, status: str = "working
         pass
 
 
-def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], tier: int) -> dict[str, Any]:
+def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], tier: int,
+             retry: Optional[Callable[[Any, bool], Any]] = None) -> dict[str, Any]:
     summary = f"{spec.progress_label or spec.label} ({spec.name})"
     detail = f"Tier {tier} action requested for {spec.name}"
     payload = {"tool": spec.name, "args": dict(args)}
     if queue is not None and callable(getattr(queue, "propose", None)):
-        item = queue.propose(action=spec.name, summary=summary, detail=detail, tier=tier, payload=payload)
+        item = queue.propose(action=spec.name, summary=summary, detail=detail, tier=tier,
+                             payload=payload, callback=retry)
         approval_id = str(item.get("id", "")) if isinstance(item, dict) else str(getattr(item, "id", ""))
         click_only = bool(item.get("click_only", tier >= 4)) if isinstance(item, dict) else bool(getattr(item, "click_only", tier >= 4))
     else:
@@ -238,7 +240,9 @@ class ToolPipeline:
             self._notify_incident(spec.name, err, call_args, call_ctx)
             return {"error": err, "code": "click_only_required", "tier": tier, "click_only": True, "tool": spec.name}
         if tier >= 2 and not approved:
-            parked = _propose(self.approval_queue, spec, call_args, tier)
+            retry = lambda item, ok: ok and self.execute(  # noqa: E731 - one closure, no helper needed
+                spec.name, args, {**call_ctx, "approved": True, "approval_source": "ui_click"})
+            parked = _propose(self.approval_queue, spec, call_args, tier, retry)
             _emit(self.progress_bus, "approval", spec.progress_label or spec.label,
                   f"Waiting for Tier {tier} approval", status="waiting_approval",
                   meta={"tool": spec.name, "tier": tier, "click_only": parked["click_only"]})
