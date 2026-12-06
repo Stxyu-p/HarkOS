@@ -1,5 +1,5 @@
 // Browser stand-ins for the engine tests: timers, a fake audio graph and mic, and the engine loader.
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -66,7 +66,9 @@ export function installBrowserFakes() {
 }
 
 export function loadEngine() {
-  const source = readFileSync(join(here, '..', 'src', 'engine.js'), 'utf8')
+  const dir = join(here, '..', 'src', 'engine')
+  const source = readdirSync(dir).filter(f => f.endsWith('.js')).sort()
+    .map(f => readFileSync(join(dir, f), 'utf8')).join('')
 
   return new Function(`${source}\nreturn { createGeminiLiveEngine, harkCreateOrb, harkNoticeShown, harkSample, harkSymbolFor, harkCondense, harkPlain, harkPromisedAction, harkPhaseLabel, harkTaskQueue, harkSettingsModel, harkWriteError }`)()
 }

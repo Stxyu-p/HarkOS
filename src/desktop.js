@@ -448,7 +448,7 @@ function Activity({ call }) {
             ]
           }),
           taskQueue.length
-            ? taskQueue.slice().reverse().map(row => jsxs('div', {
+            ? taskQueue.map(row => jsxs('div', {
                 className: `hark-task${row.status === 'failed' ? ' hark-task--failed' : ''}`,
                 children: [
                   jsx(Codicon, {

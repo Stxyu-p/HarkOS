@@ -157,3 +157,47 @@ lines instead of 24 raw turns; the eval script prints accuracy, p50 latency and 
 
 Until those three have numbers, every comparison above stays "claimed vs code", and the verdict is
 **defend the moat, close the table stakes** — not "we are better".
+
+
+---
+
+## 9. Open-Source Personal-Agent Teardown, 2026-12-06 (Standalone + Tool Upgrades)
+
+Follow-up teardown of four open-source standalone personal-agent / desktop-control projects against
+`hark` (now at modular backend + 10-key rotating pool + 4 universal desktop tools). Focus: what to
+steal to make `hark` **run lightweight standalone** (no heavy Hermes Desktop required for everyday
+use) while keeping a **native Hermes bridge** when heavy multi-step agent power is needed.
+
+### 9.1 Comparison Matrix
+
+| Project | Core Strength (verified via repo/docs) | What to Steal for `hark` | Trap to Avoid |
+|---|---|---|---|
+| **OpenJarvis** (`open-jarvis/openjarvis`) | Local-first 5-primitive stack (`Intelligence / Engine / Agents / Tools+Memory / Learning`), `jarvis serve` + lightweight browser/Tauri tray UI, hardware-aware presets, fast local TTS (Kokoro/Piper/Edge-TTS) | 1. **`hark serve` standalone local server + tray/browser shell** (~50 MB RAM, no Hermes needed).<br>2. **Local TTS offload for `read_aloud`** (Edge-TTS / Kokoro) so reading long novels does not burn Gemini Live's 65K TPM. | Do not bundle local LLM runtimes (Ollama/vLLM) inside `hark` — defeats lightweight desktop footprint. |
+| **Open Interpreter** (`openinterpreter/openinterpreter`) | OS Mode (visual UI + accessibility-tree desktop control), granular sandbox profiles (`read-only` / `workspace-write` / `full`), JSON-RPC/WS `app-server` daemon | 1. **Windows UI Automation / Accessibility Tree sensing** in `desktop_context` (read button/text structure without taking a screenshot).<br>2. **Daemon architecture**: one lightweight local server serving Browser, Tray, CLI, and Hermes Desktop alike. | Do not rewrite core in Rust; Python + zero-bundler JS stays fast to iterate. |
+| **LobeHub** (`lobehub/lobehub`) | First-class MCP client (stdio + SSE) with structured tool returns & vision ingestion, plugin gateway/manifest ecosystem, cross-platform desktop + PWA | 1. **Direct local MCP client in standalone mode** so `hark` can call local MCP servers (`memcore`, `obsidian`, `filesystem`, etc.) without Hermes running.<br>2. **Structured rich returns** (text + optional image/preview) from tools. | Do not adopt Next.js + Postgres + Redis + S3 stack — heavier than Hermes itself. |
+| **Leon AI** (`leon-ai/leon`) | Fully self-hosted standalone assistant, 3 execution modes (**Controlled** deterministic skills / **Smart** / **Agent** `SKILL.md`), offline **wake-word / hotword** trigger | 1. **Global Push-to-Talk / Wake-Word trigger** on Windows so `hark` works hands-free from any app without keeping the UI open.<br>2. **Deterministic fast-path tools** (<100ms) vs agent escalation (matches our 3-tier autonomy). | Do not build a separate legacy NLU/intent-classifier pipeline — Gemini Live handles natural Thai natively. |
+
+### 9.2 Dual-Mode Architecture: Standalone-First + Native Hermes Bridge
+
+Today `hark` is hard-coupled to Hermes in 4 places (`_home()`, `load_settings()`/`save_settings()`,
+`resolve_api_key()`, and `env.rpc(...)` for delegation). Decoupling them into a thin `hark_host.py`
+adapter unlocks both worlds with minimal code:
+
+1. **Standalone Mode (`python hark_serve.py` → `http://127.0.0.1:7865`)**
+   - Settings stored in `~/.hark/config.json`; API keys come straight from `hark_pool.py` (`~/.config/gemini-api/keys.json` 10-key pool).
+   - Memory reads/writes directly via `memcore` CLI (no Hermes process required).
+   - Full Universal Desktop Suite works out of the box (`desktop_open`, `read_aloud`, `desktop_context`, `ask_web`, `media_control`, `set_timer`, `look`, `read_file`, `grep_project`, `edit_line`, `undo_edit`).
+   - Serves the existing `dashboard/dist/` UI directly via FastAPI + `uvicorn` (~50 MB RAM).
+2. **Native Hermes Bridge (auto-detected when Hermes is running or loaded as a plugin)**
+   - Automatically attaches `ask_hermes`, `check_hermes`, `cancel_hermes`, `list_threads`, `read_thread`, `message_thread`, `stop_thread`, `list_subagents`, `steer_subagent`, `mcp_tools`, and `phone_tools`.
+   - When Hermes is offline, those tools are cleanly omitted from `tool_catalog()` instead of failing — zero friction, zero heavy startup.
+
+### 9.3 Ranked Upgrade Roadmap (Steal List v2)
+
+| Priority | Upgrade | Inspired By | Cost | Why It Matters |
+|---|---|---|---|---|
+| **P0** | **`hark_host.py` + `hark_serve.py` (Standalone Mode + Native Hermes Bridge)** | OpenJarvis + Leon | M | Use `hark` daily at ~50 MB RAM without launching Hermes Desktop; auto-bridge Hermes when needed. |
+| **P1** | **Global Hotkey / System Tray (`Alt+Space` talk from any window)** | Leon + OpenJarvis | S | True hands-free desktop secretary without switching to a browser tab. |
+| **P2** | **Accessibility-Tree UI reading in `desktop_context`** | Open Interpreter | M | Read active app controls/text deterministically in <20ms instead of burning vision tokens with `look`. |
+| **P3** | **Standalone Local MCP Client (stdio)** | LobeHub | M | Plug Obsidian, GitHub, filesystem, or custom MCP servers directly into standalone `hark`. |
+| **P4** | **Local TTS offload for long `read_aloud` sessions (Edge-TTS / Kokoro)** | OpenJarvis | M | Read entire novel chapters without hitting Gemini Live's 65K TPM ceiling. |

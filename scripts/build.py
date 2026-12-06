@@ -43,7 +43,9 @@ def dashboard_manifest() -> str:
 
 
 def _engine(indent: str = "") -> str:
-    text = (SRC / "engine.js").read_text(encoding="utf-8").rstrip() + "\n"
+    parts = sorted((SRC / "engine").glob("*.js"))
+    assert parts, "src/engine/*.js files missing"
+    text = "".join(p.read_text(encoding="utf-8") for p in parts).rstrip() + "\n"
     if not indent:
         return text
     return "".join((indent + line) if line.strip() else line for line in text.splitlines(True))

@@ -24,7 +24,12 @@ NEEDED = ("ruamel", "fastapi", "httpx", "websockets")
 def hermes_agent() -> Path | None:
     candidates = [os.environ.get("HARK_HERMES_AGENT", "")]
     home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
-    candidates += [str(Path(home) / "hermes-agent"), str(Path.home() / ".hermes" / "hermes-agent")]
+    local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    candidates += [
+        str(Path(home) / "hermes-agent"),
+        str(Path.home() / ".hermes" / "hermes-agent"),
+        str(Path(local_app) / "hermes" / "hermes-agent"),
+    ]
     for raw in candidates:
         path = Path(raw) if raw else None
         if path and (path / "hermes_cli").is_dir() and (path / "agent").is_dir():
@@ -69,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     gates = [
         run("generated bundles match src/", [sys.executable, "scripts/build.py", "--check"], env),
         run("python suite", [sys.executable, "-m", "pytest", "tests/", "-q"], env),
-        run("node suite", ["node", "tests/engine.test.mjs"], env),
+        run("node engine suite", ["node", "tests/engine.test.mjs"], env),
+        run("node task queue suite", ["node", "tests/task_queue_order.test.mjs"], env),
     ]
     passed = sum(gates)
     print(f"\n{passed}/{len(gates)} gates passed · hermes source: {agent}")

@@ -1,0 +1,1308 @@
+"""Declarative server tool registry and Desktop Action Pack for hark.
+
+One place to define a server-side voice tool:
+    ToolSpec(name, description, properties, required, handler, label, setting=...)
+
+Both ``tool_catalog()`` and ``run_server_tool()`` read from this registry, so adding a
+new server tool does not require editing five files or risking a forgotten setting gate.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import html as _html
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+
+
+_S = {"type": "STRING"}
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    handler: Callable[[dict[str, Any], Optional[dict[str, Any]]], dict[str, Any]]
+    label: str
+    properties: dict[str, Any] = field(default_factory=dict)
+    required: tuple[str, ...] = ()
+    setting: Optional[str] = None
+    default_enabled: bool = True
+    posix_only: bool = False
+    delegate_gate: bool = False
+    async_reply: bool = False
+    where: str = "server"
+
+    def declaration(self) -> dict[str, Any]:
+        decl: dict[str, Any] = {"name": self.name, "description": self.description}
+        if self.properties:
+            decl["parameters"] = {"type": "OBJECT", "properties": self.properties}
+            if self.required:
+                decl["parameters"]["required"] = list(self.required)
+        return decl
+
+    def is_enabled(self, settings: dict[str, Any]) -> bool:
+        if self.posix_only and os.name != "posix":
+            return False
+        if self.setting is None:
+            return True
+        return bool(settings.get(self.setting, self.default_enabled))
+
+
+_CORE_REF: Any = None
+_CORE_TOOLS_REGISTERED = False
+
+
+def bind_core(core_module: Any) -> None:
+    global _CORE_REF
+    _CORE_REF = core_module
+
+
+def _core() -> Any:
+    if _CORE_REF is not None:
+        return _CORE_REF
+    return sys.modules.get("hermes_hark_core") or sys.modules.get("hark_core")
+
+
+def register_core_tools(core: Any) -> None:
+    """Register the built-in server tools (memory, system, shell, project files) once."""
+    global _CORE_TOOLS_REGISTERED
+    bind_core(core)
+    if _CORE_TOOLS_REGISTERED:
+        return
+    _CORE_TOOLS_REGISTERED = True
+
+    REGISTRY.register(ToolSpec(
+        name="recall_memory",
+        label="Searched memory",
+        description=(
+            "Search the user's long-term memory in Hermes (its active memory provider, such as memcore, "
+            "plus Hermes' built-in memory). Use proactively when preferences, past decisions or "
+            "personal context would help."
+        ),
+        properties={"query": {**_S, "description": "What to look for."}},
+        required=("query",),
+        handler=lambda a, _ctx: _core().recall_memory(a.get("query", "")),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="remember",
+        label="Saved memory",
+        description=(
+            "Save one durable fact the user told you to keep: a preference, a decision, a rule or a "
+            "standing fact. Use it the moment they say to remember something, or when they state "
+            "something that will still be true next month. One fact per call, in their words."
+        ),
+        properties={
+            "text": {**_S, "description": "The fact, written so it stands alone later."},
+            "type": {**_S, "enum": ["fact", "decision", "preference", "note", "lesson"],
+                     "description": "What kind of memory it is. Default fact."},
+        },
+        required=("text",),
+        handler=lambda a, _ctx: _core().remember(a.get("text", ""), str(a.get("type") or "")),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="search_conversations",
+        label="Searched past chats",
+        description=(
+            "Full-text search over the user's past Hermes conversations. Use for 'what did we decide "
+            "about X' or 'find the chat where we did Y'."
+        ),
+        properties={
+            "query": {**_S, "description": "Keywords or a phrase."},
+            "sort": {**_S, "enum": ["relevance", "newest", "oldest"]},
+        },
+        required=("query",),
+        handler=lambda a, _ctx: _core().search_conversations(a.get("query", ""), str(a.get("sort") or "")),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="system_check",
+        label="System check",
+        setting="system_checks",
+        default_enabled=False,
+        description="Read-only facts about the computer Hermes runs on, without starting an agent turn.",
+        properties={
+            "check": {**_S, "enum": sorted(core.SYSTEM_CHECKS),
+                      "description": "time, uptime, load, memory, disk, os, top_processes, git_status, git_log"},
+        },
+        required=("check",),
+        handler=lambda a, _ctx: _core().system_check(a.get("check", "")),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="run_readonly",
+        label="Ran a read-only command",
+        setting="readonly_shell",
+        default_enabled=False,
+        posix_only=True,
+        delegate_gate=True,
+        description=(
+            "Run ONE read-only command on the computer Hermes runs on and get its output, for questions "
+            "like 'is the backup container up', 'how much disk is left', 'what do the last log lines say'. "
+            "Plain commands only (ls, df, du, free, ps, cat, head, tail, grep, find, git status/log, "
+            "docker ps/logs, systemctl status, journalctl, ...): no pipes, redirects, sudo or chaining. "
+            "Every command passes hard safety rules and a safety review that sees this call; if it is "
+            "refused, say why in a sentence. Offer ask_hermes instead only if the refusal was not about "
+            "secrets; a secret file or credential stays private on every route. "
+            "Never use it to change anything."
+        ),
+        properties={
+            "command": {**_S, "description": "The single command line, e.g. 'df -h /' or 'docker ps'."},
+            "why": {**_S, "description": "In a few words, what the user wants to know."},
+        },
+        required=("command", "why"),
+        handler=lambda a, ctx: _core().run_readonly(a, ctx),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="read_file",
+        label="Read a project file",
+        setting="file_tools",
+        default_enabled=True,
+        description=(
+            "Read a text file from the project folder, with line numbers. Use it before answering "
+            "about code, and before changing anything in a file. For a big file, grep_project first "
+            "then read the window you need."
+        ),
+        properties={
+            "path": {**_S, "description": "Path relative to the project folder, e.g. src/engine.js."},
+            "offset": {"type": "INTEGER", "description": "First line to show (default 1)."},
+            "limit": {"type": "INTEGER", "description": "How many lines (default 400, max 400)."},
+        },
+        required=("path",),
+        handler=lambda a, _ctx: _core().read_project_file(a),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="grep_project",
+        label="Searched the project",
+        setting="file_tools",
+        default_enabled=True,
+        description=(
+            "Search the project folder for a word or pattern and get file:line hits. Use it to find "
+            "where something lives instead of reading whole files."
+        ),
+        properties={
+            "pattern": {**_S, "description": "Text or a regular expression to find."},
+            "glob": {**_S, "description": "File filter such as *.py (default: every file)."},
+            "ignore_case": {"type": "BOOLEAN", "description": "Match regardless of case when true."},
+            "limit": {"type": "INTEGER", "description": "Max hits (default 20, max 50)."},
+        },
+        required=("pattern",),
+        handler=lambda a, _ctx: _core().grep_project(a),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="edit_line",
+        label="Proposed a file edit",
+        setting="file_edits",
+        default_enabled=True,
+        description=(
+            "Propose ONE small change to a project file: replace an exact piece of text, or append a "
+            "line. Nothing is written when you call it — the user approves the change on screen first. "
+            "Read the file with read_file before calling, and copy the text to replace exactly."
+        ),
+        properties={
+            "path": {**_S, "description": "Path relative to the project folder."},
+            "op": {**_S, "enum": ["replace", "append"],
+                   "description": "replace (default) swaps exact text; append adds one line at the end."},
+            "old": {**_S, "description": "For replace: the exact existing text, unique in the file."},
+            "new": {**_S, "description": "The replacement text, or the line to append."},
+        },
+        required=("path", "new"),
+        handler=lambda a, _ctx: _core().edit_project_file(a),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="undo_edit",
+        label="Undid a file edit",
+        setting="file_edits",
+        default_enabled=True,
+        description=(
+            "Put a project file back the way it was before its last approved edit. Use it when the "
+            "user says undo, revert or put it back. Nothing else is touched."
+        ),
+        properties={"path": {**_S, "description": "Path relative to the project folder."}},
+        required=("path",),
+        handler=lambda a, _ctx: _core().undo_project_file(a),
+    ))
+
+
+class ToolRegistry:
+    """Thread-safe registry for server tools."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tools: dict[str, ToolSpec] = {}
+
+    def register(self, spec: ToolSpec) -> ToolSpec:
+        with self._lock:
+            self._tools[spec.name] = spec
+        return spec
+
+    def get(self, name: str) -> Optional[ToolSpec]:
+        with self._lock:
+            return self._tools.get(name)
+
+    def names(self) -> set[str]:
+        with self._lock:
+            return set(self._tools.keys())
+
+    def catalog(self, settings: dict[str, Any]) -> list[dict[str, Any]]:
+        with self._lock:
+            specs = list(self._tools.values())
+        out: list[dict[str, Any]] = []
+        for spec in specs:
+            if spec.is_enabled(settings):
+                entry: dict[str, Any] = {
+                    "declaration": spec.declaration(),
+                    "where": spec.where,
+                    "label": spec.label,
+                }
+                if spec.async_reply:
+                    entry["async"] = True
+                out.append(entry)
+        return out
+
+    def dispatch(
+        self,
+        name: str,
+        args: dict[str, Any],
+        settings: dict[str, Any],
+        context: Optional[dict[str, Any]] = None,
+    ) -> Optional[dict[str, Any]]:
+        spec = self.get(name)
+        if spec is None:
+            return None
+        if not spec.delegate_gate and not spec.is_enabled(settings):
+            return {"error": f"{name} is turned off in the hark settings."}
+        return spec.handler(args, context)
+
+
+REGISTRY = ToolRegistry()
+
+
+# ── Desktop Action Pack: open_url, media_control, read_story ────────────────────────────────────
+
+_SEARCH_TEMPLATES = {
+    "youtube": "https://www.youtube.com/results?search_query={q}",
+    "spotify": "https://open.spotify.com/search/{q}",
+    "google": "https://www.google.com/search?q={q}",
+    "web": "https://www.google.com/search?q={q}",
+}
+
+
+def _validate_http_url(raw: str) -> str:
+    url = str(raw or "").strip()
+    if not url:
+        raise ValueError("A url or search query is required.")
+    if "://" not in url and "." in url and not any(ch.isspace() for ch in url):
+        url = "https://" + url
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Only http:// and https:// web URLs are allowed.")
+    return url
+
+
+def _open_browser_url(url: str) -> bool:
+    return bool(webbrowser.open(url, new=2))
+
+
+def desktop_open(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Universal desktop launcher: open an app, play music, open a URL, or search the web."""
+    target = str(args.get("target") or args.get("url") or args.get("query") or args.get("app") or "").strip()
+    kind = str(args.get("kind") or "auto").strip().lower()
+    site = str(args.get("site") or "youtube").strip().lower()
+    if not target:
+        return {"error": "target is required (app name, song, URL, or search query)."}
+
+    if kind == "auto":
+        if _resolve_app_id(target):
+            kind = "app"
+        elif target.startswith(("http://", "https://")) or (
+            "." in target and "://" not in target and not any(ch.isspace() for ch in target)
+        ):
+            kind = "url"
+        else:
+            kind = "search"
+            if "site" not in args:
+                site = "google"
+
+    if kind == "app":
+        app_id = _resolve_app_id(target)
+        if not app_id:
+            return {
+                "error": f"App '{target}' is not in the safe desktop app list. "
+                         f"Available: {', '.join(sorted(_APP_CATALOG))}."
+            }
+        try:
+            launched = _launch_app(app_id)
+        except Exception as exc:
+            return {"error": f"Could not open {app_id}: {exc}"}
+        return {"status": "opened", "kind": "app", "app": app_id, "target": launched}
+
+    if kind == "music":
+        if site == "spotify":
+            url = f"https://open.spotify.com/search/{urllib.parse.quote(target)}"
+            mode = "opened"
+        else:
+            vid = _resolve_youtube_video_id(target)
+            if vid:
+                url = f"https://www.youtube.com/watch?v={vid}"
+                mode = "playing"
+            else:
+                url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(target)}"
+                mode = "search"
+        try:
+            opened = _open_browser_url(url)
+        except Exception as exc:
+            return {"error": f"Could not open music player: {exc}"}
+        return {"status": mode if opened else "requested", "kind": "music", "site": site, "query": target, "url": url}
+
+    if kind == "url":
+        try:
+            url = _validate_http_url(target)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        try:
+            opened = _open_browser_url(url)
+        except Exception as exc:
+            return {"error": f"Could not open browser: {exc}"}
+        return {"status": "opened" if opened else "requested", "kind": "url", "url": url}
+
+    if kind == "search":
+        template = _SEARCH_TEMPLATES.get(site, _SEARCH_TEMPLATES["google"])
+        url = template.format(q=urllib.parse.quote_plus(target))
+        try:
+            opened = _open_browser_url(url)
+        except Exception as exc:
+            return {"error": f"Could not open browser: {exc}"}
+        return {"status": "opened" if opened else "requested", "kind": "search", "site": site, "url": url}
+
+    return {"error": "kind must be auto, app, music, url, or search."}
+
+
+def open_url(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Compatibility helper delegating to desktop_open."""
+    if args.get("url"):
+        return desktop_open({"target": args["url"], "kind": "url"}, context)
+    return desktop_open({"target": args.get("query", ""), "kind": "search", "site": args.get("site", "web")}, context)
+
+
+# Windows Virtual-Key codes for hardware media keys (no shell, no external packages).
+_WIN_MEDIA_KEYS: dict[str, int] = {
+    "play_pause": 0xB3,   # VK_MEDIA_PLAY_PAUSE
+    "next": 0xB0,         # VK_MEDIA_NEXT_TRACK
+    "previous": 0xB1,     # VK_MEDIA_PREV_TRACK
+    "stop": 0xB2,         # VK_MEDIA_STOP
+    "volume_up": 0xAF,    # VK_VOLUME_UP
+    "volume_down": 0xAE,  # VK_VOLUME_DOWN
+    "mute": 0xAD,         # VK_VOLUME_MUTE
+}
+
+_KEYEVENTF_KEYUP = 0x0002
+
+
+def _send_media_key(action: str, steps: int = 1) -> None:
+    if os.name == "nt":
+        vk = _WIN_MEDIA_KEYS[action]
+        user32 = ctypes.windll.user32
+        for _ in range(steps):
+            user32.keybd_event(vk, 0, 0, 0)
+            user32.keybd_event(vk, 0, _KEYEVENTF_KEYUP, 0)
+        return
+    if sys.platform == "darwin":
+        scripts = {
+            "mute": "set volume with output muted",
+            "volume_up": "set volume output volume ((output volume of (get volume settings)) + 10)",
+            "volume_down": "set volume output volume ((output volume of (get volume settings)) - 10)",
+        }
+        if action in scripts:
+            subprocess.run(["osascript", "-e", scripts[action]], check=True, timeout=5,
+                           stdin=subprocess.DEVNULL, capture_output=True)
+            return
+        raise RuntimeError(f"media_control '{action}' is not supported on macOS without a player app.")
+    playerctl = shutil.which("playerctl")
+    if playerctl and action in ("play_pause", "next", "previous", "stop"):
+        cmd = {"play_pause": "play-pause", "next": "next", "previous": "previous", "stop": "stop"}[action]
+        subprocess.run([playerctl, cmd], check=True, timeout=5,
+                       stdin=subprocess.DEVNULL, capture_output=True)
+        return
+    raise RuntimeError(f"media_control '{action}' is not available on this OS.")
+
+
+def media_control(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Send a media playback or volume key to the OS."""
+    action = str(args.get("action") or "").strip().lower()
+    if action not in _WIN_MEDIA_KEYS:
+        return {"error": f"Unknown action. Choose one of: {', '.join(sorted(_WIN_MEDIA_KEYS))}."}
+    try:
+        steps = int(args.get("steps") or 1)
+    except (TypeError, ValueError):
+        steps = 1
+    steps = max(1, min(steps, 10))
+    if action not in ("volume_up", "volume_down"):
+        steps = 1
+    try:
+        _send_media_key(action, steps)
+    except Exception as exc:
+        return {"error": f"Could not control media: {exc}"}
+    return {"status": "ok", "action": action, "steps": steps}
+
+
+# ── Story / Document Aloud Reader (chunked + bookmarked per profile) ────────────────────────────
+
+_READER_LOCK = threading.Lock()
+_READER_STATE: dict[str, dict[str, Any]] = {}
+_READER_MAX_BYTES = 1_500_000  # 1.5 MB text/HTML cap per story/chapter
+_READER_DEFAULT_CHARS = 1200
+
+
+class _TextExtractor(HTMLParser):
+    """Strip scripts, styles, and HTML tags into clean speech-ready paragraphs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip = 0
+        self._parts: list[str] = []
+        self._in_title = False
+        self.title = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "svg", "nav", "footer"):
+            self._skip += 1
+        elif t == "title":
+            self._in_title = True
+        elif t in ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "blockquote"):
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "svg", "nav", "footer") and self._skip > 0:
+            self._skip -= 1
+        elif t == "title":
+            self._in_title = False
+        elif t in ("p", "div", "li", "h1", "h2", "h3", "h4", "blockquote"):
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title and not self.title:
+            self.title = re.sub(r"\s+", " ", data).strip()[:120]
+        if self._skip == 0:
+            self._parts.append(data)
+
+    def text(self) -> str:
+        raw = _html.unescape("".join(self._parts))
+        lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw.splitlines()]
+        return "\n".join(ln for ln in lines if ln)
+
+
+def _strip_html(raw: str) -> tuple[str, str]:
+    parser = _TextExtractor()
+    parser.feed(raw)
+    parser.close()
+    return parser.title, parser.text()
+
+
+def _split_chunks(text: str, chunk_chars: int) -> list[str]:
+    """Split text into natural paragraph/sentence chunks of roughly chunk_chars."""
+    text = text.strip()
+    if not text:
+        return []
+    chunks: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        end = min(n, pos + chunk_chars)
+        if end < n:
+            # Prefer paragraph break, then sentence/space break.
+            window = text[pos:end]
+            cut = window.rfind("\n")
+            if cut < chunk_chars // 3:
+                for sep in (". ", "! ", "? ", "ฯ ", " "):
+                    idx = window.rfind(sep)
+                    if idx >= chunk_chars // 2:
+                        cut = idx + len(sep)
+                        break
+            if cut > 0:
+                end = pos + cut
+        piece = text[pos:end].strip()
+        if piece:
+            chunks.append(piece)
+        pos = end if end > pos else pos + chunk_chars
+    return chunks
+
+
+def _fetch_url_text(url: str) -> tuple[str, str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "hark-reader/1.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        ctype = str(resp.headers.get("Content-Type") or "").lower()
+        data = resp.read(_READER_MAX_BYTES + 1)
+    if len(data) > _READER_MAX_BYTES:
+        data = data[:_READER_MAX_BYTES]
+    text = data.decode("utf-8", errors="replace")
+    if "html" in ctype or "<html" in text[:400].lower() or "<body" in text[:1000].lower():
+        return _strip_html(text)
+    return urllib.parse.urlparse(url).path.rsplit("/", 1)[-1] or url, text
+
+
+def _load_story_source(source: str, project_root: Optional[Path]) -> tuple[str, str]:
+    source = source.strip()
+    if source.startswith(("http://", "https://")):
+        url = _validate_http_url(source)
+        return _fetch_url_text(url)
+
+    # Local text/markdown/html file inside project_root (never hidden or outside root).
+    if project_root is None:
+        raise ValueError("No project folder is set for local files. Pass an http(s) URL or set project_root.")
+    raw = source.replace("\\", "/")
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raise ValueError("Give the file path relative to the project folder, or an http(s) URL.")
+    parts = [p for p in raw.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts:
+        raise ValueError("That path is outside the project folder.")
+    if any(p.startswith(".") for p in parts):
+        raise ValueError("Hidden files and folders are off limits.")
+    target = (project_root / "/".join(parts)).resolve()
+    if target != project_root and project_root not in target.parents:
+        raise ValueError("That path is outside the project folder.")
+    if not target.is_file():
+        raise ValueError(f"No file at {source}.")
+    data = target.read_bytes()[:_READER_MAX_BYTES]
+    if b"\x00" in data[:4096]:
+        raise ValueError("That is a binary file, not readable text.")
+    text = data.decode("utf-8", errors="replace")
+    if target.suffix.lower() in (".html", ".htm"):
+        title, clean = _strip_html(text)
+        return title or target.name, clean
+    return target.name, text
+
+
+def _bookmark_file() -> Optional[Path]:
+    core = _core()
+    if core is None:
+        return None
+    try:
+        return Path(core._home()) / "hark" / "reading.json"
+    except Exception:
+        return None
+
+
+def _load_bookmarks() -> dict[str, Any]:
+    path = _bookmark_file()
+    if path is None or not path.is_file():
+        return {"last": "", "books": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {"last": str(data.get("last") or ""), "books": dict(data.get("books") or {})}
+    except (OSError, ValueError):
+        pass
+    return {"last": "", "books": {}}
+
+
+def _save_bookmark(source: str, title: str, index: int, total: int, chars: int) -> None:
+    path = _bookmark_file()
+    if path is None:
+        return
+    try:
+        data = _load_bookmarks()
+        data["last"] = source
+        data["books"][source] = {
+            "title": title, "index": index, "total": total, "chars": chars, "updated": int(time.time())
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _list_readable_files(project_root: Optional[Path]) -> list[str]:
+    if project_root is None or not project_root.is_dir():
+        return []
+    exts = {".txt", ".md", ".html", ".htm"}
+    skip = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(project_root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in skip)
+        base = Path(dirpath)
+        for fn in sorted(filenames):
+            if fn.startswith(".") or Path(fn).suffix.lower() not in exts:
+                continue
+            try:
+                rel = str((base / fn).relative_to(project_root)).replace("\\", "/")
+            except ValueError:
+                continue
+            found.append(rel)
+            if len(found) >= 30:
+                return found
+    return found
+
+
+def _summarise_for_reading(text: str, title: str) -> Optional[str]:
+    """Condense long articles/docs for spoken reading via workhorse pool (best-effort)."""
+    core = _core()
+    if core is None:
+        return None
+    try:
+        pool_mod = core._pool()
+        fallback_key, _ = core.resolve_api_key()
+        out = pool_mod.generate_text(
+            f"Summarise '{title}' for spoken audio in clear, natural paragraphs (same language as the text, no markdown):\n\n{text[:12000]}",
+            models=pool_mod.FAST_TEXT_LADDER,
+            max_tokens=500,
+            timeout=12,
+            fallback_key=fallback_key or "",
+        )
+        return str(out.get("text") or "").strip() or None
+    except Exception:
+        return None
+
+
+def read_aloud(
+    args: dict[str, Any],
+    context: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Universal reader: read any file, web URL, or clipboard aloud in passages with persistent bookmarks."""
+    ctx = context or {}
+    scope = str(ctx.get("scope") or "default")
+    project_root: Optional[Path] = ctx.get("project_root")
+
+    source = str(args.get("source") or "").strip()
+    action = str(args.get("action") or ("start" if source else "next")).strip().lower()
+    mode = str(args.get("mode") or "verbatim").strip().lower()
+    if action == "list":
+        bm = _load_bookmarks()
+        return {
+            "status": "library",
+            "last": bm.get("last") or "",
+            "bookmarks": [
+                {"source": src, "title": info.get("title", src), "chunk": int(info.get("index", 0)) + 1, "total": info.get("total", 0)}
+                for src, info in (bm.get("books") or {}).items()
+            ][:15],
+            "files": _list_readable_files(project_root),
+        }
+
+    try:
+        chunk_chars = int(args.get("chars") or _READER_DEFAULT_CHARS)
+    except (TypeError, ValueError):
+        chunk_chars = _READER_DEFAULT_CHARS
+    chunk_chars = max(300, min(chunk_chars, 3000))
+
+    if source and action in ("start", "next", "resume"):
+        if source.lower() == "clipboard":
+            clip = read_clipboard({})
+            if clip.get("refused") or clip.get("error"):
+                return clip
+            full_text = str(clip.get("text") or "").strip()
+            title = "Clipboard"
+        else:
+            try:
+                title, full_text = _load_story_source(source, project_root)
+            except (ValueError, OSError, urllib.error.URLError) as exc:
+                return {"error": str(exc)}
+        if mode == "summary" and len(full_text) > 600:
+            summarised = _summarise_for_reading(full_text, title)
+            if summarised:
+                full_text = summarised
+        chunks = _split_chunks(full_text, chunk_chars)
+        if not chunks:
+            return {"error": "That source has no readable text."}
+        start_idx = 0
+        if action == "resume" and source.lower() != "clipboard":
+            saved = (_load_bookmarks().get("books") or {}).get(source)
+            if isinstance(saved, dict):
+                start_idx = max(0, min(int(saved.get("index", 0)), len(chunks) - 1))
+        book = {"source": source, "title": title, "chunks": chunks, "index": start_idx, "chars": chunk_chars}
+        with _READER_LOCK:
+            _READER_STATE[scope] = book
+        if source.lower() != "clipboard":
+            _save_bookmark(source, title, start_idx, len(chunks), chunk_chars)
+        return {
+            "status": "reading",
+            "title": title,
+            "mode": mode,
+            "chunk": start_idx + 1,
+            "total_chunks": len(chunks),
+            "has_more": start_idx + 1 < len(chunks),
+            "text": chunks[start_idx],
+            "note": "Read this passage aloud naturally. Pause at the end and wait for the user to say continue, stop, or skip.",
+        }
+
+    with _READER_LOCK:
+        book = _READER_STATE.get(scope)
+
+    if book is None:
+        bm = _load_bookmarks()
+        last_src = bm.get("last") or ""
+        if last_src:
+            saved = (bm.get("books") or {}).get(last_src) or {}
+            saved_chars = max(300, min(int(saved.get("chars") or _READER_DEFAULT_CHARS), 3000))
+            try:
+                title, full_text = _load_story_source(last_src, project_root)
+                chunks = _split_chunks(full_text, saved_chars)
+                if chunks:
+                    saved_idx = max(0, min(int(saved.get("index", 0)), len(chunks) - 1))
+                    book = {"source": last_src, "title": title, "chunks": chunks, "index": saved_idx, "chars": saved_chars}
+                    with _READER_LOCK:
+                        _READER_STATE[scope] = book
+            except Exception:
+                book = None
+
+    if not book:
+        return {"error": "Nothing is open to read yet. Pass a file path, web URL, 'clipboard', or action='list'."}
+
+    with _READER_LOCK:
+        chunks = book["chunks"]
+        idx = int(book["index"])
+        if action == "status":
+            return {
+                "status": "bookmarked",
+                "title": book["title"],
+                "source": book["source"],
+                "chunk": idx + 1,
+                "total_chunks": len(chunks),
+                "has_more": idx + 1 < len(chunks),
+            }
+        if action == "next":
+            if idx + 1 >= len(chunks):
+                return {
+                    "status": "finished",
+                    "title": book["title"],
+                    "chunk": len(chunks),
+                    "total_chunks": len(chunks),
+                    "has_more": False,
+                    "note": "Reached the end of this source.",
+                }
+            idx += 1
+            book["index"] = idx
+        elif action == "previous":
+            idx = max(0, idx - 1)
+            book["index"] = idx
+        elif action == "start":
+            idx = 0
+            book["index"] = 0
+        elif action == "resume":
+            pass
+        else:
+            return {"error": "action must be start, resume, next, previous, status, or list."}
+        text = chunks[idx]
+        total = len(chunks)
+        title = book["title"]
+        src_name = book["source"]
+        c_size = int(book.get("chars") or chunk_chars)
+
+    if src_name.lower() != "clipboard":
+        _save_bookmark(src_name, title, idx, total, c_size)
+    return {
+        "status": "reading",
+        "title": title,
+        "chunk": idx + 1,
+        "total_chunks": total,
+        "has_more": idx + 1 < total,
+        "text": text,
+        "note": "Read this passage aloud naturally. Pause at the end and wait for the user.",
+    }
+
+
+read_story = read_aloud
+
+
+# ── Clipboard, Active Window & Local Desktop Timers ─────────────────────────────────────────────
+
+_SECRET_CLIP_RE = re.compile(
+    r"(?:AIza[0-9A-Za-z\-_]{30,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY)",
+    re.I,
+)
+
+
+def _get_clipboard_text() -> str:
+    if os.name == "nt":
+        CF_UNICODETEXT = 13
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        if not user32.OpenClipboard(0):
+            raise RuntimeError("Clipboard is busy.")
+        try:
+            handle = user32.GetClipboardData(CF_UNICODETEXT)
+            if not handle:
+                return ""
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                return ""
+            try:
+                return ctypes.wstring_at(ptr)
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+    if sys.platform == "darwin":
+        return subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=3, check=True).stdout
+    for cmd in (["wl-paste", "--no-newline"], ["xclip", "-o", "-selection", "clipboard"]):
+        if shutil.which(cmd[0]):
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=True).stdout
+    raise RuntimeError("No clipboard utility found on this OS.")
+
+
+def read_clipboard(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Read plain text currently copied to the user's clipboard (secret-guarded)."""
+    try:
+        text = _get_clipboard_text()
+    except Exception as exc:
+        return {"error": f"Could not read clipboard: {exc}"}
+    text = str(text or "").strip()
+    if not text:
+        return {"status": "empty", "text": ""}
+    if _SECRET_CLIP_RE.search(text):
+        return {"refused": True, "layer": "secrets", "reason": "clipboard looks like a key or secret"}
+    limit = 4000
+    truncated = len(text) > limit
+    return {"status": "ok", "chars": len(text), "truncated": truncated, "text": text[:limit]}
+
+
+def _get_active_window_title() -> str:
+    if os.name == "nt":
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value.strip()
+    if sys.platform == "darwin":
+        out = subprocess.run(
+            ["osascript", "-e", 'tell application "System Events" to get name of first process whose frontmost is true'],
+            capture_output=True, text=True, timeout=3, check=True,
+        ).stdout
+        return out.strip()
+    if shutil.which("xdotool"):
+        return subprocess.run(["xdotool", "getactivewindow", "getwindowname"], capture_output=True, text=True, timeout=3, check=True).stdout.strip()
+    return ""
+
+
+def active_window(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Return the title of the currently focused desktop window (<5ms, no screenshot)."""
+    try:
+        title = _get_active_window_title()
+    except Exception as exc:
+        return {"error": f"Could not read active window: {exc}"}
+    return {"status": "ok", "title": title or "(none)"}
+
+
+_TIMER_LOCK = threading.Lock()
+_TIMERS: dict[str, dict[str, Any]] = {}
+
+
+def _notify_timer(label: str) -> None:
+    """Best-effort audible/visual alert when a local desktop timer fires."""
+    if os.name == "nt":
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        except Exception:
+            pass
+
+
+def set_timer(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Set, list, or cancel a local desktop countdown reminder (no iPhone required)."""
+    action = str(args.get("action") or "set").strip().lower()
+    if action == "list":
+        now = time.time()
+        with _TIMER_LOCK:
+            rows = [
+                {
+                    "id": tid,
+                    "label": t["label"],
+                    "fired": bool(t["fired"]),
+                    "seconds_left": max(0, round(t["ends_at"] - now)),
+                }
+                for tid, t in _TIMERS.items()
+            ]
+        return {"status": "ok", "timers": rows}
+
+    if action == "cancel":
+        tid = str(args.get("timer_id") or "").strip()
+        with _TIMER_LOCK:
+            target = _TIMERS.pop(tid, None) if tid else None
+            if target is None and not tid and len(_TIMERS) == 1:
+                tid, target = _TIMERS.popitem()
+        if not target:
+            return {"error": "No matching timer to cancel."}
+        target["handle"].cancel()
+        return {"status": "cancelled", "id": tid, "label": target["label"]}
+
+    # action == "set"
+    try:
+        secs = float(args.get("seconds") or 0) + float(args.get("minutes") or 0) * 60.0
+    except (TypeError, ValueError):
+        return {"error": "Provide seconds or minutes as a number."}
+    if secs < 1 or secs > 86400:
+        return {"error": "Timer must be between 1 second and 24 hours."}
+    label = str(args.get("label") or "Reminder").strip()[:120] or "Reminder"
+    tid = f"t-{os.urandom(3).hex()}"
+
+    def _fire() -> None:
+        with _TIMER_LOCK:
+            rec = _TIMERS.get(tid)
+            if rec:
+                rec["fired"] = True
+        _notify_timer(label)
+
+    handle = threading.Timer(secs, _fire)
+    handle.daemon = True
+    ends_at = time.time() + secs
+    with _TIMER_LOCK:
+        _TIMERS[tid] = {"label": label, "ends_at": ends_at, "fired": False, "handle": handle}
+    handle.start()
+    return {"status": "set", "id": tid, "label": label, "seconds": round(secs)}
+
+
+def desktop_context(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Universal fast desktop sensing (<10ms, no screenshot): window, clipboard, time, or all."""
+    what = str(args.get("what") or "all").strip().lower()
+    if what == "window":
+        res = active_window({})
+        return {"status": "ok", "window": res.get("title", "(none)")} if "error" not in res else res
+    if what == "clipboard":
+        return read_clipboard({})
+    if what == "time":
+        import datetime as _dt
+        return {"status": "ok", "time": _dt.datetime.now().astimezone().strftime("%A %d %B %Y, %H:%M:%S %Z")}
+    if what == "all":
+        import datetime as _dt
+        win = active_window({})
+        clip = read_clipboard({})
+        if clip.get("refused"):
+            clip_preview, clip_chars = "[redacted secret]", 0
+        elif clip.get("error"):
+            clip_preview, clip_chars = "", 0
+        else:
+            raw_clip = str(clip.get("text") or "")
+            clip_preview = raw_clip[:120] + ("…" if len(raw_clip) > 120 else "")
+            clip_chars = len(raw_clip)
+        return {
+            "status": "ok",
+            "window": win.get("title", "(none)"),
+            "clipboard_preview": clip_preview,
+            "clipboard_chars": clip_chars,
+            "time": _dt.datetime.now().astimezone().strftime("%A %d %B %Y, %H:%M"),
+        }
+    return {"error": "what must be all, window, clipboard, or time."}
+
+
+def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Universal web Q&A: search the web via Gemini 2.5 Grounding OR read and answer about a specific URL."""
+    query = str(args.get("query") or "").strip()[:500]
+    raw_url = str(args.get("url") or "").strip()
+    if not query and not raw_url:
+        return {"error": "query or url is required"}
+    core = _core()
+    pool_mod = core._pool()
+    fallback_key, _ = core.resolve_api_key()
+    system = (
+        "Answer accurately in 2-4 concise spoken sentences in the same language as the user. "
+        "No markdown, no bullet symbols, no raw URLs."
+    )
+
+    if raw_url:
+        try:
+            url = _validate_http_url(raw_url)
+            title, page_text = _fetch_url_text(url)
+        except Exception as exc:
+            return {"error": f"Could not fetch URL: {exc}"}
+        prompt = f"Page title: {title}\nQuestion: {query or 'Summarise the main points of this page.'}\n\nContent:\n{page_text[:10000]}"
+        try:
+            out = pool_mod.generate_text(
+                prompt,
+                models=pool_mod.FAST_TEXT_LADDER,
+                google_search=False,
+                system=system,
+                max_tokens=360,
+                timeout=15,
+                fallback_key=fallback_key or "",
+            )
+        except Exception as exc:
+            return {"error": f"Page summary failed: {exc}"}
+        if not out.get("text"):
+            return {"error": "No answer came back from page summary."}
+        return {"answer": out["text"], "sources": [title or url], "model": out.get("model") or ""}
+
+    try:
+        out = pool_mod.generate_text(
+            query,
+            models=pool_mod.SEARCH_LADDER,
+            google_search=True,
+            system=system,
+            max_tokens=320,
+            timeout=15,
+            fallback_key=fallback_key or "",
+        )
+    except Exception as exc:
+        return {"error": f"Web lookup failed: {exc}"}
+    if not out.get("text"):
+        return {"error": "No answer came back from web lookup."}
+    return {
+        "answer": out["text"],
+        "sources": out.get("sources") or [],
+        "model": out.get("model") or "",
+    }
+
+
+web_brief = ask_web
+
+
+# ── Desktop apps & direct music playback ────────────────────────────────────────────────────────
+
+# Allow-listed desktop apps: canonical id -> (Windows launch spec, macOS app name, Linux binary)
+_APP_CATALOG: dict[str, tuple[str, str, str]] = {
+    "spotify": ("spotify:", "Spotify", "spotify"),
+    "chrome": ("chrome", "Google Chrome", "google-chrome"),
+    "edge": ("msedge", "Microsoft Edge", "microsoft-edge"),
+    "firefox": ("firefox", "Firefox", "firefox"),
+    "vscode": ("code", "Visual Studio Code", "code"),
+    "obsidian": ("obsidian://", "Obsidian", "obsidian"),
+    "notepad": ("notepad", "TextEdit", "gedit"),
+    "calculator": ("calc", "Calculator", "gnome-calculator"),
+    "explorer": ("explorer", "Finder", "xdg-open"),
+    "terminal": ("wt", "Terminal", "x-terminal-emulator"),
+    "discord": ("discord:", "Discord", "discord"),
+    "line": ("line:", "LINE", "line"),
+    "notion": ("notion:", "Notion", "notion"),
+}
+
+_APP_ALIASES: dict[str, str] = {
+    "สปอติฟาย": "spotify", "เพลง": "spotify",
+    "โครม": "chrome", "กูเกิลโครม": "chrome", "google chrome": "chrome",
+    "เอดจ์": "edge", "msedge": "edge",
+    "ไฟร์ฟอกซ์": "firefox",
+    "วีเอสโค้ด": "vscode", "vs code": "vscode", "code": "vscode",
+    "ออบซิเดียน": "obsidian",
+    "โน้ตแพด": "notepad", "โน๊ตแพด": "notepad",
+    "เครื่องคิดเลข": "calculator", "calc": "calculator",
+    "ไฟล์": "explorer", "โฟลเดอร์": "explorer", "finder": "explorer",
+    "เทอร์มินัล": "terminal", "wt": "terminal",
+    "ดิสคอร์ด": "discord",
+    "ไลน์": "line",
+    "โนชั่น": "notion",
+}
+
+
+def _resolve_app_id(raw: str) -> Optional[str]:
+    key = re.sub(r"\s+", " ", str(raw or "").strip().lower())
+    if key in _APP_CATALOG:
+        return key
+    return _APP_ALIASES.get(key)
+
+
+def _launch_app(app_id: str) -> str:
+    win_cmd, mac_app, linux_bin = _APP_CATALOG[app_id]
+    if os.name == "nt":
+        if ":" in win_cmd:
+            os.startfile(win_cmd)  # type: ignore[attr-defined]
+            return win_cmd
+        exe = shutil.which(win_cmd)
+        if exe:
+            subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return exe
+        os.startfile(win_cmd)  # type: ignore[attr-defined]
+        return win_cmd
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", "-a", mac_app], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return mac_app
+    exe = shutil.which(linux_bin)
+    if not exe:
+        raise RuntimeError(f"{linux_bin} is not installed on this machine.")
+    subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return exe
+
+
+def open_app(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Launch an allow-listed desktop application on the user's computer."""
+    raw = str(args.get("app") or "").strip()
+    app_id = _resolve_app_id(raw)
+    if not app_id:
+        return {
+            "error": f"App '{raw}' is not in the safe desktop app list. "
+                     f"Available: {', '.join(sorted(_APP_CATALOG))}."
+        }
+    try:
+        launched = _launch_app(app_id)
+    except Exception as exc:
+        return {"error": f"Could not open {app_id}: {exc}"}
+    return {"status": "opened", "app": app_id, "target": launched}
+
+
+def _resolve_youtube_video_id(query: str) -> Optional[str]:
+    """Fetch YouTube search results and grab the first playable videoId (no API key needed)."""
+    url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            body = resp.read(300_000).decode("utf-8", errors="ignore")
+    except Exception:
+        return None
+    match = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', body)
+    return match.group(1) if match else None
+
+
+def play_music(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Play a song directly on YouTube (opens the top watch URL) or Spotify."""
+    query = str(args.get("query") or "").strip()[:200]
+    platform = str(args.get("platform") or "youtube").strip().lower()
+    if not query:
+        return {"error": "Song name or query is required."}
+    if platform == "spotify":
+        target = f"https://open.spotify.com/search/{urllib.parse.quote(query)}"
+        try:
+            opened = _open_browser_url(target)
+        except Exception as exc:
+            return {"error": f"Could not open Spotify: {exc}"}
+        return {"status": "opened" if opened else "requested", "platform": "spotify", "query": query, "url": target}
+
+    vid = _resolve_youtube_video_id(query)
+    if vid:
+        target = f"https://www.youtube.com/watch?v={vid}"
+        mode = "playing"
+    else:
+        target = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
+        mode = "search"
+    try:
+        opened = _open_browser_url(target)
+    except Exception as exc:
+        return {"error": f"Could not open YouTube: {exc}"}
+    return {"status": mode if opened else "requested", "platform": "youtube", "query": query, "url": target}
+
+
+def _register_builtin_desktop_tools() -> None:
+    REGISTRY.register(ToolSpec(
+        name="ask_web",
+        label="Checked the web",
+        setting="google_search",
+        default_enabled=True,
+        async_reply=True,
+        description=(
+            "Search the web for current facts, news, weather, prices, or answer a question about "
+            "a specific web page URL. Fast and hands-free: prefer this before ask_hermes for quick web info."
+        ),
+        properties={
+            "query": {**_S, "description": "What to search or ask, in the user's language."},
+            "url": {**_S, "description": "Optional http(s) URL to read and summarise/answer from directly."},
+        },
+        required=("query",),
+        handler=ask_web,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="desktop_open",
+        label="Opened on desktop",
+        setting="desktop_tools",
+        default_enabled=True,
+        async_reply=True,
+        description=(
+            "Universal desktop launcher: open an app (spotify, chrome, vscode, obsidian, calculator, "
+            "etc., English or Thai names), play music directly on YouTube or Spotify, open a web URL, "
+            "or run a browser search."
+        ),
+        properties={
+            "target": {**_S, "description": "App name, song title, http(s) URL, or search query."},
+            "kind": {**_S, "enum": ["auto", "app", "music", "url", "search"],
+                     "description": "auto (default) infers app/url/search; use music to play a song directly."},
+            "site": {**_S, "enum": ["youtube", "spotify", "google", "web"],
+                     "description": "Target site for music (default youtube) or search (default google)."},
+        },
+        required=("target",),
+        handler=desktop_open,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="media_control",
+        label="Controlled media",
+        setting="desktop_tools",
+        default_enabled=True,
+        description=(
+            "Control music/video playback or system volume on the user's computer: play_pause, "
+            "next, previous, stop, volume_up, volume_down, or mute."
+        ),
+        properties={
+            "action": {**_S, "enum": sorted(_WIN_MEDIA_KEYS),
+                       "description": "Media action to perform."},
+            "steps": {"type": "INTEGER",
+                      "description": "For volume_up/volume_down, how many steps (1-10, default 1)."},
+        },
+        required=("action",),
+        handler=media_control,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="read_aloud",
+        label="Reading aloud",
+        setting="desktop_tools",
+        default_enabled=True,
+        async_reply=True,
+        description=(
+            "Universal reader: read any novel, document, web article URL, or 'clipboard' aloud in "
+            "bite-sized passages with persistent multi-book bookmarks across calls. Use mode='summary' "
+            "to condense long articles before reading, or mode='verbatim' (default) for novels. "
+            "Actions: start, resume, next, previous, status, list."
+        ),
+        properties={
+            "source": {**_S, "description": "Relative file path, http(s) URL, or 'clipboard'."},
+            "action": {**_S, "enum": ["start", "resume", "next", "previous", "status", "list"],
+                       "description": "start, resume, next, previous, status, or list."},
+            "mode": {**_S, "enum": ["verbatim", "summary"],
+                     "description": "verbatim (default, full text) or summary (condense before reading)."},
+            "chars": {"type": "INTEGER",
+                      "description": "Approximate characters per passage (300-3000, default 1200)."},
+        },
+        handler=read_aloud,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="desktop_context",
+        label="Checked desktop context",
+        setting="desktop_tools",
+        default_enabled=True,
+        description=(
+            "Fast desktop sensing (<10ms, no screenshot): check the focused window title, read "
+            "copied clipboard text (secret-guarded), or current time. Use what='all' (default) for a "
+            "quick overview before deciding whether look (screenshot) is even needed."
+        ),
+        properties={
+            "what": {**_S, "enum": ["all", "window", "clipboard", "time"],
+                     "description": "all (default: window + clipboard preview + time), window, clipboard (full text), or time."},
+        },
+        handler=desktop_context,
+    ))
+    REGISTRY.register(ToolSpec(
+        name="set_timer",
+        label="Desktop timer",
+        setting="desktop_tools",
+        default_enabled=True,
+        description=(
+            "Set, list, or cancel a local desktop countdown timer/reminder on this computer "
+            "(no iPhone needed). Example: action='set', minutes=15, label='Join meeting'."
+        ),
+        properties={
+            "action": {**_S, "enum": ["set", "list", "cancel"], "description": "Default set."},
+            "minutes": {"type": "INTEGER", "description": "Minutes until the timer fires."},
+            "seconds": {"type": "INTEGER", "description": "Seconds until the timer fires."},
+            "label": {**_S, "description": "Short reminder label."},
+            "timer_id": {**_S, "description": "Timer id to cancel (optional if only one is running)."},
+        },
+        handler=set_timer,
+    ))
+
+
+_register_builtin_desktop_tools()

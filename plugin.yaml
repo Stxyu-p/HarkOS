@@ -138,6 +138,11 @@ config_schema:
     default: false
     label: "Let the voice look at the screen"
     description: "Off by default. When on, the voice may take ONE screenshot of your main display — only when you ask what is on screen — and see it in the call. Nothing is stored; the frame goes to Gemini and nowhere else."
+  desktop_tools:
+    type: bool
+    default: true
+    label: "Desktop & media tools"
+    description: "Let the voice open websites/music searches in your browser, control media playback and volume, and read text files or web chapters aloud in passages."
   turn_detection:
     type: str
     default: balanced

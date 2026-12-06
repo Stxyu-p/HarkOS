@@ -129,9 +129,9 @@ function harkSecretRequest(text) {
   return GL_SECRET_FILE.test(value) || GL_SECRET_VALUE.test(value)
 }
 
-// The whole utterance must be the decision, so "approve... no, wait" is not a yes.
-const GL_APPROVE = /^\W*(?:yes,?\s+)?approved?(?:\s+(?:it|that))?\W*$/i
-const GL_DENY = /^\W*(?:no,?\s+)?(?:deny|denied|reject)(?:\s+(?:it|that))?\W*$/i
+// The whole utterance must be the decision, so "approve... no, wait" or "ตกลง เดี๋ยวก่อน" is not a yes.
+const GL_APPROVE = /^[\s.,!?'"()\-]*(?:(?:yes,?\s+)?approved?(?:\s+(?:it|that))?|ตกลง(?:ครับ|ค่ะ|เลย)?|อนุมัติ(?:ครับ|ค่ะ|เลย)?|ยืนยัน(?:ครับ|ค่ะ|เลย)?|ลุยเลย|ทำเลย|ได้เลย|โอเค)[\s.,!?'"()\-]*$/i
+const GL_DENY = /^[\s.,!?'"()\-]*(?:(?:no,?\s+)?(?:deny|denied|reject)(?:\s+(?:it|that))?|ยกเลิก(?:ครับ|ค่ะ|เลย)?|ปฏิเสธ(?:ครับ|ค่ะ|เลย)?|ไม่ต้อง(?:ครับ|ค่ะ|แล้ว)?|ไม่เอา(?:ครับ|ค่ะ|แล้ว)?|หยุดก่อน)[\s.,!?'"()\-]*$/i
 
 // What the user sees of a notice: the news, without the instructions meant for the voice.
 function harkNoticeShown(text) {
@@ -259,6 +259,7 @@ function harkSettingsSections(status) {
           { key: 'thread_control', kind: 'toggle', label: 'Threads and bots', hint: 'List, read, steer and stop them.', value: on('thread_control') },
           { key: 'mcp_tools', kind: 'toggle', label: 'MCP tools', hint: 'Use the servers connected to this profile.', value: on('mcp_tools') },
           { key: 'phone_tools', kind: 'toggle', label: 'iPhone tools', hint: 'Alarms, timers and reminders.', value: on('phone_tools') },
+          { key: 'desktop_tools', kind: 'toggle', label: 'Desktop & media tools', hint: 'Open websites, control media playback, and read stories aloud.', value: on('desktop_tools') },
           { key: 'system_checks', kind: 'toggle', label: 'System checks', hint: 'Time, disk, memory, git status.', value: on('system_checks') },
           { key: 'readonly_shell', kind: 'toggle', label: 'Read-only commands', hint: 'macOS and Linux only.', value: on('readonly_shell') },
           { key: 'readonly_reviewer_model', kind: 'text', label: 'Safety reviewer', hint: 'Model that reviews read-only commands.', value: s.readonly_reviewer_model || 'gemini-3.5-flash-lite' },
@@ -543,6 +544,7 @@ function harkTaskQueue(call) {
   jobs.forEach(job => {
     rows.push({
       id: `job:${job.id}`,
+      ts: job.startedAt,
       title: job.request || 'Hermes task',
       detail: job.status === 'working' && job.lastTool ? `Using ${job.lastTool}` : job.result || '',
       status: job.status === 'working' ? 'working' : job.status === 'failed' ? 'failed' : 'done'
@@ -551,6 +553,7 @@ function harkTaskQueue(call) {
 
   activities.forEach(item => rows.push({
     id: `activity:${item.id}`,
+    ts: item.ts,
     title: item.label || item.name || 'Tool call',
     detail: item.detail || '',
     status: item.status === 'running' ? 'working' : item.status === 'error' ? 'failed' : 'done'
@@ -563,7 +566,17 @@ function harkTaskQueue(call) {
     status: 'queued'
   }))
 
-  return rows
+  const sorted = rows.sort((a, b) => Number(b.ts || b.startedAt || 0) - Number(a.ts || a.startedAt || 0))
+  const retained = { working: 0, failed: 0, done: 0 }
+
+  return sorted.filter(row => {
+    if (row.status === 'queued' || row.status === 'working') {
+      return true
+    }
+
+    retained[row.status] += 1
+    return retained[row.status] <= 2
+  })
 }
 
 function harkPhaseLabel(call) {
@@ -1112,6 +1125,7 @@ function harkTools(env, store, link, wire) {
   // order is what makes a check made right after a request see it.
   const toolQueue = []
   let toolRunning = false
+  let queueGen = 0
 
   function queueConfig() {
     const cfg = (sessionInfo && sessionInfo()) || {}
@@ -1162,9 +1176,10 @@ function harkTools(env, store, link, wire) {
       return
     }
 
+    const gen = queueGen
     toolRunning = true
     try {
-      while (toolQueue.length) {
+      while (toolQueue.length && gen === queueGen) {
         const call = toolQueue.shift()
         queueChanged()
         try {
@@ -1174,8 +1189,10 @@ function harkTools(env, store, link, wire) {
         }
       }
     } finally {
-      toolRunning = false
-      queueChanged()
+      if (gen === queueGen) {
+        toolRunning = false
+        queueChanged()
+      }
     }
   }
 
@@ -1197,6 +1214,7 @@ function harkTools(env, store, link, wire) {
   // A reconnect starts a new socket: calls queued for the old one can never be answered, and a
   // running one must not leave the queue believing it is still busy.
   function clearToolQueue() {
+    queueGen += 1
     toolQueue.length = 0
     toolRunning = false
     queueChanged()
@@ -1209,10 +1227,37 @@ function harkTools(env, store, link, wire) {
     return hit ? hit.where : ''
   }
 
+  function labelOf(name) {
+    const tools = (sessionInfo() && sessionInfo().tools) || []
+    const hit = tools.find(t => t.name === name)
+
+    return ((hit && hit.label) || TOOL_LABELS[name] || name).replace('Hermes', state.agentName)
+  }
+
+  function asyncOf(name) {
+    const tools = (sessionInfo() && sessionInfo().tools) || []
+    const hit = tools.find(t => t.name === name)
+
+    return Boolean(hit && hit.async)
+  }
+
+  function formatAsyncNotice(name, result) {
+    if (result && result.error) {
+      return `[System] ${name} failed: ${harkClip(String(result.error), 260)}. Tell the user briefly.`
+    }
+    if (result && result.answer) {
+      return `[System] ${name} result: ${harkClip(String(result.answer), 1400)}. Tell the user in plain speech.`
+    }
+    if (result && result.text) {
+      return `[System] ${name} ready (${result.title || 'passage'} ${result.chunk || 1}/${result.total_chunks || 1}): ${harkClip(String(result.text), 1600)}`
+    }
+    return `[System] ${name} finished: ${harkClip(JSON.stringify(result || {}), 600)}. Tell the user briefly.`
+  }
+
   async function runTool(call) {
     const name = call.name
     const args = call.args || {}
-    const label = (TOOL_LABELS[name] || name).replace('Hermes', state.agentName)
+    const label = labelOf(name)
     const item = addActivity(name, label, 'running', summariseArgs(name, args))
     const startedAt = harkNow()
     const call_session = sessionInfo && sessionInfo()
@@ -1242,8 +1287,55 @@ function harkTools(env, store, link, wire) {
             transcript: state.transcript.slice(-16).map(t => ({ role: t.role, text: harkClip(t.text, 400) }))
           }
         }
-        const response = await env.rest('/tool', { method: 'POST', body })
-        result = (response && response.result) || { error: 'no result' }
+        if (asyncOf(name)) {
+          const work = env.rest('/tool', { method: 'POST', body })
+            .then(r => (r && r.result) || { error: 'no result' })
+            .catch(error => ({ error: harkClip((error && error.message) || String(error), 300) }))
+          const PENDING = Symbol('pending')
+          let timer = 0
+          const race = await Promise.race([
+            work,
+            new Promise(resolve => { timer = window.setTimeout(() => resolve(PENDING), 700) })
+          ])
+          window.clearTimeout(timer)
+          if (race === PENDING) {
+            if (!cancelledCalls.has(call.id)) {
+              send({
+                toolResponse: {
+                  functionResponses: [{
+                    id: call.id,
+                    name,
+                    response: {
+                      status: 'working',
+                      note: 'Still working in the background. Say briefly that you are checking and keep talking; the result will arrive as a [System] update.'
+                    }
+                  }]
+                }
+              })
+            }
+            void work.then(finalResult => {
+              finishActivity(item, finalResult && finalResult.error ? 'error' : 'done', finalResult && finalResult.error ? String(finalResult.error) : item.detail)
+              harkEvent(env, {
+                event: 'tool.end',
+                tool: name,
+                status: finalResult && finalResult.error ? 'error' : 'ok',
+                detail: finalResult && finalResult.error ? harkClip(String(finalResult.error), 200) : undefined,
+                ms: harkNow() - startedAt,
+                job: (state.delegation && state.delegation.id) || ''
+              })
+              if (cancelledCalls.has(call.id)) {
+                cancelledCalls.delete(call.id)
+                return
+              }
+              queueNotice(formatAsyncNotice(name, finalResult))
+            })
+            return
+          }
+          result = race
+        } else {
+          const response = await env.rest('/tool', { method: 'POST', body })
+          result = (response && response.result) || { error: 'no result' }
+        }
       } else if (where === 'client' || where === 'call') {
         const handler = CLIENT_TOOLS[name]
         result = handler ? await handler(args, item) : { error: `${name} is not available here` }
@@ -1321,6 +1413,15 @@ function harkTools(env, store, link, wire) {
     }
     if (args.check) {
       return String(args.check)
+    }
+    if (args.url) {
+      return harkClip(args.url, 120)
+    }
+    if (args.source) {
+      return harkClip(args.source, 120)
+    }
+    if (args.action) {
+      return String(args.action)
     }
     return args.thread_id ? `thread ${String(args.thread_id).slice(0, 12)}` : ''
   }
@@ -2135,9 +2236,12 @@ function harkTools(env, store, link, wire) {
 
       const response = await env.rpc('session.interrupt', { session_id: d.sessionId }, 10000)
       d.status = 'failed'
+      d.finishedAt = harkNow()
       d.result = 'Stopped by the user.'
-      stopTracking()
-      emit()
+      if (!activeJobs().length) {
+        stopTracking()
+      }
+      syncDelegationPointer()
 
       return { status: response && response.interrupted === false ? 'was not running' : 'stopped' }
     },
@@ -3923,7 +4027,7 @@ function Activity({ call }) {
             ]
           }),
           taskQueue.length
-            ? taskQueue.slice().reverse().map(row => jsxs('div', {
+            ? taskQueue.map(row => jsxs('div', {
                 className: `hark-task${row.status === 'failed' ? ' hark-task--failed' : ''}`,
                 children: [
                   jsx(Codicon, {

@@ -181,6 +181,13 @@ def test_session_can_drop_search_after_a_quota_close(home, core, monkeypatch):
 
 
 
+def test_voice_uses_three_tier_hands_free_autonomy(home, core):
+    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
+    assert "3-tier autonomy" in text
+    assert "Tier 0 (auto-run immediately, no confirmation)" in text
+    assert "Tier 2 (confirm first)" in text
+
+
 def test_voice_tries_before_it_says_no(home, core):
     text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
     assert "unless Hermes has tried" in text
@@ -595,18 +602,19 @@ def test_look_is_off_until_the_user_turns_it_on(home, core, monkeypatch):
 def test_look_returns_an_image_when_it_can(home, core, monkeypatch):
     import base64 as _b64
     monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS, "screen_look": True})
-    png = b"PNGprobe-bytes"
-    monkeypatch.setattr(core, "_capture_windows", lambda out, width: out.write_bytes(png))
+    jpg = b"JPGprobe-bytes"
+    monkeypatch.setattr(core, "_capture_windows", lambda out, width: out.write_bytes(jpg))
     got = core.capture_screen()
-    assert got["mime"] == "image/png" and got["bytes"] == len(png)
-    assert got["image"] == _b64.b64encode(png).decode()
+    assert got["mime"] == "image/jpeg" and got["bytes"] == len(jpg)
+    assert got["image"] == _b64.b64encode(jpg).decode()
 
 
 def test_every_writable_setting_has_a_field_on_the_screen(home, core):
     """The settings screen is data: a new key in WRITABLE without a field here is a silent gap."""
     import re as _re
     from pathlib import Path as _Path
-    engine = (_Path(core.__file__).parent / "src" / "engine.js").read_text(encoding="utf-8")
+    engine_dir = _Path(core.__file__).parent / "src" / "engine"
+    engine = "".join(p.read_text(encoding="utf-8") for p in sorted(engine_dir.glob("*.js")))
     block = engine[engine.index("function harkSettingsSections"):engine.index("function harkClip")]
     shown = set(_re.findall(r"key: '([a-z_]+)'", block))
     # These are chosen on the stage itself or in the persona editor, not in the sections.
@@ -675,3 +683,59 @@ def test_denying_an_edit_leaves_the_file_alone(home, core, monkeypatch):
     assert core.answer_edit(False, out["id"])["status"] == "denied"
     assert (root / "a.md").read_text(encoding="utf-8") == "hello\n"
     assert core.answer_edit(True, out["id"])["status"] == "nothing pending"
+
+
+def test_file_and_edit_toggles_are_enforced_server_side(home, core, monkeypatch):
+    root = _project(home, {"a.md": "hello\nworld\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root),
+                                 "file_tools": False, "file_edits": False})
+
+    assert "turned off" in core.read_project_file({"path": "a.md"})["error"]
+    assert "turned off" in core.grep_project({"pattern": "hello"})["error"]
+    assert "turned off" in core.edit_project_file({"path": "a.md", "old": "hello", "new": "hi"})["error"]
+    assert "turned off" in core.undo_project_file({"path": "a.md"})["error"]
+
+
+def test_read_file_streams_a_window_from_large_files(home, core, monkeypatch):
+    # >200 KB file with numbered lines
+    body = "".join(f"line-{i:05d} " + ("x" * 80) + "\n" for i in range(1, 3001))
+    root = _project(home, {"big.log": body})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    got = core.read_project_file({"path": "big.log", "offset": 2500, "limit": 3})
+    assert "error" not in got
+    assert got["truncated_file"] is True
+    assert got["from"] == 2500 and got["to"] == 2502
+    assert "2500  line-02500" in got["text"]
+    assert "2502  line-02502" in got["text"]
+
+
+def test_answer_edit_refuses_if_file_changed_while_waiting(home, core, monkeypatch):
+    root = _project(home, {"a.md": "hello\nworld\n"})
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    out = core.edit_project_file({"path": "a.md", "old": "world", "new": "moon"})
+    assert out["status"] == "needs_approval"
+    # Concurrent modification before user clicks Approve
+    (root / "a.md").write_text("hello\nexternally-changed\n", encoding="utf-8")
+
+    res = core.answer_edit(True, out["id"])
+    assert "changed since this edit was proposed" in res["error"]
+    assert (root / "a.md").read_text(encoding="utf-8") == "hello\nexternally-changed\n"
+
+
+def test_grep_prunes_skipped_directories(home, core, monkeypatch):
+    root = _project(home, {
+        "src/app.js": "const target = 1;\n",
+        "node_modules/pkg/index.js": "const target = 2;\n",
+    })
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "project_root": str(root)})
+
+    out = core.grep_project({"pattern": "target"})
+    assert [h["file"] for h in out["hits"]] == ["src/app.js"]
+    assert out["files_scanned"] == 1
+
