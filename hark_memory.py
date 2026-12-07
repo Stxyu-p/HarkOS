@@ -233,7 +233,7 @@ def memory_inventory() -> dict[str, Any]:
             "export": continuity_safe,
             "delete": continuity_safe,
         },
-        "notes": "Count-bounded to 200 digests; no age-based expiration. Clearing local activity does not remove MemCore journal copies.",
+        "notes": f"Count-bounded to {DEFAULT_MAX_DIGESTS} digests; no age-based expiration. Clearing local activity does not remove MemCore journal copies.",
     })
 
     events_path = home / "hark" / "events.jsonl"
@@ -303,21 +303,26 @@ def memory_inventory() -> dict[str, Any]:
             "notes": "HARK delegates provider-specific memory work to Hermes. Provider mutation capabilities have not been introspected.",
         })
 
+    standalone = bool(core._host().is_standalone())
     stores.append({
         "id": "hermes-conversations",
         "name": "Hermes Conversation History",
         "provider": "hermes-session-db",
         "owner": "Hermes profile",
-        "status": "managed_externally",
+        "status": "unavailable_standalone" if standalone else "managed_externally",
         "storage": "Hermes SessionDB",
         "artifacts": [],
         "hark_capabilities": {
-            "search": True,
-            "read": True,
+            "search": not standalone,
+            "read": not standalone,
             "export": False,
             "delete": False,
         },
-        "notes": "HARK can search/read through Hermes session APIs; export and deletion remain Hermes-managed.",
+        "notes": (
+            "Unavailable in Standalone mode; Hermes SessionDB is only accessible when hosted by Hermes."
+            if standalone else
+            "HARK can search/read through Hermes session APIs; export and deletion remain Hermes-managed."
+        ),
     })
 
     return {
