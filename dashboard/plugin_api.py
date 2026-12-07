@@ -600,7 +600,7 @@ async def post_mission_cancel(mission_id: str) -> dict[str, Any]:
     if rec is None:
         raise HTTPException(status_code=404, detail=f"Unknown mission '{mission_id}'")
     cancelled = runner.cancel(mission_id)
-    return {"ok": True, "cancelled": cancelled, "mission": rec.to_dict()}
+    return {"ok": True, "cancelled": cancelled, "cancel_requested": cancelled, "mission": rec.to_dict()}
 
 
 @router.post("/missions/{mission_id}/rollback")
