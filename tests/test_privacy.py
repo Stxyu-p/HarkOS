@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import zipfile
+
+import pytest
+
+from hark.agent.continuity import CallContinuityStore
 
 from hark_privacy import activity_manifest, delete_activity, export_activity, sanitize_event_log
 
@@ -68,3 +73,11 @@ def test_delete_activity_removes_only_explicit_activity_files(tmp_path):
     assert byte_count == 5
     assert not events.exists()
     assert config.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits are not enforced on Windows")
+def test_continuity_store_file_is_owner_only(tmp_path):
+    path = tmp_path / "sessions.jsonl"
+    CallContinuityStore(store_path=path).record_digest("private summary")
+
+    assert path.stat().st_mode & 0o077 == 0
