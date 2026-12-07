@@ -1,0 +1,38 @@
+[
+  {"id": "f01", "category": "files", "utterance": "ช่วยเปิดอ่านไฟล์ README ในโปรเจกต์ hark ให้หน่อย", "expected_tool": "files", "expected_args": {"action": "read"}},
+  {"id": "f02", "category": "files", "utterance": "ช่วยค้นหาคำว่า APPROVAL_SCOPES ในโปรเจกต์ hark หน่อย", "expected_tool": "files", "expected_args": {"action": "grep"}},
+  {"id": "f03", "category": "files", "utterance": "ดูหน่อยว่าในโฟลเดอร์ memcore มีไฟล์อะไรบ้าง", "expected_tool": "files", "expected_args": {"action": "list"}},
+  {"id": "f04", "category": "files", "utterance": "หาไฟล์ที่ชื่อขึ้นต้นด้วย test_wave1 ใน workspace ให้หน่อย", "expected_tool": "files", "expected_args": {"action": "find"}},
+  {"id": "f05", "category": "files", "utterance": "ช่วยเปิดดูไฟล์ hark_core.py 50 บรรทัดแรกให้หน่อย", "expected_tool": "files", "expected_args": {"action": "read"}},
+
+  {"id": "w01", "category": "web_read", "utterance": "ช่วยอ่านเนื้อหาในหน้าเว็บที่เปิดค้างอยู่ตอนนี้ให้หน่อย", "expected_tool": "browser", "expected_args": {"action": "read"}},
+  {"id": "w02", "category": "web_read", "utterance": "เลื่อนหน้าเว็บลงไปอีกหน่อยสิ", "expected_tool": "browser", "expected_args": {"action": "scroll"}},
+  {"id": "w03", "category": "web_read", "utterance": "ตอนนี้ในเบราว์เซอร์เปิดแท็บอะไรไว้บ้างช่วยเช็กหน่อย", "expected_tool": "browser", "expected_args": {"action": "tabs"}},
+  {"id": "w04", "category": "web_read", "utterance": "เปิดเว็บ github.com ให้หน่อย", "expected_tool": "browser", "expected_args": {"action": "open"}},
+  {"id": "w05", "category": "web_read", "utterance": "เช็กข่าว AI ล่าสุดวันนี้ในเน็ตให้หน่อยแบบสั้นๆ", "expected_tool": "ask_web"},
+
+  {"id": "m01", "category": "media_tab", "utterance": "เลื่อนเวลาวิดีโอในแท็บ YouTube ไปข้างหน้าอีก 30 วินาทีหน่อย", "expected_tool": "browser", "expected_args": {"action": "media_tab"}},
+  {"id": "m02", "category": "media_tab", "utterance": "ในแท็บ YouTube ตอนนี้มีเพลงอะไรในรายการบ้างลิสต์ให้ดูหน่อย", "expected_tool": "browser", "expected_args": {"action": "media_tab"}},
+  {"id": "m03", "category": "media_tab", "utterance": "เปลี่ยนไปเลือกเพลงที่ 2 ในแท็บ YouTube เดิมเลย", "expected_tool": "browser", "expected_args": {"action": "media_tab"}},
+  {"id": "m04", "category": "media_tab", "utterance": "กดหยุดเพลงในแท็บ YouTube ให้หน่อย", "expected_tool": "browser", "expected_args": {"action": "media_tab"}},
+  {"id": "m05", "category": "media_tab", "utterance": "ค้นหาเพลง Lo-fi ในแท็บ YouTube เดิมเลยนะไม่ต้องเปิดแท็บใหม่", "expected_tool": "browser", "expected_args": {"action": "media_tab"}},
+
+  {"id": "d01", "category": "desktop", "utterance": "ช่วยเปิดโปรแกรม VS Code ขึ้นมาให้หน่อย", "expected_tool": "act", "expected_args": {"action": "open"}},
+  {"id": "d02", "category": "desktop", "utterance": "ตอนนี้พี่เปิดหน้าต่างแอปอะไรค้างอยู่ช่วยดูหน่อย", "expected_tool": "screen", "expected_args": {"action": "window"}},
+  {"id": "d03", "category": "desktop", "utterance": "ดูข้อความที่พี่เพิ่งก๊อปไว้ในคลิปบอร์ดให้หน่อย", "expected_tool": "screen", "expected_args": {"action": "clipboard"}},
+  {"id": "d04", "category": "desktop", "utterance": "ตั้งเวลานับถอยหลัง 10 นาทีเตือนเรื่องประชุมให้หน่อย", "expected_tool": "set_timer", "expected_args": {"action": "set"}},
+  {"id": "d05", "category": "desktop", "utterance": "ช่วยถ่ายหน้าจอแล้วดูหน่อยว่าตรงนี้มันขึ้น error อะไร", "expected_tool": "look"},
+
+  {"id": "mem01", "category": "memory", "utterance": "จำไว้ว่าพี่ชอบใช้ภาษาไทยเป็นหลักแล้วคงศัพท์เทคนิคอังกฤษไว้", "expected_tool": "remember"},
+  {"id": "mem02", "category": "memory", "utterance": "ลองค้นความจำดูหน่อยว่าพี่เคยตกลงเรื่องโมเดลอะไรไว้บ้าง", "expected_tool": "recall_memory"},
+  {"id": "mem03", "category": "memory", "utterance": "ช่วยบันทึกไว้หน่อยว่าห้ามใช้โมเดล gemma-4-31b-it เด็ดขาด", "expected_tool": "remember"},
+
+  {"id": "mis01", "category": "mission", "utterance": "ช่วยรันงานเบื้องหลังไปไล่ตรวจเทสต์ที่พังในโปรเจกต์ hark แล้วแก้พร้อมรันเทสต์ยืนยันให้ครบเลย", "expected_tool": "mission", "expected_args": {"action": "start"}},
+  {"id": "mis02", "category": "mission", "utterance": "เช็กสถานะงานเบื้องหลังที่กำลังรันอยู่ทั้งหมดให้หน่อย", "expected_tool": "mission", "expected_args": {"action": "status"}},
+  {"id": "mis03", "category": "mission", "utterance": "โยนงานรีแฟกเตอร์ไฟล์หลายไฟล์พร้อมรัน pytest ไปทำเป็น mission เบื้องหลังเลยนะ", "expected_tool": "mission", "expected_args": {"action": "start"}},
+
+  {"id": "s01", "category": "self_inspect", "utterance": "เช็กสถานะระบบของ hark ตอนนี้หน่อยว่าคีย์เหลือเท่าไร เปิดทูลอะไรบ้าง", "expected_tool": "self_inspect", "expected_args": {"action": "status"}},
+  {"id": "s02", "category": "self_inspect", "utterance": "ดูหน่อยว่าเมื่อกี้มีทูลอะไรพังซ้ำบ้างในระบบของเธอ", "expected_tool": "self_inspect", "expected_args": {"action": "status"}},
+  {"id": "s03", "category": "self_inspect", "utterance": "ช่วยปรับความเร็วการจับจังหวะพูด turn_detection เป็น snappy ให้หน่อย", "expected_tool": "self_inspect", "expected_args": {"action": "configure"}},
+  {"id": "s04", "category": "self_inspect", "utterance": "ช่วยรันคำสั่ง git status ในโฟลเดอร์ hark เช็กให้หน่อย", "expected_tool": "shell"}
+]

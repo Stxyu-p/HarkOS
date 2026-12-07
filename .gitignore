@@ -9,5 +9,6 @@ evidence/
 video/
 .devdeps/
 bench/out/
+bench/.pcm_cache/
 .superpowers/
 .preview/

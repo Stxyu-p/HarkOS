@@ -357,6 +357,12 @@ function harkLink(env, store, audio, wire) {
           first_audio_ms: turnFirstAudioMs === null ? undefined : turnFirstAudioMs,
           tool_wait_ms: turnToolCount > 0 ? turnToolWaitMs : undefined
         })
+        if (turnFirstAudioMs !== null && typeof env.rest === 'function') {
+          void env.rest('/telemetry', { method: 'POST', body: { kind: 'first_audio_ms', ms: turnFirstAudioMs } }).catch(() => undefined)
+        }
+        if (turnToolCount > 0 && turnToolWaitMs > 0 && typeof env.rest === 'function') {
+          void env.rest('/telemetry', { method: 'POST', body: { kind: 'tool_wait_ms', ms: turnToolWaitMs } }).catch(() => undefined)
+        }
         turnStartedAt = 0
         turnFirstAudioMs = null
         turnToolWaitMs = 0

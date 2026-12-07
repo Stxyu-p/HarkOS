@@ -634,6 +634,27 @@ async def post_approvals_scopes_clear() -> dict[str, Any]:
     return {"ok": True, "cleared": cleared}
 
 
+@router.get("/telemetry")
+async def get_telemetry(limit: int = 200) -> dict[str, Any]:
+    from hark.core.telemetry import latency_summary
+    return {"ok": True, "summary": await asyncio.to_thread(latency_summary, limit)}
+
+
+@router.post("/telemetry")
+async def post_telemetry(body: dict[str, Any]) -> dict[str, Any]:
+    from hark.core.telemetry import record_metric
+    body = body if isinstance(body, dict) else {}
+    kind = str(body.get("kind") or "").strip()
+    if not kind:
+        raise HTTPException(status_code=400, detail="kind is required")
+    try:
+        ms = float(body.get("ms"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="ms must be a number")
+    row = await asyncio.to_thread(record_metric, kind, ms, meta=body.get("meta") if isinstance(body.get("meta"), dict) else None)
+    return {"ok": True, "metric": row}
+
+
 # ── v3 Autonomous Missions ──────────────────────────────────────────────────────────────────────
 
 @router.get("/missions")
@@ -987,6 +1008,12 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
                     pasted=bool(entry.get("pasted")),
                 )
             core.PROGRESS_BUS.emit("dictate", "done", final_text[:120], pct=100, status="done")
+            try:
+                from hark.core.telemetry import record_metric
+                if dur_ms > 0:
+                    record_metric("dictate_ms", float(dur_ms), meta={"mode": resolved})
+            except Exception:
+                pass
             return {"ok": True, "recording": False, "phase": "done", "mode": resolved, "entry": entry, "text": final_text}
         except Exception as exc:
             if hud is not None:
