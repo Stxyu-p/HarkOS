@@ -1196,6 +1196,7 @@ def _active_memory_provider_name() -> str: return _memory().active_memory_provid
 def _builtin_memory(query: str) -> list[str]: return _memory().builtin_memory(query)
 def effective_memory_provider() -> str: return _memory().effective_memory_provider()
 def memory_state() -> dict[str, Any]: return _memory().memory_state()
+def memory_inventory() -> dict[str, Any]: return _memory().memory_inventory()
 def recall_memory(query: str) -> dict[str, Any]: return _memory().recall_memory(query)
 def remember(text: str, kind: str = "") -> dict[str, Any]: return _memory().remember(text, kind)
 def _memcore_cli(*args: str): return _memory().memcore_cli(*args)
