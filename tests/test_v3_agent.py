@@ -729,3 +729,26 @@ def test_snapshot_rollback_fails_closed_on_missing_or_corrupt_backup(tmp_path: P
     assert result["ok"] is False
     assert "checksum mismatch" in " ".join(result["errors"])
     assert target.read_text(encoding="utf-8") == "changed"
+
+
+def test_noop_tool_does_not_leave_stale_snapshot_entry(tmp_path: Path):
+    journal_path = tmp_path / "missions.sqlite3"
+    snapshot_root = tmp_path / "snapshots"
+    target = tmp_path / "later.txt"
+    runner = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {"text": "inspect only", "tool_calls": [{"name": "inspect", "args": {"path": str(target)}}]}
+        return {"text": "inspection complete", "tool_calls": []}
+
+    mid = runner.start_mission("No-op inspection", brain, lambda name, args: {"ok": True})
+    finished = runner.wait(mid, timeout=3.0)
+    assert finished is not None and finished.state == MissionState.DONE
+    assert finished.snapshot.files_touched == []
+
+    # A later unrelated file at the same path must not be removed by this mission's rollback.
+    target.write_text("created later", encoding="utf-8")
+    rollback = runner.rollback(mid)
+    assert rollback["ok"] is True
+    assert target.read_text(encoding="utf-8") == "created later"
