@@ -1761,6 +1761,11 @@ def _resolve_youtube_video_id(query: str) -> Optional[str]:
     return None
 
 
+def _local_mcp_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
+    """MCP calls can perform arbitrary actions; only listing is safe unattended."""
+    return 0 if str(args.get("action") or "list").strip().lower() == "list" else 4
+
+
 def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Standalone local MCP client: list configured stdio MCP servers/tools or call one."""
     core = _core()
@@ -1843,6 +1848,16 @@ def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[st
     except OSError as exc:
         return {"ok": False, "error": f"could not re-read the file: {exc}"}
     return {"ok": actual == result["digest"], "digest_matches": actual == result["digest"]}
+
+
+def _files_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
+    """Reads are automatic; writes park via Step 5b with a diff preview; undo is click-only."""
+    action = str(args.get("action") or "list").strip().lower()
+    if action in {"list", "find", "read", "grep", "write"}:
+        return 0
+    if action == "undo":
+        return 4
+    return 4
 
 
 def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -2329,6 +2344,7 @@ def _register_builtin_desktop_tools() -> None:
             "arguments": {**_S, "description": "Tool arguments as a JSON object string."},
         },
         required=("action",),
+        tier=_local_mcp_tier,
         handler=local_mcp,
     ))
     REGISTRY.register(ToolSpec(
@@ -2371,6 +2387,7 @@ def _register_builtin_desktop_tools() -> None:
             "depth": {"type": "INTEGER", "description": "Directory depth for list."},
         },
         required=("action",),
+        tier=_files_tier,
         verify=_verify_written,
         handler=v3_files,
     ))

@@ -234,8 +234,10 @@ class ToolPipeline:
 
         # 3. Tier Check (parks Tier 2/3/4; Tier 4 requires UI click_only)
         tier = spec.resolve_tier(call_args, call_ctx)
-        approved = bool(call_ctx.get("approved") or call_args.get("_approved"))
-        source = str(call_ctx.get("approval_source") or "ui_click")
+        # Approval is trusted context supplied by the host/ApprovalQueue only.
+        # Never accept a model-controlled tool argument as authorization.
+        approved = bool(call_ctx.get("approved"))
+        source = str(call_ctx.get("approval_source") or ("ui_click" if approved else "unknown"))
         if tier >= 4 and approved and source != "ui_click":
             err = "Tier 4 approvals require explicit UI click; voice approval is forbidden."
             self._notify_incident(spec.name, err, call_args, call_ctx)
