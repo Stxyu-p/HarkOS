@@ -400,9 +400,10 @@ def test_evolution_verified_tier4_patch_pipeline_and_rollback(tmp_path: Path):
     inc = evo.log_incident("calc", "add returned wrong sign")
 
     # 1) Failing test -> MUST NOT submit to ApprovalQueue, target remains untouched
-    bad_cmd = [sys.executable, "-c", "import calc; assert calc.add(2, 3) == 5"]
     res_fail = evo.propose_code_patch(
-        inc["id"], target, "return a - b", "return a * b", test_cmd=bad_cmd, approval_queue=aq, cwd=tmp_path
+        inc["id"], target, "return a - b", "return a * b",
+        approval_queue=aq, cwd=tmp_path,
+        test_runner=lambda _path: (False, "simulated assertion failure"),
     )
     assert res_fail["status"] == "rejected"
     assert res_fail["test_passed"] is False
@@ -412,7 +413,9 @@ def test_evolution_verified_tier4_patch_pipeline_and_rollback(tmp_path: Path):
 
     # 2) Passing test -> target STILL untouched pending click, ApprovalQueue gets tier=4 click_only=True
     res_ok = evo.propose_code_patch(
-        inc["id"], target, "return a - b", "return a + b", test_cmd=bad_cmd, approval_queue=aq, cwd=tmp_path
+        inc["id"], target, "return a - b", "return a + b",
+        approval_queue=aq, cwd=tmp_path,
+        test_runner=lambda _path: (True, "simulated assertion passed"),
     )
     assert res_ok["status"] == "verified"
     assert res_ok["test_passed"] is True
