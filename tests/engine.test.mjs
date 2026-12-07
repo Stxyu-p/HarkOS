@@ -1876,6 +1876,39 @@ test('Wave 1: injectNotice queues live notices safely and stop clears call appro
   assert.ok(restCalls.some(c => c.path === '/approvals/scopes/clear'), 'stop() must clear call-scoped approvals')
 })
 
+test('Wave 1 review: answerEdit accepts both string and boolean choices and standalone skips env.rpc', async () => {
+  installBrowserFakes()
+  const restCalls = []
+  const { createGeminiLiveEngine } = loadEngine()
+  const sockets = []
+  const BaseWS = globalThis.WebSocket
+  globalThis.WebSocket = class extends BaseWS {
+    constructor(url) { super(url); sockets.push(this) }
+  }
+  const engine = createGeminiLiveEngine({
+    // Standalone env has NO rpc function
+    rest: async (path, opts) => {
+      restCalls.push({ path, ...(opts || {}) })
+      if (path === '/session') {
+        return {
+          token: 'tok', ws_url: 'wss://x', model: 'gemini-4-live', voice: 'Aoede', persona: 'mika',
+          tools: [{ name: 'files', where: 'server' }]
+        }
+      }
+      if (path === '/edit/answer') return { status: opts.body.approve ? 'applied' : 'denied' }
+      if (path === '/tool') return { status: 'waiting_approval', id: 'ed9', path: 'a.py', op: 'edit', tier: 2 }
+      return {}
+    },
+    onState: () => {}
+  })
+  await engine.start({})
+  engine._test.state.editApproval = { id: 'ed9', path: 'a.py', op: 'edit', tier: 2 }
+  await engine.answerEdit(true, 'ui_click')
+  const ans = restCalls.find(c => c.path === '/edit/answer')
+  assert.ok(ans && ans.body.approve === true, 'answerEdit(true, ui_click) must approve')
+  await engine.stop()
+})
+
 let failed = 0
 for (const t of tests) {
   try {

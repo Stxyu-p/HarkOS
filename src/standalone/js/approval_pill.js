@@ -99,7 +99,7 @@ export function createApprovalPill(ctx) {
         else if (act === 'scope') ctx.answerQueueApproval(id, true, { scopeGrant: true })
         else if (act === 'deny') ctx.answerQueueApproval(id, false, { scopeGrant: false })
       } else {
-        ctx.engine.answerEdit(act === 'confirm', 'ui_click')
+        ctx.engine.answerEdit(act === 'confirm' ? 'approve' : 'deny', 'ui_click')
       }
     })
   }

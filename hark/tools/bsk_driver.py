@@ -36,6 +36,9 @@ def normalize_http_url(raw: str) -> tuple[Optional[str], Optional[str]]:
     if m:
         scheme = m.group(1).lower()
         if scheme in ("http", "https"):
+            parsed = urllib.parse.urlparse(text)
+            if not parsed.netloc:
+                return None, "open needs an http(s) url."
             return text, None
         return None, f"open needs an http(s) url (scheme '{scheme}:' is not allowed)."
     if _DOMAIN_LIKE_RE.match(text) and " " not in text:
@@ -100,6 +103,47 @@ class BskLiveDriver:
         self._runner = runner
         self._status_ttl_s = max(0.5, float(status_ttl_s))
         self._alive_cache: tuple[float, bool] = (0.0, False)
+        self._session_id: Optional[str] = None
+        self._active_tab_id: Optional[str] = None
+
+    def _session_flags(self, *, tab_id: Optional[str] = None) -> list[str]:
+        flags: list[str] = []
+        if self._session_id:
+            flags += ["--session", self._session_id]
+        tid = tab_id or self._active_tab_id
+        if tid:
+            flags += ["--tab-id", str(tid)]
+        return flags
+
+    def _capture_session(self, data: Any) -> None:
+        if isinstance(data, dict):
+            sid = str(data.get("session_id") or data.get("session") or "").strip()
+            if sid:
+                self._session_id = sid
+
+    def _ensure_tab_in_session(self, tab: dict[str, Any]) -> str:
+        tid = str(tab.get("id") or tab.get("tabId") or "").strip()
+        if not tid:
+            return ""
+        scope = str(tab.get("scope") or "").strip().lower()
+        in_agent = scope == "agent" or bool(tab.get("in_agent_window"))
+        if not in_agent:
+            borrow_cmd = ["tab", "borrow", tid]
+            if self._session_id:
+                borrow_cmd += ["--session", self._session_id]
+            borrow_cmd.append("--json")
+            proc, err = self._exec(borrow_cmd, timeout=8.0)
+            if err is None and proc is not None and proc.returncode == 0:
+                self._capture_session(_parse_json_output(proc.stdout))
+                self._active_tab_id = tid
+                return tid
+        sel_cmd = ["tab", "select", tid]
+        if self._session_id:
+            sel_cmd += ["--session", self._session_id]
+        sel_cmd.append("--json")
+        self._exec(sel_cmd, timeout=6.0)
+        self._active_tab_id = tid
+        return tid
 
     def binary_path(self) -> Optional[str]:
         if self._binary_override is not None:
@@ -158,6 +202,7 @@ class BskLiveDriver:
         listed = self.tabs()
         if "error" in listed:
             return listed
+        matched_tab: Optional[dict[str, Any]] = None
         tab_id = t
         needle = t.casefold()
         for row in listed.get("tabs") or []:
@@ -168,24 +213,33 @@ class BskLiveDriver:
             url = str(row.get("url") or "").casefold()
             if rid == t or needle in title or needle in url:
                 tab_id = rid or t
+                matched_tab = row
                 break
+        if matched_tab is not None:
+            resolved = self._ensure_tab_in_session(matched_tab)
+            return {"status": "switched", "driver": "bsk", "tab_id": resolved or tab_id}
         proc, err = self._exec(["tab", "select", str(tab_id), "--json"])
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk tab select failed")}
+        self._active_tab_id = tab_id
         return {"status": "switched", "driver": "bsk", "tab_id": tab_id}
 
     def open(self, url: str) -> dict[str, Any]:
         clean_url, uerr = normalize_http_url(url)
         if uerr or not clean_url:
             return {"error": uerr or "open needs an http(s) url."}
-        proc, err = self._exec(["open", clean_url, "--json"], timeout=18.0)
+        cmd = ["open", clean_url, "--json"]
+        if self._session_id:
+            cmd = ["open", "--session", self._session_id, clean_url, "--json"]
+        proc, err = self._exec(cmd, timeout=18.0)
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk open failed")}
         data = _parse_json_output(proc.stdout) or {}
+        self._capture_session(data)
         return {"status": "opened", "driver": "bsk", "url": clean_url, "data": data}
 
     def read(self, limit: int = 4000) -> dict[str, Any]:
-        proc, err = self._exec(["read", "--json"], timeout=12.0)
+        proc, err = self._exec(["read", *self._session_flags(), "--json"], timeout=12.0)
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk read failed")}
         data = _parse_json_output(proc.stdout)
@@ -202,14 +256,15 @@ class BskLiveDriver:
 
     def scroll(self, direction: str = "down", amount: int = 600) -> dict[str, Any]:
         d = str(direction or "down").strip().lower()
-        dy = -abs(int(amount or 600)) if d in ("up", "top") else abs(int(amount or 600))
-        proc, err = self._exec(["wheel", "--delta-y", str(dy), "--json"], timeout=8.0)
+        mag = 50000 if d in ("top", "bottom") else abs(int(amount or 600))
+        dy = -mag if d in ("up", "top") else mag
+        proc, err = self._exec(["wheel", *self._session_flags(), f"--delta-y={dy}", "--json"], timeout=8.0)
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk wheel failed")}
         return {"status": "scrolled", "driver": "bsk", "direction": d}
 
     def snapshot(self, limit: int = 60) -> dict[str, Any]:
-        proc, err = self._exec(["snapshot", "--json"], timeout=12.0)
+        proc, err = self._exec(["snapshot", *self._session_flags(), "--json"], timeout=12.0)
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk snapshot failed")}
         data = _parse_json_output(proc.stdout)
@@ -217,14 +272,14 @@ class BskLiveDriver:
 
     def click(self, ref: Any) -> dict[str, Any]:
         target = str(ref) if str(ref).startswith("@") else f"@e{ref}"
-        proc, err = self._exec(["click", target, "--json"], timeout=10.0)
+        proc, err = self._exec(["click", *self._session_flags(), target, "--json"], timeout=10.0)
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk click failed")}
         return {"status": "clicked", "driver": "bsk", "ref": target}
 
     def fill(self, ref: Any, text: str) -> dict[str, Any]:
         target = str(ref) if str(ref).startswith("@") else f"@e{ref}"
-        proc, err = self._exec(["fill", target, str(text), "--json"], timeout=10.0)
+        proc, err = self._exec(["fill", *self._session_flags(), "--value", str(text), target, "--json"], timeout=10.0)
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk fill failed")}
         return {"status": "filled", "driver": "bsk", "ref": target}
@@ -264,10 +319,9 @@ class BskLiveDriver:
 
         act = str(media_action or "status").strip().lower()
         tab = self._find_media_tab(site=site)
+        target_tid = ""
         if tab is not None:
-            tid = str(tab.get("id") or tab.get("tabId") or "")
-            if tid:
-                self._exec(["tab", "select", tid, "--json"], timeout=6.0)
+            target_tid = self._ensure_tab_in_session(tab)
         elif act == "search_in_tab" and query:
             target_url = (
                 f"https://open.spotify.com/search/{urllib.parse.quote(query)}"
@@ -288,7 +342,11 @@ class BskLiveDriver:
                 if is_spotify
                 else f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
             )
-            return self.open(target_url)
+            nav_js = f"(() => {{ window.location.href = {json.dumps(target_url)}; return {{ok: true, url: {json.dumps(target_url)}, same_tab: true}}; }})()"
+            proc, err = self._exec(["evaluate", "--unverified", *self._session_flags(tab_id=target_tid), nav_js, "--json"], timeout=10.0)
+            if err or proc is None or proc.returncode != 0:
+                return {"error": err or (proc.stderr.strip() if proc else "bsk same-tab navigate failed")}
+            return {"ok": True, "status": "navigated", "driver": "bsk", "same_tab": True, "url": target_url, "tab_id": target_tid}
 
         mode, sec = _parse_seek_delta(seek)
         js_payload = {
@@ -324,7 +382,7 @@ class BskLiveDriver:
             "return {ok: true, title: document.title, paused: v.paused, currentTime: Math.round(v.currentTime || 0), duration: Math.round(v.duration || 0)}; "
             "})()"
         )
-        proc, err = self._exec(["evaluate", js, "--json"], timeout=10.0)
+        proc, err = self._exec(["evaluate", "--unverified", *self._session_flags(tab_id=target_tid), js, "--json"], timeout=10.0)
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk media evaluate failed")}
         data = _parse_json_output(proc.stdout)

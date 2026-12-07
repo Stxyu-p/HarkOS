@@ -64,3 +64,14 @@ def test_voice_scope_grant_rejected_by_answer_sync(monkeypatch):
     monkeypatch.setattr(hark_core, "APPROVAL_SCOPES", scopes)
     with pytest.raises(PermissionError):
         hark_api._answer_approval_sync(hark_core, item.id, True, "voice", scope_grant=True)
+
+
+def test_notify_timer_emits_timer_fired_progress_event(monkeypatch):
+    import hark_tools
+
+    emitted = []
+    monkeypatch.setattr(hark_core.PROGRESS_BUS, "emit", lambda *a, **kw: emitted.append((a, kw)))
+    monkeypatch.setattr(hark_tools, "_tts_muted", lambda: True)
+    monkeypatch.setattr(hark_core._tts().SPEAKER, "speak", lambda *a, **kw: {"engine": "stub"})
+    hark_tools._notify_timer("standup", 60)
+    assert any(a[0] == "timer" and a[1] == "fired" and a[2] == "standup" for a, _ in emitted)

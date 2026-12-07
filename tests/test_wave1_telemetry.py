@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from hark.core.telemetry import LatencyStore
 
+ROOT = Path(__file__).resolve().parent.parent
+
 
 def test_latency_store_computes_p50_and_p95(tmp_path: Path):
     store = LatencyStore(tmp_path / "telemetry.jsonl")
@@ -16,7 +18,7 @@ def test_latency_store_computes_p50_and_p95(tmp_path: Path):
 
 
 def test_wave1_benchmark_cases_cover_30_thai_prompts():
-    cases = json.loads(Path("bench/cases_wave1.json").read_text(encoding="utf-8"))
+    cases = json.loads((ROOT / "bench/cases_wave1.json").read_text(encoding="utf-8"))
     assert len(cases) == 30
     categories = {c["category"] for c in cases}
     assert {"files", "web_read", "media_tab", "desktop", "memory", "mission", "self_inspect"}.issubset(categories)

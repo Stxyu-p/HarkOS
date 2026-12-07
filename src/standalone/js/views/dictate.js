@@ -93,7 +93,12 @@ export function createDictateView(ctx) {
     try {
       const res = await api.dictateToggle(mode)
       state.dictate.recording = Boolean(res && res.recording)
-      if (res && res.entry) {
+      if (!state.dictate.recording && ctx.restoreLiveMicAfterDictate) {
+        ctx.restoreLiveMicAfterDictate()
+      }
+      if (res && res.ok === false && res.error) {
+        toast(res.error)
+      } else if (res && res.entry) {
         state.dictate.lastEntry = res.entry
         toast(res.entry.pasted ? 'Dictated & pasted' : 'Dictation captured')
       } else {
@@ -114,6 +119,7 @@ export function createDictateView(ctx) {
       return
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      if (ctx.restoreLiveMicAfterDictate) ctx.restoreLiveMicAfterDictate()
       toast((serverErr && serverErr.message) || 'Mic capture unavailable')
       return
     }
@@ -126,6 +132,7 @@ export function createDictateView(ctx) {
         stream.getTracks().forEach(t => t.stop())
         state.dictate.recording = false
         syncWaveLoop()
+        if (ctx.restoreLiveMicAfterDictate) ctx.restoreLiveMicAfterDictate()
         render()
         const blob = new Blob(browserChunks, { type: browserRec.mimeType || 'audio/webm' })
         const buf = await blob.arrayBuffer()
@@ -144,6 +151,7 @@ export function createDictateView(ctx) {
       notify('dictate')
       render()
     } catch (e) {
+      if (ctx.restoreLiveMicAfterDictate) ctx.restoreLiveMicAfterDictate()
       toast(e.message || 'Microphone permission denied')
     }
   }

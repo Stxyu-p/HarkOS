@@ -43,6 +43,9 @@ function harkTools(env, store, link, wire) {
   }
 
   async function loadMcpCatalog(force) {
+    if (typeof env.rpc !== 'function') {
+      return []
+    }
     if (!force && mcpCache && harkNow() - mcpCache.at < 60000) {
       return mcpCache.servers
     }

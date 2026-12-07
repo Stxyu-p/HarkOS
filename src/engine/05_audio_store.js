@@ -1,5 +1,5 @@
 function harkAudio(env, store, wire) {
-  const { state, set } = store
+  const { state, set, log } = store
   const send = frame => wire.send(frame)
   const live = () => Boolean(wire.live && wire.live())
 
@@ -8,6 +8,8 @@ function harkAudio(env, store, wire) {
   let micNode = null
   let micSource = null
   let micSink = null
+  let deviceChangeHandler = null
+  let deviceChangeTimer = 0
   let outCtx = null
   let outGain = null
   let outAnalyser = null
@@ -139,9 +141,35 @@ function harkAudio(env, store, wire) {
     micSource.connect(micNode)
     micNode.connect(micSink)
     micSink.connect(micCtx.destination)
+
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function' && !deviceChangeHandler) {
+      deviceChangeHandler = () => {
+        if (deviceChangeTimer) window.clearTimeout(deviceChangeTimer)
+        deviceChangeTimer = window.setTimeout(() => {
+          deviceChangeTimer = 0
+          if (state.phase === 'live' && live()) {
+            log('info', 'audio device changed; rebinding microphone')
+            startMic().catch(err => log('warn', `mic rebind failed: ${(err && err.message) || err}`))
+          }
+        }, 400)
+      }
+      navigator.mediaDevices.addEventListener('devicechange', deviceChangeHandler)
+    }
   }
 
   function stopMic() {
+    if (deviceChangeTimer) {
+      window.clearTimeout(deviceChangeTimer)
+      deviceChangeTimer = 0
+    }
+    if (deviceChangeHandler && navigator.mediaDevices && typeof navigator.mediaDevices.removeEventListener === 'function') {
+      try {
+        navigator.mediaDevices.removeEventListener('devicechange', deviceChangeHandler)
+      } catch {
+        // ignore
+      }
+      deviceChangeHandler = null
+    }
     // Each node is torn down on its own: one failure must not leave the others connected.
     const drop = (node, before) => {
       if (!node) {
@@ -547,9 +575,10 @@ function createGeminiLiveEngine(env) {
     }
 
     set({ editApproval: null })
+    const approved = choice === true || choice === 'approve'
     try {
       const out = await env.rest('/edit/answer', {
-        method: 'POST', body: { id: pending.id, approve: choice === 'approve', source: resolvedSource }
+        method: 'POST', body: { id: pending.id, approve: approved, source: resolvedSource }
       })
       const said = out && out.status === 'applied'
         ? `The user approved the change to ${pending.path}; it is written.`

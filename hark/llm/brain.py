@@ -13,12 +13,28 @@ from dataclasses import dataclass
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 import urllib.error
 import urllib.request
 
-from hark.llm.pool import API_ROOT, FAST_TEXT_LADDER, POOL, KeyPool, PoolError, generate_text
+from hark.llm.pool import (
+    API_ROOT,
+    COOLDOWN_429_SECONDS,
+    COOLDOWN_5XX_SECONDS,
+    FAST_TEXT_LADDER,
+    POOL,
+    KeyPool,
+    PoolError,
+    generate_text,
+)
+
+_KEY_REDACT_RE = re.compile(r"(AIza[0-9A-Za-z_\-]{10,}|([?&]key=)[^&\s]+)")
+
+
+def _scrub_secret_text(text: str) -> str:
+    return _KEY_REDACT_RE.sub(lambda m: f"{m.group(2)}[redacted]" if m.group(2) else "[redacted]", str(text or ""))
 
 logger = logging.getLogger(__name__)
 
@@ -93,21 +109,22 @@ def _post_openai_compat(url: str, headers: dict[str, str], payload: dict[str, An
     except urllib.error.HTTPError as exc:
         body = ""
         try:
-            body = exc.read().decode("utf-8", errors="replace")[:260]
+            body = _scrub_secret_text(exc.read().decode("utf-8", errors="replace")[:260])
         except Exception:
             pass
+        safe_url = _scrub_secret_text(url)
         hints = {
-            401: f"Authentication failed (HTTP 401) for {url}. Check api_key / api_key_env.",
-            403: f"Access denied (HTTP 403) for {url}. Check api_key / api_key_env.",
-            404: f"Endpoint or model not found (HTTP 404) at {url}: {body}",
-            429: f"Rate limited (HTTP 429) by {url}: {body}",
+            401: f"Authentication failed (HTTP 401) for {safe_url}. Check api_key / api_key_env.",
+            403: f"Access denied (HTTP 403) for {safe_url}. Check api_key / api_key_env.",
+            404: f"Endpoint or model not found (HTTP 404) at {safe_url}: {body}",
+            429: f"Rate limited (HTTP 429) by {safe_url}: {body}",
         }
         msg = hints.get(exc.code, f"OpenAI-compatible request failed (HTTP {exc.code}): {body or exc.reason}")
-        raise BrainError(msg, status=exc.code, provider="openai_compat") from None
+        raise BrainError(_scrub_secret_text(msg), status=exc.code, provider="openai_compat") from None
     except urllib.error.URLError as exc:
-        raise BrainError(f"Could not reach {url}: {exc.reason}", status=503, provider="openai_compat") from None
+        raise BrainError(f"Could not reach {_scrub_secret_text(url)}: {exc.reason}", status=503, provider="openai_compat") from None
     except ValueError as exc:
-        raise BrainError(f"Invalid JSON returned by {url}: {exc}", status=502, provider="openai_compat") from None
+        raise BrainError(f"Invalid JSON returned by {_scrub_secret_text(url)}: {exc}", status=502, provider="openai_compat") from None
 
 
 def _parse_openai_tool_calls(raw_calls: Any) -> list[dict[str, Any]]:
@@ -236,14 +253,18 @@ class BrainClient:
     def _normalize_gemini_schema(schema: Any) -> Any:
         if isinstance(schema, list):
             return [BrainClient._normalize_gemini_schema(x) for x in schema]
-        if not isinstance(schema, dict):
+        if not isinstance(schema, Mapping):
             return schema
         out: dict[str, Any] = {}
         for k, v in schema.items():
             if k == "type" and isinstance(v, str):
                 out[k] = v.upper()
-            elif k in ("properties", "items", "enum", "required", "description"):
-                out[k] = BrainClient._normalize_gemini_schema(v) if k in ("properties", "items") else v
+            elif k == "properties" and isinstance(v, Mapping):
+                out[k] = {str(pk): BrainClient._normalize_gemini_schema(pv) for pk, pv in v.items()}
+            elif k == "items":
+                out[k] = BrainClient._normalize_gemini_schema(v)
+            elif k in ("enum", "required", "description"):
+                out[k] = v
         return out
 
     @classmethod
@@ -280,7 +301,13 @@ class BrainClient:
                     parsed = {"output": text}
                 if not isinstance(parsed, dict):
                     parsed = {"output": parsed}
-                contents.append({"role": "user", "parts": [{"functionResponse": {"name": tname, "response": parsed}}]})
+                part = {"functionResponse": {"name": tname, "response": parsed}}
+                if contents and contents[-1].get("role") == "user" and all(
+                    isinstance(p, dict) and "functionResponse" in p for p in contents[-1].get("parts") or []
+                ):
+                    contents[-1]["parts"].append(part)
+                else:
+                    contents.append({"role": "user", "parts": [part]})
                 continue
             if role == "assistant":
                 parts: list[dict[str, Any]] = []
@@ -357,36 +384,48 @@ class BrainClient:
             chosen_model = models[0]
             for model_id in models:
                 chosen_model = model_id
-                key = fallback_key
-                if not key and self._pool is not None:
+                keys: list[str] = []
+                if self._pool is not None:
+                    keys = self._pool.candidate_keys(model_id, fallback_key=fallback_key, scope="generate")
+                if not keys and fallback_key:
+                    keys = [fallback_key]
+                if not keys:
+                    if self._requester is _post_openai_compat:
+                        last_err = BrainError("No Gemini API key available for BrainClient.", status=412, provider="gemini")
+                        break
+                    keys = [""]
+
+                url = f"{API_ROOT}/v1beta/models/{model_id}:generateContent"
+                succeeded = False
+                for key in keys:
+                    headers = {"Content-Type": "application/json"}
+                    if key:
+                        headers["x-goog-api-key"] = key
                     try:
-                        picked = self._pool.pick(model_id, scope="generate")
-                        if picked:
-                            key = picked
-                    except Exception:
-                        pass
-                if not key and self._requester is _post_openai_compat:
-                    last_err = BrainError("No Gemini API key available for BrainClient.", status=412, provider="gemini")
-                    break
-                url = f"{API_ROOT}/v1beta/models/{model_id}:generateContent?key={key}"
-                headers = {"Content-Type": "application/json"}
-                try:
-                    raw_resp = self._requester(url, headers, payload, self.config.timeout)
-                    last_err = None
-                    break
-                except BrainError as exc:
-                    last_err = exc
-                    if exc.status in (429, 500, 502, 503, 504):
+                        raw_resp = self._requester(url, headers, payload, self.config.timeout)
                         if self._pool is not None and key:
-                            try:
-                                self._pool.report_error(key, model_id, int(exc.status), scope="generate")
-                            except Exception:
-                                pass
+                            self._pool.mark_ok(key, model_id, scope="generate")
+                        last_err = None
+                        succeeded = True
+                        break
+                    except BrainError as exc:
+                        last_err = exc
+                        status = int(exc.status or 0)
+                        if status in (401, 403, 429, 500, 502, 503, 504):
+                            if self._pool is not None and key:
+                                cd = COOLDOWN_429_SECONDS if status in (401, 403, 429) else COOLDOWN_5XX_SECONDS
+                                self._pool.mark_cooldown(key, model_id, cd, scope="generate")
+                            continue
+                        if status == 404:
+                            break
+                        raise
+                    except Exception as exc:
+                        last_err = BrainError(f"Gemini request failed: {_scrub_secret_text(str(exc))}", status=502, provider="gemini")
+                        if self._pool is not None and key:
+                            self._pool.mark_cooldown(key, model_id, COOLDOWN_5XX_SECONDS, scope="generate")
                         continue
-                    raise
-                except Exception as exc:
-                    last_err = BrainError(f"Gemini request failed: {exc}", status=502, provider="gemini")
-                    continue
+                if succeeded:
+                    break
             if last_err is not None and raw_resp is None:
                 raise last_err
 

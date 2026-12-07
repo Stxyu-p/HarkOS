@@ -1,6 +1,7 @@
 /* hark v3 — View 1: Studio (Ambient Pill, Living Orb, Progress HUD, Dock, Transcript) */
 
 import { api } from '../api.js'
+import { t } from '../i18n.js'
 import { ORB_SKINS, esc, state, toast } from '../state.js'
 
 const CAP_PILLS = [
@@ -173,21 +174,21 @@ export function createStudioView(ctx) {
     el.stageWrap.classList.toggle('stage-wrap--live', stateKey === 'live')
     el.stageWrap.classList.toggle('stage-wrap--muted', stateKey === 'muted')
     el.stageWrap.classList.toggle('stage-wrap--error', stateKey === 'error')
-    el.phase.textContent = window.harkPhaseLabel ? window.harkPhaseLabel(s) : (s.phase || 'Ready')
+    el.phase.textContent = (s.phase === 'idle' || !s.phase) ? t('studio_ready') : (window.harkPhaseLabel ? window.harkPhaseLabel(s) : s.phase)
 
     const utterances = (s.transcript || []).filter(r => r.role === 'user' || r.role === 'assistant')
     const latest = utterances[utterances.length - 1]
     el.subtitle.textContent = (latest && latest.text)
       || (live ? (s.muted ? 'Microphone muted. Press Alt+Shift+M to resume.' : 'Listening… speak naturally or type below.')
         : active ? 'Opening full-duplex Gemini Live audio session…'
-          : 'Press Start call or Alt+Shift+H to speak hands-free.')
+          : t('studio_subtitle'))
 
     el.error.classList.toggle('hidden', !s.error)
     if (s.error) el.error.textContent = s.error
     el.quickPrompts.classList.toggle('hidden', active)
     el.callBtn.classList.toggle('btn--primary', !active)
     el.callBtn.classList.toggle('btn--live', active)
-    el.callBtnText.textContent = active ? 'End call' : 'Start call'
+    el.callBtnText.textContent = active ? t('btn_end_call') : t('btn_start_call')
     el.muteBtn.disabled = !live
     el.muteBtn.classList.toggle('btn--muted', live && s.muted)
     el.muteBtn.setAttribute('aria-pressed', String(Boolean(live && s.muted)))

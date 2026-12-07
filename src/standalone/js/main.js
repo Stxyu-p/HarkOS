@@ -42,7 +42,7 @@ export function bootApp(deps = {}) {
     const next = theme === 'light' ? 'light' : 'dark'
     state.theme = next
     document.documentElement.setAttribute('data-theme', next)
-    el.themeLabel.textContent = next === 'dark' ? 'Light' : 'Dark'
+    el.themeLabel.textContent = next === 'dark' ? t('theme_light') : t('theme_dark')
     try { localStorage.setItem(THEME_KEY, next) } catch {}
     if (showToast) toast(next === 'dark' ? 'Dark theme' : 'Light theme')
   }
@@ -51,6 +51,11 @@ export function bootApp(deps = {}) {
     const next = setLang(lang)
     if (el.langToggleBtn) el.langToggleBtn.textContent = next.toUpperCase()
     applyI18n(document)
+    if (el.themeLabel) el.themeLabel.textContent = state.theme === 'dark' ? t('theme_light') : t('theme_dark')
+    if (el.focusLabel) el.focusLabel.textContent = state.focusMode ? t('btn_transcript') : t('btn_hide_transcript')
+    if (el.topbarHeading && VIEW_TITLES[state.activeView]) el.topbarHeading.textContent = t(`nav_${state.activeView === 'tools' ? 'plugins' : state.activeView}`)
+    if (typeof studio !== 'undefined' && studio) studio.render(engine.snapshot())
+    if (typeof settings !== 'undefined' && settings && state.activeView === 'settings') settings.render()
     if (typeof approvalPill !== 'undefined' && approvalPill) approvalPill.render(engine.snapshot())
     if (persist) api.saveSettings({ ui_language: next }).catch(() => {})
   }
@@ -61,7 +66,7 @@ export function bootApp(deps = {}) {
     state.focusMode = Boolean(enabled)
     const layout = $('studioLayout')
     if (layout) layout.classList.toggle('studio--focus', state.focusMode)
-    el.focusLabel.textContent = state.focusMode ? 'Transcript' : 'Hide Transcript'
+    el.focusLabel.textContent = state.focusMode ? t('btn_transcript') : t('btn_hide_transcript')
     el.focusBtn.setAttribute('aria-expanded', String(!state.focusMode))
     if (persist && window.innerWidth > 1120) {
       try { localStorage.setItem(FOCUS_KEY, state.focusMode ? '1' : '0') } catch {}
@@ -138,7 +143,7 @@ export function bootApp(deps = {}) {
       else btn.removeAttribute('aria-current')
     })
     document.querySelectorAll('.view').forEach(p => p.classList.toggle('view--active', p.id === `view-${view}`))
-    el.topbarHeading.textContent = VIEW_TITLES[view]
+    el.topbarHeading.textContent = t(`nav_${view === 'tools' ? 'plugins' : view}`) || VIEW_TITLES[view]
     el.focusBtn.classList.toggle('hidden', view !== 'studio')
     el.topbarCallBtn.classList.toggle('hidden', view === 'studio')
     if (view === 'dictate') dictate.refresh()
@@ -325,7 +330,7 @@ export function bootApp(deps = {}) {
 
     el.topbarCallBtn.classList.toggle('btn--primary', !active)
     el.topbarCallBtn.classList.toggle('btn--live', active)
-    el.topbarCallBtn.textContent = active ? 'End call' : 'Start call'
+    el.topbarCallBtn.textContent = active ? t('btn_end_call') : t('btn_start_call')
 
     const badgeCount = (state.approvals || []).length + (state.missions || []).filter(m => !['done', 'failed', 'cancelled'].includes(m.state)).length + (snap.jobs || []).length
     el.activityBadge.textContent = String(badgeCount)
@@ -334,8 +339,45 @@ export function bootApp(deps = {}) {
     if (approvalPill) approvalPill.render(snap)
   }
 
+  let lastVoiceApprovalIdx = -1
+  let voiceApprovalTimer = 0
+  const VOICE_APPROVE_RE = /^\s*(yes|yep|yeah|approve|approved|confirm|confirmed|ok|okay|sure|go ahead|do it|ยืนยัน|อนุมัติ|ตกลง|ได้เลย|โอเค|เอาเลย)[.!?]*\s*$/i
+  const VOICE_DENY_RE = /^\s*(no|nope|deny|denied|cancel|reject|stop|don't|ไม่|ยกเลิก|ปฏิเสธ|หยุด|ไม่ต้อง)[.!?]*\s*$/i
+
+  function checkVoiceQueueApproval(snap) {
+    const settingsObj = (state.status && state.status.settings) || {}
+    if (!settingsObj.voice_approval || !snap || snap.phase !== 'live' || snap.modelSpeaking) return
+    const pending = (state.approvals || []).filter(a => a && a.id && Number(a.tier || 2) < 4 && !a.click_only)
+    if (pending.length !== 1) return
+    const rows = snap.transcript || []
+    const idx = rows.length - 1
+    if (idx < 0 || idx <= lastVoiceApprovalIdx) return
+    const last = rows[idx]
+    if (!last || last.role !== 'user' || !last.text) return
+    const txt = String(last.text).trim()
+    const isApprove = VOICE_APPROVE_RE.test(txt)
+    const isDeny = !isApprove && VOICE_DENY_RE.test(txt)
+    if (!isApprove && !isDeny) return
+    lastVoiceApprovalIdx = idx
+    const item = pending[0]
+    if (voiceApprovalTimer) window.clearTimeout(voiceApprovalTimer)
+    voiceApprovalTimer = window.setTimeout(async () => {
+      voiceApprovalTimer = 0
+      const stillPending = (state.approvals || []).find(a => a.id === item.id && Number(a.tier || 2) < 4 && !a.click_only)
+      if (!stillPending) return
+      try {
+        await api.answerApproval(item.id, isApprove, { scopeGrant: false, source: 'voice' })
+        const res = await api.approvals().catch(() => null)
+        if (res) state.approvals = normalizeApprovals(res)
+        renderGlobalChrome()
+        studio.render(engine.snapshot())
+      } catch (err) { toast(err.message || 'Voice approval failed') }
+    }, 550)
+  }
+
   function renderAll(snap) {
     state.snap = snap
+    checkVoiceQueueApproval(snap)
     renderGlobalChrome()
     studio.render(snap)
     if (state.activeView === 'activity') activity.render()
@@ -350,6 +392,7 @@ export function bootApp(deps = {}) {
     engine, switchView, toggleCall, submitSay, saveSettings, loadStatus,
     applyTheme, toggleTheme, applyFocusMode, setOrbSkin, answerQueueApproval,
     pulseGesture, toggleFloatingOrb, runPointAsk, openObsOverlay, activateMika,
+    restoreLiveMicAfterDictate,
     refreshAmbient: () => stream.refreshNow(),
     refreshMissions: () => activity.refresh(),
     toggleDictate: mode => {
@@ -421,7 +464,7 @@ export function bootApp(deps = {}) {
           )
         } else if (ev.kind === 'timer' && ev.step === 'fired') {
           engine.injectNotice(`[System update] Timer finished: ${ev.detail || 'reminder'}. Tell the user now.`)
-        } else if (ev.kind === 'orb' && ev.step === 'done' && ev.detail) {
+        } else if (ev.kind === 'orb' && (ev.step === 'done' || ev.step === 'pass') && ev.detail) {
           engine.injectNotice(`[System update] Dropped file ready: ${ev.detail}.`)
         }
       }
@@ -429,6 +472,29 @@ export function bootApp(deps = {}) {
       if (state.activeView === 'activity') activity.render()
     },
     onApproval: payload => {
+      const isProgressEvent = Boolean(
+        payload && !Array.isArray(payload) && payload.kind === 'approval' && payload.step
+        && !Array.isArray(payload.pending) && !Array.isArray(payload.approvals)
+      )
+      if (isProgressEvent) {
+        if (typeof engine.injectNotice === 'function' && (payload.step === 'resolved' || payload.step === 'answered')) {
+          const meta = payload.meta || {}
+          const verb = meta.approved === false || meta.status === 'rejected' ? 'denied' : 'approved'
+          const preview = meta.result_preview || payload.detail || verb
+          engine.injectNotice(
+            `[System update] Approval ${verb} for ${meta.tool || meta.action || 'action'}: ${preview}. Acknowledge briefly in one sentence.`
+          )
+        }
+        api.approvals().then(res => {
+          if (res) {
+            state.approvals = normalizeApprovals(res)
+            renderGlobalChrome()
+            studio.render(engine.snapshot())
+            if (state.activeView === 'activity') activity.render()
+          }
+        }).catch(() => {})
+        return
+      }
       state.approvals = normalizeApprovals(payload)
       renderGlobalChrome()
       studio.render(engine.snapshot())

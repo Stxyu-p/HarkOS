@@ -56,3 +56,51 @@ def test_bsk_driver_media_tab_and_playwright_fallback_error():
 
     offline = BskLiveDriver(binary="", runner=fake_run)
     assert "bsk" in (offline.media_tab("status").get("error") or "").lower()
+
+
+def test_bsk_cli_flags_and_validate_http_url_unified():
+    import pytest
+
+    # Important #5: _validate_http_url must also reject javascript:alert(document.domain) & bare http://
+    for bad in ("javascript:alert(document.domain)", "file:///C:/Windows/win.ini", "http://"):
+        with pytest.raises(ValueError):
+            hark_tools._validate_http_url(bad)
+
+    calls = []
+
+    def fake_run(argv, **_kw):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps([{"id": "42", "scope": "user", "title": "Lo-fi - YouTube", "url": "https://www.youtube.com/watch?v=abc"}]),
+                "",
+            )
+        if "tab" in argv and "borrow" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "session_id": "s9", "tab_id": "42"}), "")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True}), "")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    # fill must pass --value <text> [TARGET]
+    drv.fill(3, "hello world")
+    fill_cmd = [c for c in calls if "fill" in c][0]
+    assert "--value" in fill_cmd and "hello world" in fill_cmd and "@e3" in fill_cmd
+
+    # wheel must pass --delta-y=-600 (equals form so clap accepts negative values)
+    drv.scroll("up", 600)
+    wheel_cmd = [c for c in calls if "wheel" in c][0]
+    assert "--delta-y=-600" in wheel_cmd
+
+    # media_tab on user-scope tab must borrow it and evaluate with --unverified
+    drv.media_tab("pause", site="youtube")
+    assert any("borrow" in c and "42" in c for c in calls)
+    eval_cmd = [c for c in calls if "evaluate" in c][0]
+    assert "--unverified" in eval_cmd
+
+    # search_in_tab on existing tab must navigate in-place via evaluate, not open a fresh tab
+    open_before = len([c for c in calls if len(c) > 1 and c[1] == "open"])
+    drv.media_tab("search_in_tab", query="lofi", site="youtube")
+    open_after = len([c for c in calls if len(c) > 1 and c[1] == "open"])
+    assert open_after == open_before

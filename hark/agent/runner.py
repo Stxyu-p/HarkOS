@@ -773,10 +773,15 @@ class MissionRunner:
                          invocation: Optional[dict[str, Any]] = None) -> tuple[Any, str, list[dict[str, Any]]]:
         tier, aid, click_only = int(out.get("tier") or 2), str(out.get("approval_id") or ""), bool(out.get("click_only", int(out.get("tier") or 2) >= 4))
         if approval_queue is not None and not aid:
+            try:
+                from hark.tools.registry import derive_scope_key
+                scope_key = derive_scope_key(t_name, t_args)
+            except Exception:
+                scope_key = f"{t_name}:tier{tier}"
             item = approval_queue.propose(
                 action=t_name, summary=str(out.get("summary") or f"Approve {t_name}"),
                 detail=str(out.get("detail") or t_args), tier=tier,
-                payload={"mission_id": rec.id, "tool": t_name, "args": t_args},
+                payload={"mission_id": rec.id, "tool": t_name, "args": t_args, "scope_key": scope_key},
             )
             g = item.get if isinstance(item, dict) else lambda k, d=None: getattr(item, k, d)
             tier = int(g("tier", tier) or tier)
@@ -990,7 +995,8 @@ class MissionRunner:
                     last_fail_tool = t_name if err_msg else ""
                     rec.steps.append({"step": step_idx, "tool": t_name, "args": t_args, "output": out, "error": err_msg})
                     self._persist(rec)
-                    messages.append({"role": "tool", "name": t_name, "content": str(out)})
+                    tool_content = json.dumps(out, ensure_ascii=False, default=str) if isinstance(out, (dict, list)) else str(out)
+                    messages.append({"role": "tool", "name": t_name, "content": tool_content})
                     if fail_streak >= self._strike_limit:
                         rec.error = f"3-strike stuck guard triggered on '{t_name}': {err_msg}"
                         return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)

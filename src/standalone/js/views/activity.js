@@ -246,8 +246,8 @@ export function createActivityView(ctx) {
     const denyBtn = e.target.closest('[data-appr-deny]')
     if (okBtn) return ctx.answerQueueApproval(okBtn.dataset.apprOk, true)
     if (denyBtn) return ctx.answerQueueApproval(denyBtn.dataset.apprDeny, false)
-    if (e.target.closest('[data-edit-ok]')) return ctx.engine.answerEdit(true, 'ui_click')
-    if (e.target.closest('[data-edit-deny]')) return ctx.engine.answerEdit(false, 'ui_click')
+    if (e.target.closest('[data-edit-ok]')) return ctx.engine.answerEdit('approve', 'ui_click')
+    if (e.target.closest('[data-edit-deny]')) return ctx.engine.answerEdit('deny', 'ui_click')
   })
   el.missionsList.addEventListener('click', async e => {
     const steerBtn = e.target.closest('[data-msteer]')

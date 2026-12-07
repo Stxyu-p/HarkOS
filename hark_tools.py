@@ -385,15 +385,11 @@ _SEARCH_TEMPLATES = {
 
 
 def _validate_http_url(raw: str) -> str:
-    url = str(raw or "").strip()
-    if not url:
-        raise ValueError("A url or search query is required.")
-    if "://" not in url and "." in url and not any(ch.isspace() for ch in url):
-        url = "https://" + url
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        raise ValueError("Only http:// and https:// web URLs are allowed.")
-    return url
+    from hark.tools.bsk_driver import normalize_http_url
+    clean, err = normalize_http_url(raw)
+    if err or not clean:
+        raise ValueError(f"Only http:// and https:// web URLs are allowed ({err or 'invalid url'}).")
+    return clean
 
 
 def _open_browser_url(url: str) -> bool:
@@ -1077,6 +1073,10 @@ def _notify_timer(label: str, seconds: float = 0) -> dict[str, Any]:
     thai = bool(re.search(r"[\u0E00-\u0E7F]", label))
     spoken = f"หมดเวลาแล้ว {label}" if thai else f"Timer finished. {label}"
     result: dict[str, Any] = {"label": label, "seconds": round(seconds)}
+    try:
+        _core().PROGRESS_BUS.emit("timer", "fired", label, status="done", meta={"label": label, "seconds": round(seconds)})
+    except Exception:
+        pass
     try:
         # A reminder must never wait out the full reading retry budget.
         tts_res = _core()._tts().SPEAKER.speak(spoken, attempts=1, timeout=8)

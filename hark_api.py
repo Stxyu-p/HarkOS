@@ -934,6 +934,7 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
             except Exception as exc:
                 if hud is not None:
                     hud.show_error(str(exc), mode=resolved)
+                core.PROGRESS_BUS.emit("dictate", "error", str(exc), status="error", meta={"mode": resolved})
                 return {"ok": False, "recording": False, "mode": resolved, "error": str(exc)}
             if hud is not None:
                 hud.show_recording(resolved, hotkey=hotkey_label)

@@ -4,9 +4,11 @@ import pathlib
 import subprocess
 import hark_core
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
 
 def test_settings_js_enums_match_backend_exactly():
-    src = pathlib.Path("src/standalone/js/views/settings.js").read_text(encoding="utf-8")
+    src = (ROOT / "src/standalone/js/views/settings.js").read_text(encoding="utf-8")
     assert "id: 'direct'" not in src
     for bad in ("affectionate", "direct", "razor", "expressive", "witty"):
         assert f"'{bad}'" not in src
@@ -20,15 +22,17 @@ def test_settings_js_enums_match_backend_exactly():
         for val in allowed:
             assert f"'{val}'" in src
     assert "advancedOpen" in src
+    # Important #2: app_mode options must use { id } (not { value }) so selectRow renders valid options
+    assert "{ id: 'assistant'" in src and "{ id: 'dictate'" in src
 
 
 def test_studio_replaces_native_select_dropdowns_with_popover_chips():
-    html = pathlib.Path("src/standalone/index.html").read_text(encoding="utf-8")
+    html = (ROOT / "src/standalone/index.html").read_text(encoding="utf-8")
     assert '<select class="dock-select' not in html
     assert 'id="studioChipBar"' in html
-    for js in ("src/standalone/js/views/studio.js", "src/standalone/js/views/settings.js"):
-        proc = subprocess.run(["node", "--check", js], capture_output=True, text=True)
-        assert proc.returncode == 0, f"{js}: {proc.stderr}"
+    for rel in ("src/standalone/js/views/studio.js", "src/standalone/js/views/settings.js"):
+        proc = subprocess.run(["node", "--check", str(ROOT / rel)], capture_output=True, text=True)
+        assert proc.returncode == 0, f"{rel}: {proc.stderr}"
 
 
 def test_mcp_rpc_exchange_retries_once_after_connection_loss(monkeypatch):

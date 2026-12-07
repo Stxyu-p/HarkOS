@@ -1,6 +1,7 @@
 /* hark v3 — View 5: Settings (3 Presets + 7 Categories, Live Key Recorder, Mika Preset, Export/Import) */
 
 import { api } from '../api.js'
+import { t } from '../i18n.js'
 import { DICTATE_MODES, ORB_SKINS, PRESETS, esc, state, toast } from '../state.js'
 
 const TABS = [
@@ -384,8 +385,8 @@ export function createSettingsView(ctx) {
       `</div>` +
       `<div class="setting-card">` +
       selectRow('app_mode', 'Operating Mode', 'Choose whether HARK opens in Assistant (Live + Tools) or isolated Dictate (STT-only) mode.', s.app_mode || 'assistant', [
-        { value: 'assistant', label: 'Assistant (Live + Tools)' },
-        { value: 'dictate', label: 'Dictate (STT-only)' }
+        { id: 'assistant', label: 'Assistant (Live + Tools)' },
+        { id: 'dictate', label: 'Dictate (STT-only)' }
       ]) +
       selectRow('dictate_default_mode', 'Default Dictate Mode', 'Mode used when triggering global dictation hotkey.', s.dictate_default_mode || 'smart', dictateOpts) +
       toggleRow('dictate_restore_clipboard', 'Restore Clipboard after Paste', 'Preserve your prior clipboard content after auto-pasting dictated text.', s.dictate_restore_clipboard !== false) +
@@ -530,9 +531,9 @@ export function createSettingsView(ctx) {
       `<button type="button" class="nav-item${t.id === validTab ? ' nav-item--active' : ''}" data-stab="${esc(t.id)}"${t.id === validTab ? ' aria-current="page"' : ''}>${esc(t.title)}</button>`
 
     el.nav.innerHTML =
-      `<div class="rail__section-label">Quick</div>` +
+      `<div class="rail__section-label">${esc(t('settings_quick'))}</div>` +
       quickTabs.map(renderTabBtn).join('') +
-      `<button type="button" class="nav-item settings-adv-toggle" id="settingsAdvToggle" aria-expanded="${advancedOpen}">${advancedOpen ? '▾ Advanced' : '▸ Advanced'}</button>` +
+      `<button type="button" class="nav-item settings-adv-toggle" id="settingsAdvToggle" aria-expanded="${advancedOpen}">${advancedOpen ? '▾ ' : '▸ '}${esc(t('settings_advanced'))}</button>` +
       (advancedOpen ? advTabs.map(renderTabBtn).join('') : '')
 
     if (validTab === 'identity') el.body.innerHTML = renderIdentity(s)
