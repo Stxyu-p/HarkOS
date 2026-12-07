@@ -214,7 +214,7 @@ class _McpStdioSession:
             if proc.stdin is not None:
                 try:
                     proc.stdin.close()
-                except OSError:
+                except (OSError, ValueError):
                     pass
             try:
                 proc.wait(timeout=0.5)
@@ -242,7 +242,7 @@ class _McpStdioSession:
                 try:
                     if stream is not None:
                         stream.close()
-                except OSError:
+                except (OSError, ValueError):
                     pass
             self._proc = None
             self._initialized = False
