@@ -22,6 +22,10 @@ class BrowserSession:
         self._browser: Any = None
         self._context: Any = None
         self.page: Any = None
+        # Snapshot refs bind to the actual DOM nodes observed, not a moving nth() index.
+        self._snapshot_handles: dict[int, Any] = {}
+        self._snapshot_labels: dict[int, str] = {}
+        self._snapshot_url: Optional[str] = None
 
     def _ensure(self) -> Any:
         if self.page is not None:
@@ -42,13 +46,41 @@ class BrowserSession:
             self.page = self._context.new_page()
         return self.page
 
+    def _clear_snapshot(self) -> None:
+        self._snapshot_handles.clear()
+        self._snapshot_labels.clear()
+        self._snapshot_url = None
+
+    def label_for_ref(self, ref: Any) -> str:
+        """Return the label captured for a ref in the most recent snapshot."""
+        try:
+            return self._snapshot_labels.get(int(ref), "")
+        except (TypeError, ValueError):
+            return ""
+
+    def _handle_for_ref(self, ref: Any) -> tuple[Any, int]:
+        try:
+            index = int(ref)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ref must be an integer from the latest snapshot.") from exc
+        page = self._ensure()
+        if self._snapshot_url is None or self._snapshot_url != page.url:
+            self._clear_snapshot()
+            raise RuntimeError("Snapshot is stale; take a new snapshot before acting.")
+        handle = self._snapshot_handles.get(index)
+        if handle is None:
+            raise ValueError("Unknown or stale ref; take a new snapshot and use one of its refs.")
+        return handle, index
+
     def open(self, url: str, timeout_ms: int = 20000) -> dict[str, Any]:
         page = self._ensure()
+        self._clear_snapshot()
         page.goto(str(url), wait_until="domcontentloaded", timeout=timeout_ms)
         return {"status": "opened", "url": page.url, "title": page.title()}
 
     def snapshot(self, limit: int = _MAX_ELEMENTS) -> dict[str, Any]:
         page = self._ensure()
+        self._clear_snapshot()
         nodes = page.locator(_ELEMENTS)
         count = min(int(nodes.count()), max(1, min(int(limit), _MAX_ELEMENTS)))
         rows: list[dict[str, Any]] = []
@@ -58,25 +90,43 @@ class BrowserSession:
                 name = (node.get_attribute("aria-label") or node.inner_text(timeout=500) or "").strip()
                 if not name:
                     name = (node.get_attribute("placeholder") or node.get_attribute("name") or "").strip()
+                handle = node.element_handle(timeout=500)
+                if handle is None:
+                    continue
+                label = name[:120]
+                self._snapshot_handles[i] = handle
+                self._snapshot_labels[i] = label
+                rows.append({"ref": i, "tag": node.evaluate("n => n.tagName.toLowerCase()"), "name": label})
             except Exception:
                 continue
-            rows.append({"ref": i, "tag": node.evaluate("n => n.tagName.toLowerCase()"), "name": name[:120]})
+        self._snapshot_url = page.url
         return {"status": "snapshot", "url": page.url, "title": page.title(), "count": len(rows), "elements": rows}
 
     def click(self, ref: int, timeout_ms: int = 8000) -> dict[str, Any]:
         page = self._ensure()
-        before = page.url
-        page.locator(_ELEMENTS).nth(int(ref)).click(timeout=timeout_ms)
+        handle, index = self._handle_for_ref(ref)
+        before_url, before_title = page.url, page.title()
+        handle.click(timeout=timeout_ms)
         page.wait_for_timeout(150)
-        return {"status": "clicked", "ref": int(ref), "url": page.url,
-                "verification": {"changed": page.url != before, "url": page.url}}
+        try:
+            target_visible = bool(handle.is_visible())
+        except Exception:
+            target_visible = False
+        after_url, after_title = page.url, page.title()
+        self._clear_snapshot()
+        url_changed, title_changed = after_url != before_url, after_title != before_title
+        return {"status": "clicked", "ref": index, "url": after_url,
+                "verification": {"dispatched": True, "url_changed": url_changed,
+                                 "title_changed": title_changed, "target_visible": target_visible,
+                                 "observable_change": url_changed or title_changed or not target_visible}}
 
     def fill(self, ref: int, text: str, timeout_ms: int = 8000) -> dict[str, Any]:
         page = self._ensure()
-        node = page.locator(_ELEMENTS).nth(int(ref))
-        node.fill(str(text), timeout=timeout_ms)
-        value = node.input_value(timeout=2000) if hasattr(node, "input_value") else ""
-        return {"status": "filled", "ref": int(ref),
+        handle, index = self._handle_for_ref(ref)
+        handle.fill(str(text), timeout=timeout_ms)
+        value = handle.input_value(timeout=2000) if hasattr(handle, "input_value") else ""
+        self._clear_snapshot()
+        return {"status": "filled", "ref": index,
                 "verification": {"ok": value == str(text), "value": value}}
 
     def close(self) -> dict[str, Any]:
@@ -90,6 +140,7 @@ class BrowserSession:
         except Exception:
             pass
         self._pw = self._browser = self._context = self.page = None
+        self._clear_snapshot()
         return {"status": "closed"}
 
     @property
