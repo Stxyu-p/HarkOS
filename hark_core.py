@@ -1390,7 +1390,37 @@ def _persona_slider_guidance(warmth: str, pushback: str, verbosity: str, playful
 
 # ── v3 shared runtime singletons & helpers ──────────────────────────────────────────────────────
 
-MISSION_RUNNER = MissionRunner(restore_on_init=False)
+def capture_evolution_incident(
+    tool: str, error: str, args: Optional[dict[str, Any]] = None,
+    context: Optional[dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """Persist a redacted metadata-only incident when automatic capture is enabled."""
+    ctx = context if isinstance(context, dict) else {}
+    # MissionRunner owns capture for mission calls so the pipeline cannot double-count them.
+    if ctx.get("mission"):
+        return None
+    settings = load_settings()
+    if not bool(settings.get("evolution_auto_capture", True)):
+        return None
+
+    metadata: dict[str, Any] = {
+        "source": str(ctx.get("source") or "tool_pipeline")[:40],
+        "argument_keys": sorted(str(key)[:80] for key in (args or {}).keys())[:40],
+    }
+    for key in ("mission_id", "step", "call_index"):
+        value = ctx.get(key)
+        if isinstance(value, (str, int, float)):
+            metadata[key] = value
+    try:
+        return get_evolution_engine().capture_incident(
+            tool, error, context=metadata, kind=f"{metadata['source']}_error",
+        )
+    except Exception as exc:
+        logger.debug("hark: automatic incident capture unavailable (%s)", type(exc).__name__)
+        return None
+
+
+MISSION_RUNNER = MissionRunner(restore_on_init=False, incident_callback=capture_evolution_incident)
 EVOLUTION_ENGINE = EvolutionEngine()
 DICTATE_ENGINE = DictateEngine()
 TRINITY: dict[str, Any] = {
