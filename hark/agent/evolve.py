@@ -261,7 +261,7 @@ class EvolutionEngine:
                 work_root = Path(tmp) / "project"
                 shutil.copytree(
                     project_root, work_root, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns(".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules"),
+                    ignore=shutil.ignore_patterns(".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules", ".hark"),
                 )
                 work_target = work_root / relative_target
                 work_target.parent.mkdir(parents=True, exist_ok=True)
