@@ -88,3 +88,62 @@ def test_local_mcp_add_and_remove_round_trip(tmp_path, core, monkeypatch):
 
     missing = core.run_server_tool("local_mcp", {"action": "remove", "name": "notes"})
     assert "error" in missing and "notes" in missing["error"]
+
+
+
+def test_stdio_server_process_is_reused_and_closed(tmp_path):
+    import hark_mcp
+
+    launches = tmp_path / "launches.txt"
+    script = tmp_path / "persistent_mcp.py"
+    script.write_text(
+        "import json, pathlib, sys\\n"
+        + f"p = pathlib.Path({str(launches)!r})\\n"
+        + "p.write_text(str(int(p.read_text()) + 1) if p.exists() else '1')\\n"
+        + "for line in sys.stdin:\\n"
+        + " m = json.loads(line); method = m.get('method'); mid = m.get('id')\\n"
+        + " if method == 'initialize':\\n"
+        + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2024-11-05','capabilities':{}}}), flush=True)\\n"
+        + " elif method == 'tools/list':\\n"
+        + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'tools':[]}}), flush=True)\\n",
+        encoding="utf-8",
+    )
+    cfg = {"command": sys.executable, "args": [str(script)], "env": {}}
+
+    first = hark_mcp._rpc_exchange(cfg, "tools/list", timeout=2, server="reuse-test")
+    second = hark_mcp._rpc_exchange(cfg, "tools/list", timeout=2, server="reuse-test")
+
+    assert first["tools"] == [] and second["tools"] == []
+    assert launches.read_text() == "1", "two requests should share one initialized process"
+    hark_mcp.shutdown_mcp_servers()
+    assert "reuse-test" not in hark_mcp._SESSIONS
+
+
+def test_stdio_timeout_discards_session_and_next_call_reconnects(tmp_path):
+    import hark_mcp
+
+    launches = tmp_path / "launches.txt"
+    script = tmp_path / "timeout_mcp.py"
+    script.write_text(
+        "import json, pathlib, sys, time\\n"
+        + f"p = pathlib.Path({str(launches)!r})\\n"
+        + "n = int(p.read_text()) + 1 if p.exists() else 1\\n"
+        + "p.write_text(str(n))\\n"
+        + "for line in sys.stdin:\\n"
+        + " m = json.loads(line); method = m.get('method'); mid = m.get('id')\\n"
+        + " if method == 'initialize':\\n"
+        + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2024-11-05','capabilities':{}}}), flush=True)\\n"
+        + " elif method == 'tools/list':\\n"
+        + "  time.sleep(0.25 if n == 1 else 0)\\n"
+        + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'tools':[]}}), flush=True)\\n",
+        encoding="utf-8",
+    )
+    cfg = {"command": sys.executable, "args": [str(script)], "env": {}}
+
+    with pytest.raises(TimeoutError):
+        hark_mcp._rpc_exchange(cfg, "tools/list", timeout=0.05, server="timeout-test")
+    recovered = hark_mcp._rpc_exchange(cfg, "tools/list", timeout=2, server="timeout-test")
+
+    assert recovered["tools"] == []
+    assert launches.read_text() == "2", "a timed-out session must be discarded, not reused"
+    hark_mcp.shutdown_mcp_servers()
