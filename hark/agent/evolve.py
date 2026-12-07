@@ -214,10 +214,11 @@ class EvolutionEngine:
         test_runner: Optional[Callable[[Path], tuple[bool, str]]] = None,
     ) -> dict[str, Any]:
         """Verify a proposed patch in a disposable project copy; never mutate the live target."""
-        target = Path(target_file).resolve()
+        project_root = Path(cwd).resolve() if cwd else Path.cwd().resolve()
+        raw_target = Path(target_file)
+        target = (project_root / raw_target).resolve() if not raw_target.is_absolute() else raw_target.resolve()
         if not target.is_file():
             raise FileNotFoundError(f"Target file not found: {target}")
-        project_root = Path(cwd).resolve() if cwd else target.parent
         try:
             relative_target = target.relative_to(project_root)
         except ValueError as exc:
@@ -351,6 +352,8 @@ class EvolutionEngine:
         if not snap.is_file() or not target.is_file():
             return {"ok": False, "error": f"Snapshot or target missing for '{entry_id}'"}
         with self._lock:
+            if self._sha256(snap) != entry.get("baseline_sha256"):
+                return {"ok": False, "error": "Rollback refused: original snapshot integrity check failed."}
             if self._sha256(target) != entry.get("patch_sha256"):
                 return {"ok": False, "error": "Rollback refused: target changed after HARK applied the patch; manual reconciliation required."}
             tmp = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:8]}.undo")
