@@ -338,8 +338,14 @@ def _rpc_exchange(
     timeout: float = 15.0,
     server: str = "__default__",
 ) -> dict[str, Any]:
-    """Reuse one initialized process per server; never replay a timed-out request."""
-    return _session_for(server, cfg).request(method, params, timeout=timeout)
+    """Reuse one initialized process per server; auto-restart once on broken pipe/EOF (never on timeout)."""
+    try:
+        return _session_for(server, cfg).request(method, params, timeout=timeout)
+    except RuntimeError as exc:
+        if "connection was lost" not in str(exc).lower():
+            raise
+        _close_session(server)
+        return _session_for(server, cfg).request(method, params, timeout=timeout)
 
 
 def add_mcp_server(name: str, command: str, args: Optional[list[str]] = None,

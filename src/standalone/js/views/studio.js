@@ -27,8 +27,7 @@ export function createStudioView(ctx) {
     progressUndoBtn: $('progressUndoBtn'),
     quickPrompts: $('quickPrompts'), callBtn: $('callBtn'), callBtnText: $('callBtnText'),
     muteBtn: $('muteBtn'), sayInput: $('sayInput'), sendBtn: $('sendBtn'),
-    modelSelect: $('modelSelect'), voiceSelect: $('voiceSelect'),
-    personaSelect: $('personaSelect'), skinSelect: $('orbSkinQuick'),
+    chipBar: $('studioChipBar'),
     drawerBackdrop: $('drawerBackdrop'), drawerCloseBtn: $('drawerCloseBtn'),
     transcriptCount: $('transcriptCount'), transcriptBody: $('transcriptBody')
   }
@@ -75,25 +74,41 @@ export function createStudioView(ctx) {
     }).join('')
   }
 
+  let openChip = ''
+  const selected = { model: 'gemini-4-live', voice: 'Callirrhoe', persona: 'mika', skin: state.orbSkin || 'obsidian-mist' }
+
   function renderPickers() {
-    if (!state.status) return
+    if (!state.status || !el.chipBar) return
     const s = state.status.settings || {}
-    const curModel = s.model || state.status.model || 'gemini-4-live'
-    const list = state.models.length ? state.models.slice() : [{ id: curModel, label: curModel }]
-    if (!list.some(m => (m.id || m) === curModel)) list.unshift({ id: curModel, label: curModel })
-    el.modelSelect.innerHTML = list.map(m => {
-      const id = typeof m === 'string' ? m : m.id
-      return `<option value="${esc(id)}"${id === curModel ? ' selected' : ''}>${esc(typeof m === 'string' ? m : (m.label || m.id))}</option>`
+    selected.model = s.model || state.status.model || 'gemini-4-live'
+    selected.voice = s.voice || state.status.voice || 'Callirrhoe'
+    selected.persona = s.persona || state.status.persona || 'mika'
+    selected.skin = state.orbSkin || s.orb_skin || 'obsidian-mist'
+
+    const models = state.models.length ? state.models.slice() : [{ id: selected.model, label: selected.model }]
+    if (!models.some(m => (m.id || m) === selected.model)) models.unshift({ id: selected.model, label: selected.model })
+    const voices = state.status.voices || ['Callirrhoe', 'Aoede']
+    const personas = state.status.personas || [{ id: 'mika', label: 'Mika' }]
+    const personaObj = personas.find(p => p.id === selected.persona)
+    const skinObj = ORB_SKINS.find(sk => sk.id === selected.skin)
+
+    const liveActive = state.snap && state.snap.phase !== 'idle' && state.snap.phase !== 'error'
+    const chips = [
+      { key: 'model', label: selected.model, disabled: liveActive, items: models.map(m => ({ id: typeof m === 'string' ? m : m.id, label: typeof m === 'string' ? m : (m.label || m.id) })) },
+      { key: 'voice', label: `Voice · ${selected.voice}`, disabled: false, items: voices.map(v => ({ id: v, label: v })) },
+      { key: 'persona', label: personaObj ? personaObj.label : selected.persona, disabled: false, items: personas.map(p => ({ id: p.id, label: p.label })) },
+      { key: 'skin', label: `Orb · ${skinObj ? skinObj.name : selected.skin}`, disabled: false, items: ORB_SKINS.map(sk => ({ id: sk.id, label: sk.name })) }
+    ]
+
+    el.chipBar.innerHTML = chips.map(ch => {
+      const isOpen = openChip === ch.key && !ch.disabled
+      const menu = isOpen
+        ? `<div class="chip-popover" role="listbox">${ch.items.map(it =>
+            `<button type="button" class="chip-popover__item${it.id === selected[ch.key] ? ' is-selected' : ''}" data-chip-pick="${esc(ch.key)}" data-chip-val="${esc(it.id)}">${esc(it.label)}</button>`
+          ).join('')}</div>`
+        : ''
+      return `<div class="chip-wrap"><button type="button" class="chip-btn${isOpen ? ' is-open' : ''}" data-chip-open="${esc(ch.key)}"${ch.disabled ? ' disabled' : ''}>${esc(ch.label)} ▾</button>${menu}</div>`
     }).join('')
-    const voices = state.status.voices || ['Aoede']
-    const curVoice = s.voice || state.status.voice || voices[0]
-    el.voiceSelect.innerHTML = voices.map(v => `<option value="${esc(v)}"${v === curVoice ? ' selected' : ''}>Voice · ${esc(v)}</option>`).join('')
-    const personas = state.status.personas || [{ id: 'hermes', label: 'Hermes' }]
-    const curPersona = s.persona || state.status.persona || 'hermes'
-    el.personaSelect.innerHTML = personas.map(p => `<option value="${esc(p.id)}"${p.id === curPersona ? ' selected' : ''}>${esc(p.label)}</option>`).join('')
-    if (el.skinSelect) {
-      el.skinSelect.innerHTML = ORB_SKINS.map(sk => `<option value="${esc(sk.id)}"${sk.id === state.orbSkin ? ' selected' : ''}>Orb · ${esc(sk.name)}</option>`).join('')
-    }
   }
 
   function renderProgressPill() {
@@ -176,7 +191,7 @@ export function createStudioView(ctx) {
     el.muteBtn.disabled = !live
     el.muteBtn.classList.toggle('btn--muted', live && s.muted)
     el.muteBtn.setAttribute('aria-pressed', String(Boolean(live && s.muted)))
-    el.modelSelect.disabled = active
+    renderPickers()
 
     renderAmbient()
     renderProgressPill()
@@ -283,10 +298,34 @@ export function createStudioView(ctx) {
     const cur = key === 'screen_look' ? s[key] === true : s[key] !== false
     ctx.saveSettings({ [key]: !cur }, `${btn.textContent.trim()} ${!cur ? 'ON' : 'OFF'}`)
   })
-  el.modelSelect.addEventListener('change', () => ctx.saveSettings({ model: el.modelSelect.value }, `Model · ${el.modelSelect.value}`))
-  el.voiceSelect.addEventListener('change', () => { ctx.engine.switchVoice(el.voiceSelect.value); ctx.saveSettings({ voice: el.voiceSelect.value }, `Voice · ${el.voiceSelect.value}`) })
-  el.personaSelect.addEventListener('change', () => { ctx.engine.switchPersona(el.personaSelect.value); ctx.saveSettings({ persona: el.personaSelect.value }, `Persona · ${el.personaSelect.value}`) })
-  if (el.skinSelect) el.skinSelect.addEventListener('change', () => ctx.setOrbSkin(el.skinSelect.value))
+  if (el.chipBar) {
+    el.chipBar.addEventListener('click', e => {
+      const pick = e.target.closest('[data-chip-pick]')
+      if (pick) {
+        const key = pick.dataset.chipPick
+        const val = pick.dataset.chipVal
+        openChip = ''
+        if (key === 'model') ctx.saveSettings({ model: val }, `Model · ${val}`)
+        else if (key === 'voice') { ctx.engine.switchVoice(val); ctx.saveSettings({ voice: val }, `Voice · ${val}`) }
+        else if (key === 'persona') { ctx.engine.switchPersona(val); ctx.saveSettings({ persona: val }, `Persona · ${val}`) }
+        else if (key === 'skin') ctx.setOrbSkin(val)
+        renderPickers()
+        return
+      }
+      const openBtn = e.target.closest('[data-chip-open]')
+      if (openBtn) {
+        const key = openBtn.dataset.chipOpen
+        openChip = openChip === key ? '' : key
+        renderPickers()
+      }
+    })
+    document.addEventListener('click', e => {
+      if (openChip && !el.chipBar.contains(e.target)) {
+        openChip = ''
+        renderPickers()
+      }
+    })
+  }
   el.ambientPill.addEventListener('click', () => ctx.refreshAmbient())
   el.mouseResumeBtn.addEventListener('click', () => { state.ambient.mouse_yielded = false; renderAmbient(); toast('Automation resumed') })
 
@@ -305,5 +344,5 @@ export function createStudioView(ctx) {
     try { await api.rollbackMission(m.id); toast('Mission files rolled back'); ctx.refreshMissions() } catch (err) { toast(err.message || 'Rollback failed') }
   })
 
-  return { el, render, renderCapPills, renderPickers, renderAmbient, renderProgressPill, updateMeter }
+  return { el, selected, render, renderCapPills, renderPickers, renderAmbient, renderProgressPill, updateMeter }
 }

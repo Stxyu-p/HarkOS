@@ -203,10 +203,11 @@ export function bootApp(deps = {}) {
       dictate.toggleRecord(state.dictate.mode).catch(() => {})
     }
     const s = (state.status && state.status.settings) || {}
+    const pick = studio.selected || {}
     engine.start({
-      model: studio.el.modelSelect.value || s.model || 'gemini-4-live',
-      voice: studio.el.voiceSelect.value || s.voice || 'Aoede',
-      persona: studio.el.personaSelect.value || s.persona || 'hermes'
+      model: pick.model || s.model || 'gemini-4-live',
+      voice: pick.voice || s.voice || 'Callirrhoe',
+      persona: pick.persona || s.persona || 'mika'
     })
   }
 

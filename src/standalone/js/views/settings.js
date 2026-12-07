@@ -4,19 +4,18 @@ import { api } from '../api.js'
 import { DICTATE_MODES, ORB_SKINS, PRESETS, esc, state, toast } from '../state.js'
 
 const TABS = [
-  { id: 'identity', title: 'Identity & Persona' },
-  { id: 'hotkeys', title: 'Hotkeys & App' },
-  { id: 'brain', title: 'Brain & Models' },
-  { id: 'orb', title: 'Orb & Appearance' },
-  { id: 'voice', title: 'Voice, Dictate & TTS' },
-  { id: 'safety', title: 'Permissions & Safety' },
-  { id: 'memory', title: 'Memory & Continuity' }
+  { id: 'identity', title: 'Identity & Persona', group: 'quick' },
+  { id: 'voice', title: 'Voice, Dictate & TTS', group: 'quick' },
+  { id: 'brain', title: 'Brain & Models', group: 'quick' },
+  { id: 'safety', title: 'Permissions & Safety', group: 'quick' },
+  { id: 'hotkeys', title: 'Hotkeys & App', group: 'advanced' },
+  { id: 'orb', title: 'Orb & Appearance', group: 'advanced' },
+  { id: 'memory', title: 'Memory & Continuity', group: 'advanced' }
 ]
 
 const BRAIN_MODES = [
   { id: 'auto', label: 'Auto (Gemini Pool)' },
   { id: 'openai_compat', label: '9router / OpenAI-Compat' },
-  { id: 'direct', label: 'Direct API Key' },
   { id: 'gemini', label: 'Gemini Free Pool' }
 ]
 
@@ -44,10 +43,10 @@ const HOTKEY_ROWS = [
 ]
 
 const PERSONA_AXES = [
-  { key: 'persona_warmth', label: 'Warmth', levels: ['cool', 'balanced', 'warm', 'affectionate'] },
-  { key: 'persona_pushback', label: 'Pushback', levels: ['gentle', 'candid', 'direct', 'razor'] },
-  { key: 'persona_verbosity', label: 'Verbosity', levels: ['terse', 'natural', 'expressive', 'detailed'] },
-  { key: 'persona_playfulness', label: 'Playfulness', levels: ['serious', 'subtle', 'witty', 'playful'] }
+  { key: 'persona_warmth', label: 'Warmth', levels: ['cool', 'balanced', 'warm'] },
+  { key: 'persona_pushback', label: 'Pushback', levels: ['gentle', 'candid', 'sharp'] },
+  { key: 'persona_verbosity', label: 'Verbosity', levels: ['terse', 'natural', 'detailed'] },
+  { key: 'persona_playfulness', label: 'Playfulness', levels: ['serious', 'subtle', 'playful'] }
 ]
 
 const TIER_MATRIX = [
@@ -121,6 +120,7 @@ export function createSettingsView(ctx) {
   let memoryInventory = null
   let memoryInventoryLoading = false
   let memoryInventoryError = ''
+  let advancedOpen = false
 
   function cancelRecording() {
     if (!recordingHotkey) return
@@ -522,10 +522,18 @@ export function createSettingsView(ctx) {
     }
     const validTab = TABS.some(t => t.id === state.activeSettingsTab) ? state.activeSettingsTab : 'identity'
     state.activeSettingsTab = validTab
+    if (TABS.some(t => t.id === validTab && t.group === 'advanced')) advancedOpen = true
 
-    el.nav.innerHTML = TABS.map(t =>
+    const quickTabs = TABS.filter(t => t.group === 'quick')
+    const advTabs = TABS.filter(t => t.group === 'advanced')
+    const renderTabBtn = t =>
       `<button type="button" class="nav-item${t.id === validTab ? ' nav-item--active' : ''}" data-stab="${esc(t.id)}"${t.id === validTab ? ' aria-current="page"' : ''}>${esc(t.title)}</button>`
-    ).join('')
+
+    el.nav.innerHTML =
+      `<div class="rail__section-label">Quick</div>` +
+      quickTabs.map(renderTabBtn).join('') +
+      `<button type="button" class="nav-item settings-adv-toggle" id="settingsAdvToggle" aria-expanded="${advancedOpen}">${advancedOpen ? '▾ Advanced' : '▸ Advanced'}</button>` +
+      (advancedOpen ? advTabs.map(renderTabBtn).join('') : '')
 
     if (validTab === 'identity') el.body.innerHTML = renderIdentity(s)
     else if (validTab === 'hotkeys') el.body.innerHTML = renderHotkeys(s)
@@ -546,6 +554,11 @@ export function createSettingsView(ctx) {
   })
 
   el.nav.addEventListener('click', e => {
+    if (e.target.closest('#settingsAdvToggle')) {
+      advancedOpen = !advancedOpen
+      render()
+      return
+    }
     const b = e.target.closest('[data-stab]')
     if (!b) return
     cancelRecording()
