@@ -27,6 +27,12 @@ class FakeCore:
     def _host(self):
         return type("Host", (), {"is_standalone": lambda self: True})()
 
+    def effective_memory_provider(self, _settings=None):
+        return "memcore"
+
+    def _clip(self, text, limit=240):
+        return str(text or "")[:limit]
+
 
 def setup_function():
     hark_memory._READY_PROJECTS.clear()
