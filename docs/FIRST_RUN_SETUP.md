@@ -14,7 +14,9 @@ python -m pip install -r requirements-standalone.txt
 
 HARK accepts native Windows Credential Manager, macOS Keychain, Linux Secret Service,
 and KWallet backends. It rejects plaintext/file-based keyring backends. On Linux, a
-desktop Secret Service or KWallet session must be available to the HARK process.
+desktop Secret Service or KWallet session must be available to the HARK process. On Linux,
+KWallet may also require the system dbus-python package; install it through your distribution's
+package manager if the backend cannot load.
 
 If no supported backend is available, HARK will not store the key in a plain-text
 fallback. Use an existing environment variable (`GEMINI_LIVE_API_KEY`,
