@@ -63,12 +63,10 @@ async def _ensure_pcm16(case_id: str, text: str, voice: str = DEFAULT_VOICE) -> 
     return pcm_path.read_bytes()
 
 
-async def _run_one_case(case: dict[str, Any], *, timeout_s: float = 18.0) -> dict[str, Any]:
+async def _run_one_case(case: dict[str, Any], *, timeout_s: float = 20.0) -> dict[str, Any]:
     import websockets
 
     pcm = await _ensure_pcm16(case["id"], case["utterance"])
-    session = hark_core.create_session({"persona": "mika"})
-    ws_url = f"{session['ws_url']}?access_token={session['token']}"
 
     got_tool: Optional[str] = None
     got_args: dict[str, Any] = {}
@@ -76,57 +74,74 @@ async def _run_one_case(case: dict[str, Any], *, timeout_s: float = 18.0) -> dic
     err = ""
     t0 = time.monotonic()
 
-    try:
-        async with websockets.connect(ws_url, open_timeout=12, close_timeout=4, max_size=4 * 1024 * 1024) as ws:
-            # Constrained ephemeral token already carries bidiGenerateContentSetup; send empty setup to open.
-            await ws.send(json.dumps({"setup": {"model": f"models/{session['model']}"}}))
-            while True:
-                raw = await asyncio.wait_for(ws.recv(), timeout=10.0)
-                msg = json.loads(raw)
-                if "setupComplete" in msg:
-                    break
-
-            # Stream 16 kHz PCM16 in 100ms chunks (3200 bytes) + 1.2s trailing silence for endpointing
-            chunk_sz = 3200
-            for i in range(0, len(pcm), chunk_sz):
-                chunk = pcm[i : i + chunk_sz]
-                await ws.send(json.dumps({
-                    "realtimeInput": {
-                        "mediaChunks": [{"mimeType": "audio/pcm;rate=16000", "data": base64.b64encode(chunk).decode("ascii")}]
-                    }
-                }))
-                await asyncio.sleep(0.03)
-            # Trailing silence + explicit audioStreamEnd
-            silence = b"\x00" * 3200
-            for _ in range(4):
-                await ws.send(json.dumps({
-                    "realtimeInput": {
-                        "mediaChunks": [{"mimeType": "audio/pcm;rate=16000", "data": base64.b64encode(silence).decode("ascii")}]
-                    }
-                }))
-                await asyncio.sleep(0.05)
-            await ws.send(json.dumps({"realtimeInput": {"audioStreamEnd": True}}))
-
-            deadline = time.monotonic() + timeout_s
-            while time.monotonic() < deadline:
-                rem = max(0.5, deadline - time.monotonic())
-                raw = await asyncio.wait_for(ws.recv(), timeout=rem)
-                msg = json.loads(raw)
-                tc = msg.get("toolCall")
-                if isinstance(tc, dict) and tc.get("functionCalls"):
-                    fc = tc["functionCalls"][0]
-                    got_tool = str(fc.get("name") or "")
-                    got_args = dict(fc.get("args") or {})
-                    break
-                sc = msg.get("serverContent")
-                if isinstance(sc, dict):
-                    it = sc.get("inputTranscription")
-                    if isinstance(it, dict) and it.get("text"):
-                        transcript += str(it["text"])
-                    if sc.get("turnComplete") and got_tool is None:
+    for attempt in range(2):
+        got_tool = None
+        got_args = {}
+        transcript = ""
+        err = ""
+        try:
+            session = hark_core.create_session({"persona": "mika"})
+            ws_url = f"{session['ws_url']}?access_token={session['token']}"
+            async with websockets.connect(ws_url, open_timeout=12, close_timeout=4, max_size=4 * 1024 * 1024) as ws:
+                # Constrained ephemeral token already carries bidiGenerateContentSetup; send model-only setup.
+                await ws.send(json.dumps({"setup": {"model": f"models/{session['model']}"}}))
+                while True:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=12.0)
+                    msg = json.loads(raw)
+                    if "setupComplete" in msg:
                         break
-    except Exception as exc:
-        err = f"{type(exc).__name__}: {exc}"
+
+                # Stream 16 kHz PCM16 in 100ms chunks (3200 bytes) using the exact engine wire format
+                # (realtimeInput.audio), followed by 1.2s trailing silence for endpointing.
+                chunk_sz = 3200
+                for i in range(0, len(pcm), chunk_sz):
+                    chunk = pcm[i : i + chunk_sz]
+                    await ws.send(json.dumps({
+                        "realtimeInput": {
+                            "audio": {
+                                "data": base64.b64encode(chunk).decode("ascii"),
+                                "mimeType": "audio/pcm;rate=16000",
+                            }
+                        }
+                    }))
+                    await asyncio.sleep(0.05)
+
+                silence = b"\x00" * 3200
+                for _ in range(12):
+                    await ws.send(json.dumps({
+                        "realtimeInput": {
+                            "audio": {
+                                "data": base64.b64encode(silence).decode("ascii"),
+                                "mimeType": "audio/pcm;rate=16000",
+                            }
+                        }
+                    }))
+                    await asyncio.sleep(0.05)
+                await ws.send(json.dumps({"realtimeInput": {"audioStreamEnd": True}}))
+
+                deadline = time.monotonic() + timeout_s
+                while time.monotonic() < deadline:
+                    rem = max(0.5, deadline - time.monotonic())
+                    raw = await asyncio.wait_for(ws.recv(), timeout=rem)
+                    msg = json.loads(raw)
+                    tc = msg.get("toolCall")
+                    if isinstance(tc, dict) and tc.get("functionCalls"):
+                        fc = tc["functionCalls"][0]
+                        got_tool = str(fc.get("name") or "")
+                        got_args = dict(fc.get("args") or {})
+                        break
+                    sc = msg.get("serverContent")
+                    if isinstance(sc, dict):
+                        it = sc.get("inputTranscription")
+                        if isinstance(it, dict) and it.get("text"):
+                            transcript += str(it["text"])
+                        if sc.get("turnComplete") and got_tool is None:
+                            break
+            break
+        except Exception as exc:
+            err = f"{type(exc).__name__}: {exc}"
+            if attempt == 0:
+                await asyncio.sleep(1.5)
 
     exp_tool = str(case["expected_tool"])
     exp_args = case.get("expected_args") or {}
@@ -154,17 +169,22 @@ async def run_benchmark(cases_path: Path, out_path: Path, limit: Optional[int] =
     if limit:
         cases = cases[:limit]
 
-    settings = {**hark_core.load_settings(), "browser_tools": True, "screen_look": True}
+    orig_load = hark_core.load_settings
+    settings = {**orig_load(), "browser_tools": True, "screen_look": True}
     catalog = hark_core.tool_catalog(settings)
     schema_chars = sum(len(json.dumps(t["declaration"], ensure_ascii=False)) for t in catalog)
     reduction_pct = round((1.0 - (schema_chars / BASELINE_SCHEMA_CHARS)) * 100.0, 1)
 
+    hark_core.load_settings = lambda: dict(settings)
     results: list[dict[str, Any]] = []
-    for idx, case in enumerate(cases, start=1):
-        res = await _run_one_case(case)
-        results.append(res)
-        mark = "PASS" if res["passed"] else "FAIL"
-        print(f"[{idx:02d}/{len(cases):02d}] {mark} {case['id']} ({case['category']}): exp={case['expected_tool']} got={res['got_tool']} ({res['elapsed_ms']}ms)")
+    try:
+        for idx, case in enumerate(cases, start=1):
+            res = await _run_one_case(case)
+            results.append(res)
+            mark = "PASS" if res["passed"] else "FAIL"
+            print(f"[{idx:02d}/{len(cases):02d}] {mark} {case['id']} ({case['category']}): exp={case['expected_tool']} got={res['got_tool']} ({res['elapsed_ms']}ms)")
+    finally:
+        hark_core.load_settings = orig_load
 
     total = len(results)
     passed = sum(1 for r in results if r["passed"])
