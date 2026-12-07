@@ -206,15 +206,23 @@ export function bootApp(deps = {}) {
     }
   }
 
-  async function answerQueueApproval(id, approve) {
+  async function answerQueueApproval(id, approve, { scopeGrant = false } = {}) {
     try {
-      await api.answerApproval(id, approve)
-      toast(approve ? 'Approved (UI click verified)' : 'Denied')
+      const answered = await api.answerApproval(id, approve, { scopeGrant, source: 'ui_click' })
+      toast(approve ? (scopeGrant ? 'Approved for this call' : 'Approved (UI click verified)') : 'Denied')
       const res = await api.approvals().catch(() => null)
       if (res) state.approvals = normalizeApprovals(res)
       renderGlobalChrome()
       studio.render(engine.snapshot())
       if (state.activeView === 'activity') activity.refresh()
+      // Fallback voice sync if SSE is disconnected so the voice model still learns immediately.
+      if (!state.sseConnected && answered && engine.injectNotice) {
+        const appr = answered.approval || {}
+        const label = appr.action || 'action'
+        engine.injectNotice(
+          `[System update] The user ${approve ? 'approved' : 'denied'} ${label}. Acknowledge briefly.`
+        )
+      }
     } catch (err) { toast(err.message || 'Approval failed') }
   }
 
@@ -362,6 +370,25 @@ export function bootApp(deps = {}) {
       }
       if (ev && (ev.status === 'done' || ev.status === 'ok')) pulseGesture('pass', 950)
       else if (ev && (ev.status === 'error' || ev.status === 'failed')) pulseGesture('fail', 600)
+      // Unified SSE -> Voice Notice bridge (silent on intermediate progress ticks; calm notice on silence for high-signal events)
+      if (ev && typeof engine.injectNotice === 'function') {
+        const meta = ev.meta || {}
+        if (ev.kind === 'approval' && (ev.step === 'resolved' || ev.step === 'answered')) {
+          const verb = meta.approved === false || meta.status === 'rejected' ? 'denied' : 'approved'
+          const preview = meta.result_preview || ev.detail || verb
+          engine.injectNotice(
+            `[System update] Approval ${verb} for ${meta.tool || meta.action || 'action'}: ${preview}. Acknowledge briefly in one sentence.`
+          )
+        } else if (ev.kind === 'mission' && (ev.step === 'done' || ev.step === 'failed')) {
+          engine.injectNotice(
+            `[System update] Background mission ${ev.step}: ${ev.detail || ''}. Tell the user in one concise sentence.`
+          )
+        } else if (ev.kind === 'timer' && ev.step === 'fired') {
+          engine.injectNotice(`[System update] Timer finished: ${ev.detail || 'reminder'}. Tell the user now.`)
+        } else if (ev.kind === 'orb' && ev.step === 'done' && ev.detail) {
+          engine.injectNotice(`[System update] Dropped file ready: ${ev.detail}.`)
+        }
+      }
       studio.renderProgressPill()
       if (state.activeView === 'activity') activity.render()
     },

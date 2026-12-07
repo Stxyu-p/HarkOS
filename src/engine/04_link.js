@@ -406,7 +406,7 @@ function harkLink(env, store, audio, wire) {
       realtimeInput: {
         text:
           '[System] You just said you would do something, but you called no tool, so nothing is happening. ' +
-          'If it needs Hermes, call ask_hermes now and do not repeat what you already said. ' +
+          'Call the matching tool now (or mission for multi-step work) and do not repeat what you already said. ' +
           'If you can answer it yourself, just answer.'
       }
     })

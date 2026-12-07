@@ -1857,6 +1857,25 @@ test('interactionStatus IN_PROGRESS and IDLE track turn state without breaking L
   await t.engine.stop()
 })
 
+test('Wave 1: injectNotice queues live notices safely and stop clears call approval scopes', async () => {
+  installBrowserFakes()
+  const restCalls = []
+  const t = makeEngine({ restCalls })
+  // While idle, injectNotice returns false without throwing
+  assert.equal(typeof t.engine.injectNotice, 'function')
+  assert.equal(t.engine.injectNotice('[System] Ignored while idle'), false)
+
+  await t.engine.start({})
+  const s = t.sockets()[0]
+  assert.equal(t.engine.injectNotice('[System] Approved files write: applied'), true)
+  await tick(500)
+  assert.ok(s.sent.some(f => /Approved files write: applied/.test((f.realtimeInput || {}).text || '')))
+
+  await t.engine.stop()
+  await tick(20)
+  assert.ok(restCalls.some(c => c.path === '/approvals/scopes/clear'), 'stop() must clear call-scoped approvals')
+})
+
 let failed = 0
 for (const t of tests) {
   try {

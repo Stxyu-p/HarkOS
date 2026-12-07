@@ -491,7 +491,10 @@ function createGeminiLiveEngine(env) {
         return
       }
 
-      // Only a session that still exists is worth tracking again.
+      // Only a session that still exists is worth tracking again (Hermes host only; standalone skips env.rpc).
+      if (typeof env.rpc !== 'function') {
+        return
+      }
       const live = await env.rpc('session.active_list', {}, 10000).catch(() => null)
       const ids = new Set(((live && live.sessions) || []).map(s => s.id))
       const tracked = new Set((state.jobs || []).map(j => j.id))
@@ -568,6 +571,7 @@ function createGeminiLiveEngine(env) {
     link.end()
     noteJournal()
     flushEvents()
+    void env.rest('/approvals/scopes/clear', { method: 'POST' }).catch(() => undefined)
     set({ phase: 'ending' })
     stopTracking()
     teardown()
@@ -623,6 +627,15 @@ function createGeminiLiveEngine(env) {
     return send({ realtimeInput: { text: clean } })
   }
 
+  function injectNotice(text) {
+    const clean = harkSquash(text)
+    if (!clean || state.phase !== 'live') {
+      return false
+    }
+    queueNotice(clean)
+    return true
+  }
+
   return {
     start,
     stop,
@@ -631,6 +644,7 @@ function createGeminiLiveEngine(env) {
     switchPersona,
     switchVoice,
     sendText,
+    injectNotice,
     subscribe,
     snapshot,
     levels,

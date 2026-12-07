@@ -32,11 +32,12 @@ export const api = {
   saveSettings: patch => rest('/settings', { method: 'POST', body: patch }),
   ambient: () => rest('/ambient'),
   approvals: () => rest('/approvals'),
-  answerApproval: (id, approve) =>
+  answerApproval: (id, approve, { scopeGrant = false, source = 'ui_click' } = {}) =>
     rest('/approvals/answer', {
       method: 'POST',
-      body: { id, approve: Boolean(approve), source: 'ui_click' }
+      body: { id, approve: Boolean(approve), scope_grant: Boolean(scopeGrant), source }
     }),
+  clearApprovalScopes: () => rest('/approvals/scopes/clear', { method: 'POST' }),
   missions: () => rest('/missions'),
   startMission: goal => rest('/missions', { method: 'POST', body: { goal } }),
   steerMission: (id, instruction) =>
