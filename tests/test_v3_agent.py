@@ -351,6 +351,46 @@ def test_evolution_incidents_and_antijunk_dictionary(tmp_path: Path):
     assert evo.load_dictionary()["aliases"]["เปิดโฟลเดอร์ฮาร์ค"] == r"C:\Users\dev\Workspace\hark"
 
 
+def test_evolution_apply_refuses_stale_target_and_rollback_preserves_later_edits(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+    target = tmp_path / "calc.py"
+    target.write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    rec = evo.propose_code_patch(
+        "inc-1", target, "return a - b", "return a + b",
+        test_runner=lambda _path: (True, "isolated test passed"),
+    )
+    assert rec["status"] == "verified"
+
+    # A human edit after verification invalidates the approval baseline.
+    target.write_text("def add(a, b):\n    return a * b\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="changed after verification"):
+        evo.apply_evolution(rec["entry_id"], approved_source="ui_click")
+    assert "return a * b" in target.read_text(encoding="utf-8")
+
+
+def test_evolution_rollback_refuses_to_clobber_later_changes(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+    target = tmp_path / "calc.py"
+    target.write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    rec = evo.propose_code_patch(
+        "inc-2", target, "return a - b", "return a + b",
+        test_runner=lambda _path: (True, "isolated test passed"),
+    )
+    evo.apply_evolution(rec["entry_id"], approved_source="ui_click")
+    target.write_text("def add(a, b):\n    return a * b\n", encoding="utf-8")
+    rollback = evo.rollback_evolution(rec["entry_id"])
+    assert rollback["ok"] is False
+    assert "changed after HARK applied" in rollback["error"]
+    assert "return a * b" in target.read_text(encoding="utf-8")
+
+
+def test_evolution_test_runner_rejects_shell_commands(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+    ok, output = evo._run_test_cmd("pytest; echo unsafe", tmp_path, 5)
+    assert ok is False
+    assert "only pytest" in output
+
+
 def test_evolution_verified_tier4_patch_pipeline_and_rollback(tmp_path: Path):
     evo = EvolutionEngine(base_dir=tmp_path / ".hark")
     aq = DummyApprovalQueue()
