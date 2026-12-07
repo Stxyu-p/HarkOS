@@ -85,7 +85,7 @@ def test_inventory_marks_memcore_unavailable_without_cli(tmp_path, monkeypatch):
     _, result = _inventory(tmp_path, monkeypatch, provider="memcore", memcore=None)
     store = next(item for item in result["stores"] if item["id"] == "memcore")
 
-    assert store["status"] == "unavailable"
+    assert store["status"] == "cli_missing"
     assert store["hark_capabilities"]["search"] is False
     assert store["hark_capabilities"]["remember"] is False
 
