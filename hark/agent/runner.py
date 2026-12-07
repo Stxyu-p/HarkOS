@@ -40,6 +40,29 @@ _PATH_KEYS = ("path", "file_path", "target_file", "filename", "filepath")
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
+def _canonical_digest(value: Any) -> str:
+    """Stable digest for invocation correlation without storing raw arguments or output."""
+    try:
+        raw = json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+        )
+    except Exception:
+        raw = repr(value)
+    return _sha256(raw.encode("utf-8", "replace"))
+
+
+def _verification_status(output: Any) -> str:
+    """Keep tool execution success separate from postcondition verification."""
+    if not isinstance(output, dict) or not isinstance(output.get("verification"), dict):
+        return "not_provided"
+    ok = output["verification"].get("ok")
+    if ok is True:
+        return "passed"
+    if ok is False:
+        return "failed"
+    return "unverified"
+
+
 def _default_hark_home() -> Path:
     """Keep mission journals and snapshots inside the active HARK user-data root."""
     return resolve_user_paths().root
@@ -282,6 +305,7 @@ class MissionRecord:
     goal: str
     state: MissionState = MissionState.QUEUED
     steps: list[dict[str, Any]] = field(default_factory=list)
+    tool_invocations: list[dict[str, Any]] = field(default_factory=list)
     result: str = ""
     error: str = ""
     playbook: str = ""
@@ -300,6 +324,7 @@ class MissionRecord:
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "state": self.state.value, "steps": list(self.steps),
+                "tool_invocations": [dict(item) for item in self.tool_invocations],
                 "result": self.result, "error": self.error, "playbook_loaded": bool(self.playbook),
                 "pending_approval": self.pending_approval, "files_touched": self.snapshot.files_touched,
                 "steering_notes": list(self.steering_notes), "cancel_requested": self._cancel_flag,
@@ -373,6 +398,7 @@ class MissionJournal:
             "goal": rec.goal,
             "state": rec.state.value,
             "steps": rec.steps,
+            "tool_invocations": rec.tool_invocations,
             "result": rec.result,
             "error": rec.error,
             "playbook": rec.playbook,
@@ -460,6 +486,71 @@ class MissionRunner:
     def _persist(self, rec: MissionRecord) -> None:
         self._journal.save(rec)
 
+    def _begin_tool_invocation(
+        self, rec: MissionRecord, tool_name: str, args: dict[str, Any],
+        step_idx: int, call_idx: int, call_id: str = "",
+    ) -> dict[str, Any]:
+        """Persist an in-flight marker before dispatch; store digests, never raw call data."""
+        now = time.time()
+        safe_args = args if isinstance(args, dict) else {}
+        args_digest = _canonical_digest(safe_args)
+        identity = {
+            "mission_id": rec.id,
+            "step": int(step_idx),
+            "call_index": int(call_idx),
+            "tool": str(tool_name or "")[:120],
+            "args_digest": args_digest,
+        }
+        invocation = {
+            "id": f"inv-{uuid.uuid4().hex[:12]}",
+            "sequence": len(rec.tool_invocations) + 1,
+            "step": int(step_idx),
+            "call_index": int(call_idx),
+            "tool": str(tool_name or "")[:120],
+            "call_id": str(call_id or "")[:128],
+            "argument_keys": sorted(str(key)[:80] for key in safe_args)[:40],
+            "args_digest": args_digest,
+            # Correlation fingerprint only; dispatchers are not assumed to deduplicate it.
+            "idempotency_key": _canonical_digest(identity),
+            "state": "in_progress",
+            "attempt_count": 1,
+            "created_at": now,
+            "started_at": now,
+            "last_started_at": now,
+            "updated_at": now,
+            "finished_at": None,
+            "result_digest": "",
+            "result_keys": [],
+            "verification_status": "not_provided",
+            "error_code": "",
+        }
+        rec.tool_invocations.append(invocation)
+        self._persist(rec)
+        return invocation
+
+    def _set_tool_invocation_state(
+        self, rec: MissionRecord, invocation: dict[str, Any], state: str,
+        output: Any = None, *, increment_attempt: bool = False,
+    ) -> None:
+        """Durably record a tool-call transition without duplicating sensitive payloads."""
+        now = time.time()
+        invocation["state"] = str(state)
+        invocation["updated_at"] = now
+        if state == "in_progress":
+            if increment_attempt:
+                invocation["attempt_count"] = int(invocation.get("attempt_count") or 0) + 1
+            invocation["last_started_at"] = now
+            invocation["finished_at"] = None
+        elif state in {"succeeded", "failed", "not_executed", "unknown"}:
+            invocation["finished_at"] = now
+
+        if isinstance(output, dict):
+            invocation["result_digest"] = _canonical_digest(output)
+            invocation["result_keys"] = sorted(str(key)[:80] for key in output)[:40]
+            invocation["verification_status"] = _verification_status(output)
+            invocation["error_code"] = str(output.get("code") or "")[:80]
+        self._persist(rec)
+
     def _restore_missions(self) -> None:
         """Restore durable history; any non-terminal mission is interrupted, never auto-resumed."""
         for payload in self._journal.load_all():
@@ -477,6 +568,22 @@ class MissionRunner:
             )
             rec.state = state
             rec.steps = list(payload.get("steps") or [])
+            rec.tool_invocations = [
+                dict(item) for item in (payload.get("tool_invocations") or [])
+                if isinstance(item, dict)
+            ]
+            recovered_invocation = False
+            recovered_at = time.time()
+            for invocation in rec.tool_invocations:
+                if str(invocation.get("state") or "") == "in_progress":
+                    invocation["state"] = "unknown"
+                    invocation["updated_at"] = recovered_at
+                    invocation["recovered_at"] = recovered_at
+                    invocation["recovery_note"] = (
+                        "Process restarted during tool execution; the external outcome may have applied. "
+                        "Do not replay automatically."
+                    )
+                    recovered_invocation = True
             rec.result = str(payload.get("result") or "")
             rec.error = str(payload.get("error") or "")
             rec.playbook = str(payload.get("playbook") or "")
@@ -492,6 +599,9 @@ class MissionRunner:
                 interruption = f"Process restarted while mission was {prior}; automatic resume is disabled."
                 rec.error = f"{rec.error} {interruption}".strip()
                 rec.updated_at = time.time()
+                self._persist(rec)
+            elif recovered_invocation:
+                rec.updated_at = recovered_at
                 self._persist(rec)
             rec._done_ev.set()
             with self._lock:
@@ -623,7 +733,8 @@ class MissionRunner:
         _emit(bus, "mission", state.value, detail or rec.goal, pct=pct, status=st, meta={"mission_id": rec.id})
 
     def _handle_approval(self, rec: MissionRecord, t_name: str, t_args: dict[str, Any], out: dict[str, Any],
-                         approval_queue: Any, bus: Any, pct: int, tool_executor: Callable[..., Any]) -> tuple[Any, str, list[dict[str, Any]]]:
+                         approval_queue: Any, bus: Any, pct: int, tool_executor: Callable[..., Any],
+                         invocation: Optional[dict[str, Any]] = None) -> tuple[Any, str, list[dict[str, Any]]]:
         tier, aid, click_only = int(out.get("tier") or 2), str(out.get("approval_id") or ""), bool(out.get("click_only", int(out.get("tier") or 2) >= 4))
         if approval_queue is not None and not aid:
             item = approval_queue.propose(
@@ -672,6 +783,8 @@ class MissionRunner:
         for pre_state in pre:
             rec.snapshot.prepare_pre_state(pre_state)
         self._persist(rec)
+        if invocation is not None:
+            self._set_tool_invocation_state(rec, invocation, "in_progress", increment_attempt=True)
         try:
             return _call_tool(tool_executor, t_name, t_args, approved=True), "", pre
         except Exception as exc:
@@ -729,7 +842,7 @@ class MissionRunner:
                     rec.result = text
                     return self._set_state(rec, MissionState.DONE, bus, text[:160] or "Mission complete", pct=100)
                 messages.append({"role": "assistant", "content": text, "tool_calls": tool_calls})
-                for tc in tool_calls:
+                for call_idx, tc in enumerate(tool_calls, start=1):
                     if rec._cancel_flag:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                     t_name, t_args = str(tc.get("name") or tc.get("tool") or "").strip(), dict(tc.get("args") or tc.get("arguments") or {})
@@ -738,6 +851,10 @@ class MissionRunner:
                     for pre_state in pre:
                         rec.snapshot.prepare_pre_state(pre_state)
                     self._persist(rec)
+                    invocation = self._begin_tool_invocation(
+                        rec, t_name, t_args, step_idx, call_idx,
+                        str(tc.get("id") or tc.get("call_id") or ""),
+                    )
                     pct = min(85, 15 + int(70 * step_idx / max_steps))
                     _emit(bus, "tool", t_name, f"Step {step_idx}: {t_name}", pct=pct, meta={"mission_id": rec.id})
                     err_msg = ""
@@ -750,8 +867,15 @@ class MissionRunner:
                             rec.snapshot.commit_if_changed(ps)
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during tool execution")
                     if isinstance(out, dict) and (out.get("needs_approval") or out.get("status") == "needs_approval"):
-                        out, err_msg, approved_pre = self._handle_approval(rec, t_name, t_args, out, approval_queue, bus, pct, tool_executor)
+                        self._set_tool_invocation_state(rec, invocation, "needs_approval", output=out)
+                        out, err_msg, approved_pre = self._handle_approval(
+                            rec, t_name, t_args, out, approval_queue, bus, pct, tool_executor,
+                            invocation=invocation,
+                        )
                         pre = approved_pre or pre
+                        if invocation.get("state") == "needs_approval":
+                            # Rejected, expired, or cancelled before the approved dispatch.
+                            self._set_tool_invocation_state(rec, invocation, "not_executed", output=out)
                         if rec._cancel_flag:
                             for ps in pre:
                                 rec.snapshot.commit_if_changed(ps)
@@ -761,6 +885,13 @@ class MissionRunner:
                                 rec.snapshot.commit_if_changed(ps)
                             rec.error = str(out.get("error") or f"Approval expired for {t_name}")
                             return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
+                    if invocation.get("state") == "in_progress":
+                        call_failed = bool(err_msg) or (
+                            isinstance(out, dict) and (bool(out.get("error")) or out.get("ok") is False)
+                        )
+                        self._set_tool_invocation_state(
+                            rec, invocation, "failed" if call_failed else "succeeded", output=out
+                        )
                     for ps in pre:
                         rec.snapshot.commit_if_changed(ps)
                     if isinstance(out, dict) and (out.get("error") or out.get("ok") is False):
