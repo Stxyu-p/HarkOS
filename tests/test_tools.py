@@ -11,19 +11,19 @@ def test_universal_desktop_tools_in_catalog_and_routes_with_labels_and_async(hom
         model="gemini-3.8-live", voice="Laomedeia", persona="hermes", context={},
     )
     by_name = {r["name"]: r for r in routes}
-    for name in ("desktop_open", "media_control", "read_aloud", "desktop_context", "set_timer", "ask_web"):
+    for name in ("act", "screen", "read_aloud", "set_timer", "ask_web"):
         assert name in by_name
         assert by_name[name]["where"] == "server"
         assert by_name[name]["label"]
 
-    assert by_name["desktop_open"].get("async") is True
+    assert by_name["act"].get("async") is True
     assert by_name["read_aloud"].get("async") is True
     assert by_name["ask_web"].get("async") is True
-    assert not by_name["media_control"].get("async")
-    assert not by_name["desktop_context"].get("async")
+    assert not by_name["screen"].get("async")
+    assert not by_name["set_timer"].get("async")
 
     off_names = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "desktop_tools": False})}
-    assert not {"desktop_open", "media_control", "read_aloud", "desktop_context", "set_timer"} & off_names
+    assert not {"act", "screen", "read_aloud", "set_timer"} & off_names
 
 
 def test_desktop_tools_toggle_enforced_on_dispatch(home, core, monkeypatch):

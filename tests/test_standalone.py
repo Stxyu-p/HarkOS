@@ -33,9 +33,9 @@ def test_standalone_catalog_omits_hermes_tools_and_keeps_universal_tools(tmp_pat
     # Hermes-only tools are cleanly omitted
     for hermes_tool in ("ask_hermes", "check_hermes", "list_threads", "list_mcp_tools", "agents_overview", "search_conversations"):
         assert hermes_tool not in names
-    # Universal desktop, web, reader, file, vision, memory, and call tools are present
-    for local_tool in ("desktop_open", "media_control", "read_aloud", "desktop_context", "set_timer",
-                       "ask_web", "read_file", "edit_line", "look", "recall_memory", "remember", "end_call"):
+    # Universal desktop, web, reader, file, vision, memory, and call tools are present (Wave 1 consolidated catalog)
+    for local_tool in ("act", "screen", "files", "browser", "read_aloud", "set_timer",
+                       "ask_web", "look", "recall_memory", "remember", "mission", "self_inspect", "end_call"):
         assert local_tool in names
 
     inst = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})

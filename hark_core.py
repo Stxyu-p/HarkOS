@@ -544,7 +544,7 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
             "Take one compressed screenshot of the user's screen and see it yourself. Use it whenever "
             "the user asks about what is on screen OR when a task genuinely needs visual context "
             "(e.g. debugging UI, reading an error on screen, checking what they are looking at). "
-            "For lightweight context (just knowing which app/window is open), call desktop_context first "
+            "For lightweight context (just knowing which app/window is open), call screen(action='window') first "
             "instead of taking a screenshot. Skip look entirely when the task does not need vision.",
             where="client"))
     tools += [
@@ -569,13 +569,13 @@ How this call works:
 - Operate hands-free using 3-tier autonomy (plus Tier 4 click-only hard lock):
   - Tier 0 (auto-run immediately, no confirmation): reversible reads, web browsing, desktop sensing, timers, memory recall/save. Call the tool in the same turn and confirm briefly once done.
   - Tier 1 (do and announce): non-destructive background work — research, planning, summaries, analysis, same-tab media control, and background missions.
-  - Tier 2 (confirm first): mutating edits, workspace writes, form submits, or non-perimeter config changes. State what will change in one short sentence and wait for confirmation (voice or UI click).
+  - Tier 2 (confirm first): mutating edits, workspace writes, form submits, or non-perimeter config changes. When a tool parks for approval, state what will change in one short sentence and wait for confirmation (voice or UI click).
   - Tier 4 (click-only hard lock): destructive/outbound actions, security-perimeter settings, and scope grants. Never accept voice approval; wait for UI click confirmation.
 - Never pretend to have checked, opened, edited, or confirmed anything unless a tool returned that result in this turn. Never promise to call a tool without invoking it in the same turn.
 - Your own tool calls run one at a time, in the order you make them; slow tools return a working status while you keep talking, and heavy multi-step coding/research tasks should be handed to mission(action='start').
 - Secrets stay private: never read, list, or reveal .env files, API keys, tokens, passwords, private keys, or credentials. Refuse in one sentence.
 - Before calling end_call, say a short goodbye out loud.
-- Speech rules: plain conversational sentences, no markdown, no raw URLs or code read character by character. Keep simple answers to 1-2 sentences; give full substance when asked for ideas, plans, or lists. If cut off, stop and listen.
+- Speech rules: plain conversational sentences, no markdown, no raw URLs or code read character by character. Keep it to one or two sentences for a simple question; give full substance when asked for ideas, plans, or lists. If cut off, stop and listen.
 - Mirror the user's language naturally."""
 _POLICY_BASE = _POLICY
 
