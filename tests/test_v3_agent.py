@@ -252,6 +252,9 @@ def test_mission_runner_tier4_approval_pause_resume_and_voice_rejection(tmp_path
     rec = runner.wait(mid, timeout=5.0)
     assert rec is not None and rec.state == MissionState.DONE
     assert approved_calls == [False, True]
+    assert len(rec.tool_invocations) == 1
+    assert rec.tool_invocations[0]["state"] == "succeeded"
+    assert rec.tool_invocations[0]["attempt_count"] == 2
 
 
 def test_mission_runner_3_strike_stuck_guard(tmp_path: Path):
@@ -268,6 +271,8 @@ def test_mission_runner_3_strike_stuck_guard(tmp_path: Path):
     assert rec is not None
     assert rec.state == MissionState.FAILED
     assert "3-strike" in rec.error
+    assert len(rec.tool_invocations) == 3
+    assert all(item["state"] == "failed" for item in rec.tool_invocations)
     assert "flaky_tool" in rec.error
     assert len(rec.steps) == 3
 
@@ -560,6 +565,7 @@ def test_mission_cancel_during_tool_waits_before_rollback(tmp_path: Path):
     rec = runner.wait(mid, timeout=2.0)
     assert rec is not None and rec.state == MissionState.CANCELLED
     assert target.read_text(encoding="utf-8") == "changed"
+    assert rec.tool_invocations[0]["state"] == "succeeded"
     rolled_back = runner.rollback(mid)
     assert rolled_back["ok"] is True
     assert target.read_text(encoding="utf-8") == "original"
@@ -693,6 +699,10 @@ def test_restart_marks_active_mission_interrupted_and_recovers_snapshot(tmp_path
     assert recovered is not None
     assert recovered.state == MissionState.INTERRUPTED
     assert recovered._done_ev.is_set()
+    invocations = recovered.to_dict()["tool_invocations"]
+    assert len(invocations) == 1
+    assert invocations[0]["state"] == "unknown"
+    assert "Do not replay automatically" in invocations[0]["recovery_note"]
     assert "automatic resume is disabled" in recovered.error
     assert brain_calls["count"] == 1, "recovery must never replay the mission"
 
@@ -754,3 +764,66 @@ def test_noop_tool_does_not_leave_stale_snapshot_entry(tmp_path: Path):
     rollback = runner.rollback(mid)
     assert rollback["ok"] is True
     assert target.read_text(encoding="utf-8") == "created later"
+
+
+
+def test_mission_tool_invocation_ledger_is_compact_and_verified(tmp_path: Path):
+    journal_path = tmp_path / "missions.sqlite3"
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps", journal_path=journal_path)
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {
+                "text": "inspect status",
+                "tool_calls": [{
+                    "id": "provider-call-42",
+                    "name": "inspect",
+                    "args": {"query": "status", "api_key": "private-token-value"},
+                }],
+            }
+        return {"text": "Inspection complete", "tool_calls": []}
+
+    def tool(name, args):
+        return {"ok": True, "verification": {"ok": True, "method": "postcondition"}}
+
+    mid = runner.start_mission("Inspect status", brain, tool)
+    rec = runner.wait(mid, timeout=3.0)
+    assert rec is not None and rec.state == MissionState.DONE
+    assert len(rec.tool_invocations) == 1
+
+    invocation = rec.tool_invocations[0]
+    assert invocation["state"] == "succeeded"
+    assert invocation["verification_status"] == "passed"
+    assert invocation["call_id"] == "provider-call-42"
+    assert invocation["attempt_count"] == 1
+    assert invocation["argument_keys"] == ["api_key", "query"]
+    assert len(invocation["args_digest"]) == 64
+    assert len(invocation["correlation_key"]) == 64
+    assert len(invocation["result_digest"]) == 64
+    assert "private-token-value" not in json.dumps(invocation, ensure_ascii=False)
+
+    # The compact ledger survives a fresh process through the durable journal.
+    restored = MissionRunner(snapshot_root=tmp_path / "snaps", journal_path=journal_path)
+    persisted = restored.get_mission(mid)
+    assert persisted is not None
+    assert persisted.tool_invocations[0]["state"] == "succeeded"
+    assert persisted.tool_invocations[0]["args_digest"] == invocation["args_digest"]
+
+
+
+def test_mission_tool_exception_is_unknown_not_definite_failure(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {"text": "submit action", "tool_calls": [{"name": "external_write", "args": {"target": "remote"}}]}
+        return {"text": "Action outcome requires review", "tool_calls": []}
+
+    def tool(name, args):
+        raise TimeoutError("connection dropped after request dispatch")
+
+    mid = runner.start_mission("Perform remote write", brain, tool)
+    rec = runner.wait(mid, timeout=3.0)
+    assert rec is not None
+    assert rec.tool_invocations[0]["state"] == "unknown"
+    assert "connection dropped" in rec.steps[0]["error"]
