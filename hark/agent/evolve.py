@@ -260,7 +260,7 @@ class EvolutionEngine:
             with tempfile.TemporaryDirectory(prefix="hark-evo-verify-") as tmp:
                 work_root = Path(tmp) / "project"
                 shutil.copytree(
-                    project_root, work_root, dirs_exist_ok=True,
+                    project_root, work_root, dirs_exist_ok=True, symlinks=True,
                     ignore=shutil.ignore_patterns(".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules", ".hark"),
                 )
                 work_target = work_root / relative_target
