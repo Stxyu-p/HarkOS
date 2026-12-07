@@ -724,6 +724,47 @@ def _dictate_hud():
         return None
 
 
+_DICTATE_LOCK = threading.Lock()
+_LIVE_DICTATE_SESSION: Any = None
+
+
+def _try_start_live_dictate(core: Any, eng: Any, resolved: str, hud: Any, hotkey_label: str) -> Optional[Any]:
+    """Start live streaming STT when running on Windows with websockets + WinMicRecorder."""
+    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    try:
+        from hark.agent.dictate import WinMicRecorder
+        if not isinstance(eng.recorder, WinMicRecorder):
+            return None
+        from hark.agent.dictate_live import LiveTranscribeSession
+        from hark.llm.models import MODEL_REGISTRY
+        import websockets  # noqa: F401
+    except Exception:
+        return None
+    keys = core._pool().load_pool_keys()
+    if not keys:
+        return None
+    live_ladder = MODEL_REGISTRY.ladder_for("dictate_live")
+    model_id = live_ladder[0] if live_ladder else "gemini-3.5-transcribe-live"
+    last_emit = [0.0]
+
+    def _on_update(confirmed: str, interim: str, level: float) -> None:
+        if hud is not None:
+            hud.update_partial(interim, confirmed_text=confirmed, level=level)
+        now = time.monotonic()
+        preview = " ".join(p for p in (confirmed, interim) if p).strip()
+        if preview and (now - last_emit[0]) >= 0.25:
+            last_emit[0] = now
+            core.PROGRESS_BUS.emit("dictate", "partial", preview[:160], status="working")
+
+    sess = LiveTranscribeSession(api_key=keys[0], model=model_id, on_update=_on_update)
+    sess.start()
+    if hud is not None:
+        hud.show_recording(resolved, hotkey=hotkey_label, model=model_id)
+    core.PROGRESS_BUS.emit("dictate", "recording", f"Dictate live started ({resolved})", status="working")
+    return sess
+
+
 @router.get("/dictate/status")
 async def get_dictate_status() -> dict[str, Any]:
     core = _core()
@@ -732,12 +773,15 @@ async def get_dictate_status() -> dict[str, Any]:
     dct = await asyncio.to_thread(eng.dictionary.load)
     history = await asyncio.to_thread(eng.search_history, "", None, 200)
     hud = _dictate_hud()
-    hud_phase = str((hud.snapshot().get("phase") if hud is not None else "") or "")
-    phase = "recording" if eng.recorder.is_recording else (hud_phase if hud_phase in ("transcribing", "done", "error") else "idle")
+    hud_snap = hud.snapshot() if hud is not None else {}
+    hud_phase = str(hud_snap.get("phase") or "")
+    is_rec = eng.recorder.is_recording or bool(_LIVE_DICTATE_SESSION is not None and _LIVE_DICTATE_SESSION.is_recording)
+    phase = "recording" if is_rec else (hud_phase if hud_phase in ("transcribing", "done", "error") else "idle")
     return {
         "ok": True,
-        "recording": eng.recorder.is_recording,
+        "recording": is_rec,
         "phase": phase,
+        "live_text": " ".join(p for p in (str(hud_snap.get("text") or ""), str(hud_snap.get("partial_text") or "")) if p).strip() if is_rec else "",
         "mode": core._DICTATE_MODE,
         "default_mode": str(settings.get("dictate_default_mode") or "smart"),
         "app_mode": str(settings.get("app_mode") or "assistant"),
@@ -752,10 +796,8 @@ async def get_dictate_status() -> dict[str, Any]:
     }
 
 
-_DICTATE_LOCK = threading.Lock()
-
-
 def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> dict[str, Any]:
+    global _LIVE_DICTATE_SESSION
     with _DICTATE_LOCK:
         eng = core.get_dictate_engine()
         settings = core.load_settings()
@@ -765,7 +807,15 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
         if resolved not in core.DICTATE_MODES:
             raise ValueError(f"Unsupported dictate mode '{resolved}'. Valid: {sorted(core.DICTATE_MODES)}")
         core._DICTATE_MODE = resolved
-        if not eng.recorder.is_recording:
+
+        if _LIVE_DICTATE_SESSION is None and not eng.recorder.is_recording:
+            try:
+                live_sess = _try_start_live_dictate(core, eng, resolved, hud, hotkey_label)
+                if live_sess is not None:
+                    _LIVE_DICTATE_SESSION = live_sess
+                    return {"ok": True, "recording": True, "phase": "recording", "mode": resolved, "live": True}
+            except Exception:
+                _LIVE_DICTATE_SESSION = None
             try:
                 eng.recorder.start()
             except Exception as exc:
@@ -778,19 +828,51 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
             return {"ok": True, "recording": True, "phase": "recording", "mode": resolved}
 
         wav_path: Optional[Path] = None
+        live_sess = _LIVE_DICTATE_SESSION
+        _LIVE_DICTATE_SESSION = None
         try:
-            wav_path, dur_ms = eng.recorder.stop()
-            if hud is not None:
-                hud.show_transcribing(resolved, duration_ms=dur_ms)
-            core.PROGRESS_BUS.emit("dictate", "transcribing", f"Transcribing ({resolved})…", pct=55, status="working")
             active_win = ""
             try:
                 active_win = core._tools().active_window({}).get("title", "")
             except Exception:
                 pass
-            entry = eng.dictate_from_wav(
-                wav_path, mode=resolved, active_window=active_win, auto_paste=auto_paste, duration_ms=dur_ms
-            )
+
+            if live_sess is not None:
+                live_res = live_sess.stop()
+                dur_ms = int(live_res.get("duration_ms") or 0)
+                if hud is not None:
+                    hud.show_transcribing(resolved, duration_ms=dur_ms)
+                core.PROGRESS_BUS.emit("dictate", "transcribing", f"Finalizing ({resolved})…", pct=65, status="working")
+                live_text = str(live_res.get("text") or "").strip()
+                if live_text:
+                    try:
+                        from hark.llm.models import MODEL_REGISTRY
+                        MODEL_REGISTRY.record_usage(str(live_res.get("model") or "gemini-3.5-transcribe-live"), subsystem="dictate_live", ok=True)
+                    except Exception:
+                        pass
+                    entry = eng.process_text(
+                        live_text, mode=resolved, active_window=active_win, auto_paste=auto_paste, duration_ms=dur_ms
+                    )
+                elif live_res.get("pcm_bytes"):
+                    from hark.agent.dictate_live import pcm_to_wav_bytes
+                    fd, raw = tempfile.mkstemp(prefix="hark_dictate_fb_", suffix=".wav")
+                    os.close(fd)
+                    wav_path = Path(raw)
+                    wav_path.write_bytes(pcm_to_wav_bytes(live_res["pcm_bytes"]))
+                    entry = eng.dictate_from_wav(
+                        wav_path, mode=resolved, active_window=active_win, auto_paste=auto_paste, duration_ms=dur_ms
+                    )
+                else:
+                    raise RuntimeError("No audio captured from microphone")
+            else:
+                wav_path, dur_ms = eng.recorder.stop()
+                if hud is not None:
+                    hud.show_transcribing(resolved, duration_ms=dur_ms)
+                core.PROGRESS_BUS.emit("dictate", "transcribing", f"Transcribing ({resolved})…", pct=55, status="working")
+                entry = eng.dictate_from_wav(
+                    wav_path, mode=resolved, active_window=active_win, auto_paste=auto_paste, duration_ms=dur_ms
+                )
+
             final_text = str(entry.get("final_text") or "")
             if hud is not None:
                 hud.show_result(

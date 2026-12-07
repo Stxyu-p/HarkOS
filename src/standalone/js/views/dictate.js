@@ -71,6 +71,7 @@ export function createDictateView(ctx) {
       if (st) {
         state.dictate.recording = Boolean(st.recording)
         state.dictate.phase = st.phase || (st.recording ? 'recording' : 'idle')
+        if (typeof st.live_text === 'string') state.dictate.liveText = st.live_text
         if (st.mode) state.dictate.mode = st.mode
         if (st.last_entry) state.dictate.lastEntry = st.last_entry
       }
@@ -208,7 +209,7 @@ export function createDictateView(ctx) {
     el.targetApp.textContent = win.length > 38 ? win.slice(0, 37) + '…' : win
 
     const last = state.dictate.lastEntry || (state.dictate.history && state.dictate.history[0])
-    const outText = (last && (last.final_text || last.text || last.raw_text)) || ''
+    const outText = (rec && state.dictate.liveText) ? state.dictate.liveText : ((last && (last.final_text || last.text || last.raw_text)) || '')
     el.outputBox.value = outText
     el.copyBtn.disabled = !outText
     el.repasteBtn.disabled = !outText

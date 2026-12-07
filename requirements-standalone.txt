@@ -1,2 +1,4 @@
 # Optional: enable OS-native credential storage in the Standalone first-run wizard.
 keyring>=25.6
+# Optional: enable live streaming STT via gemini-3.5-transcribe-live WebSocket.
+websockets>=14.0

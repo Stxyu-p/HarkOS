@@ -341,14 +341,23 @@ export function bootApp(deps = {}) {
         if (ev.step === 'recording') {
           state.dictate.recording = true
           state.dictate.phase = 'recording'
+          state.dictate.liveText = ''
+          dictate.refresh()
+        } else if (ev.step === 'partial') {
+          state.dictate.recording = true
+          state.dictate.phase = 'recording'
+          state.dictate.liveText = String(ev.detail || '')
+          dictate.render()
         } else if (ev.step === 'transcribing') {
           state.dictate.recording = false
           state.dictate.phase = 'transcribing'
+          dictate.render()
         } else if (ev.step === 'done' || ev.step === 'error') {
           state.dictate.recording = false
           state.dictate.phase = ev.step
+          state.dictate.liveText = ''
+          dictate.refresh()
         }
-        dictate.refresh()
         renderGlobalChrome()
       }
       if (ev && (ev.status === 'done' || ev.status === 'ok')) pulseGesture('pass', 950)
