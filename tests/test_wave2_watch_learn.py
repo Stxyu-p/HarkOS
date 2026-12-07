@@ -56,3 +56,13 @@ def test_watch_learner_captures_only_when_browser_focused_and_compiles_routine(t
         {"tool": "act", "args": {"action": "open", "kind": "app", "target": "spotify"}},
     ]
     assert store.get_item("morning_coding") is not None
+
+
+def test_default_window_probe_imports_real_desktop_active_window():
+    from hark.forge.watcher import _default_window_probe
+    from hark.tools.desktop import active_window
+
+    info = active_window()
+    assert isinstance(info, dict) and "process" in info and "title" in info
+    probed = _default_window_probe()
+    assert isinstance(probed, dict) and "process" in probed and "title" in probed

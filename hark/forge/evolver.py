@@ -15,7 +15,7 @@ import json
 import re
 from typing import Any, Callable, Optional
 
-from hark.core.policy import is_secret_path
+from hark.core.policy import secret_block_reason
 from hark.forge.router import find_overlap
 from hark.forge.sandbox import run_sandboxed_script, validate_script_ast
 from hark.forge.store import FORGE_STORE, ForgeStore, VALID_KINDS, validate_css_selector
@@ -67,7 +67,7 @@ def render_routine_steps(steps: list[dict[str, Any]], params: dict[str, Any] | N
         args = _subst_value(raw_args, p)
         if not isinstance(args, dict):
             args = {}
-        secret_err = _scan_args_for_secrets(args, is_secret_path)
+        secret_err = _scan_args_for_secrets(args, secret_block_reason)
         if secret_err:
             return [], f"Step {idx + 1} blocked by secret guard: {secret_err}"
         rendered.append({"tool": tool, "args": args})

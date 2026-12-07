@@ -210,8 +210,11 @@ export function bootApp(deps = {}) {
     }
     const s = (state.status && state.status.settings) || {}
     const pick = studio.selected || {}
+    const effectiveModel = s.deep_think_voice === true
+      ? 'gemini-3.8-live-extended-thinking'
+      : (pick.model || s.model || 'gemini-4-live')
     engine.start({
-      model: pick.model || s.model || 'gemini-4-live',
+      model: effectiveModel,
       voice: pick.voice || s.voice || 'Callirrhoe',
       persona: pick.persona || s.persona || 'mika'
     })

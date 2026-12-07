@@ -30,7 +30,16 @@ FORBIDDEN_NAMES: frozenset[str] = frozenset({
     "open", "eval", "exec", "compile", "getattr", "setattr", "delattr",
     "globals", "locals", "vars", "importlib", "builtins", "input",
     "breakpoint", "type", "object", "super", "memoryview", "dir",
+    "sys", "os", "codecs", "types", "subprocess", "io", "warnings",
+    "inspect", "gc", "ctypes", "posix", "nt", "pathlib", "shutil",
+    "socket", "http", "urllib",
     "__import__", "__builtins__", "__loader__", "__spec__",
+})
+
+FORBIDDEN_ATTRS: frozenset[str] = frozenset({
+    "sys", "os", "builtins", "codecs", "types", "importlib", "subprocess",
+    "io", "warnings", "inspect", "gc", "ctypes", "posix", "nt", "pathlib",
+    "shutil", "socket", "http", "urllib", "format", "format_map",
 })
 
 MAX_TIMEOUT_S = 15.0
@@ -66,11 +75,17 @@ def validate_script_ast(source: str) -> tuple[bool, str]:
             if mod not in ALLOWED_STDLIB_MODULES:
                 return False, f"Import from '{mod}' is not in the sandbox allowlist."
             for alias in node.names:
-                if alias.name == "*":
+                aname = str(alias.name or "")
+                if aname == "*":
                     return False, "Wildcard imports are forbidden in sandbox scripts."
+                if aname.startswith("_") or aname in FORBIDDEN_NAMES or aname in FORBIDDEN_ATTRS:
+                    return False, f"Forbidden import symbol '{aname}' in sandbox script."
+                if alias.asname and (alias.asname.startswith("_") or alias.asname in FORBIDDEN_NAMES):
+                    return False, f"Forbidden import alias '{alias.asname}' in sandbox script."
         elif isinstance(node, ast.Attribute):
-            if str(node.attr or "").startswith("_"):
-                return False, f"Private/dunder attribute access '{node.attr}' is forbidden."
+            attr = str(node.attr or "")
+            if attr.startswith("_") or attr in FORBIDDEN_ATTRS:
+                return False, f"Attribute access '{attr}' is forbidden in sandbox script."
         elif isinstance(node, ast.Name):
             name = str(node.id or "")
             if name.startswith("_") or name in FORBIDDEN_NAMES:
@@ -82,19 +97,46 @@ def validate_script_ast(source: str) -> tuple[bool, str]:
 
 
 _RUNNER_HARNESS = r'''
-import json, sys
+import json, sys, types
 
 ALLOWED = {
     "json", "math", "re", "datetime", "statistics", "collections",
     "itertools", "functools", "decimal", "fractions", "csv",
     "base64", "hashlib", "urllib.parse",
 }
+BLOCKED_ATTRS = {
+    "sys", "os", "builtins", "codecs", "types", "importlib", "subprocess",
+    "io", "warnings", "inspect", "gc", "ctypes", "posix", "nt", "pathlib",
+    "shutil", "socket", "http", "urllib",
+}
 _real_import = __import__
+
+def _proxy_module(mod):
+    ns = types.SimpleNamespace()
+    for name in dir(mod):
+        if name.startswith("_") or name in BLOCKED_ATTRS:
+            continue
+        try:
+            val = getattr(mod, name)
+        except Exception:
+            continue
+        if isinstance(val, types.ModuleType):
+            continue
+        setattr(ns, name, val)
+    return ns
 
 def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     if level != 0 or name not in ALLOWED:
         raise ImportError(f"Sandbox blocked import: {name}")
-    return _real_import(name, globals, locals, fromlist, 0)
+    if fromlist:
+        for sym in fromlist:
+            s = str(sym or "")
+            if s == "*" or s.startswith("_") or s in BLOCKED_ATTRS:
+                raise ImportError(f"Sandbox blocked import symbol: {s}")
+    mod = _real_import(name, globals, locals, fromlist, 0)
+    if name == "urllib.parse" and not fromlist:
+        return types.SimpleNamespace(parse=_proxy_module(mod.parse))
+    return _proxy_module(mod)
 
 SAFE_BUILTINS = {
     "__import__": _safe_import,

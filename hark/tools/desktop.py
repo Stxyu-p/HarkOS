@@ -352,3 +352,36 @@ class _UiaWorker:
         return self._act({"op": "invoke", "hwnd": hwnd, "name": name, "role": role, "id": element_id}, hwnd, verify)
     def set_value(self, hwnd: Optional[int], name: str, value: str, role: str = "", *, verify: bool = False) -> dict[str, Any]:
         return self._act({"op": "set_value", "hwnd": hwnd, "name": name, "value": value, "role": role}, hwnd, verify)
+
+
+def active_window() -> dict[str, Any]:
+    """Return lightweight foreground window info ``{process, title, hwnd}`` via native Win32."""
+    if not _IS_WIN:
+        return {"process": "", "title": "", "hwnd": 0}
+    try:
+        hwnd = int(_user32.GetForegroundWindow() or 0)
+        if not hwnd:
+            return {"process": "", "title": "", "hwnd": 0}
+        length = int(_user32.GetWindowTextLengthW(hwnd) or 0)
+        title = ""
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(min(length + 1, 512))
+            _user32.GetWindowTextW(hwnd, buf, len(buf))
+            title = buf.value.strip()
+        pid = wintypes.DWORD(0)
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        proc_name = ""
+        if pid.value:
+            # PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            handle = _kernel32.OpenProcess(0x1000, False, pid.value)
+            if handle:
+                try:
+                    pbuf = ctypes.create_unicode_buffer(512)
+                    size = wintypes.DWORD(len(pbuf))
+                    if _kernel32.QueryFullProcessImageNameW(handle, 0, pbuf, ctypes.byref(size)):
+                        proc_name = os.path.basename(pbuf.value)
+                finally:
+                    _kernel32.CloseHandle(handle)
+        return {"process": proc_name, "title": title, "hwnd": hwnd}
+    except Exception:
+        return {"process": "", "title": "", "hwnd": 0}

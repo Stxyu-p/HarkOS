@@ -86,6 +86,21 @@ def test_p5_bsk_driver_thread_safe_and_caches_active_url_and_labels():
     assert drv.active_tab_url == "https://github.com/Stxyu-p/hark"
     assert drv.label_for_ref(1) == "Next page"
 
+    # Important #5: switch_tab must update active_tab_url and clear stale _ref_labels
+    drv2 = BskLiveDriver(
+        binary="bsk.exe",
+        runner=lambda argv, **_kw: subprocess.CompletedProcess(
+            argv, 0,
+            '[{"id":"9","scope":"agent","title":"Docs","url":"https://docs.python.org/3/"}]' if ("tab" in argv and "list" in argv) else '{"ok":true}',
+            "",
+        ),
+    )
+    drv2._active_tab_url = "https://old.example.com/"
+    drv2._ref_labels = {1: "Old button"}
+    drv2.switch_tab("Docs")
+    assert drv2.active_tab_url == "https://docs.python.org/3/"
+    assert drv2.label_for_ref(1) == ""
+
 
 def test_p6_derive_scope_key_and_empty_scope_forbids_scope_grant(monkeypatch):
     assert derive_scope_key("files", {"action": "write", "path": "README.md"}) == "files:write:_root_"

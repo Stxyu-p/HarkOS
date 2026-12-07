@@ -631,6 +631,10 @@ export function createSettingsView(ctx) {
       if (ctx.toggleFloatingOrb) await ctx.toggleFloatingOrb(Boolean(val))
       return
     }
+    if (key === 'deep_think_voice' && ctx.engine && typeof ctx.engine.switchModel === 'function') {
+      const s = (state.status && state.status.settings) || {}
+      ctx.engine.switchModel(val ? 'gemini-3.8-live-extended-thinking' : (s.model || 'gemini-4-live'))
+    }
     ctx.saveSettings({ [key]: val }, 'Saved')
   })
 

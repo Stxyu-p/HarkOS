@@ -119,20 +119,43 @@ class ToolRegistry:
         return out
 
 
+def _scan_value_for_secrets(val: Any, key: str, checker: Callable[[str], Optional[str]]) -> Optional[str]:
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        # Decode JSON object strings (e.g. forge.params / local_mcp.arguments) before secret scanning.
+        if key.lower() in ("params", "arguments") and s.startswith("{") and s.endswith("}"):
+            try:
+                import json as _json
+                parsed = _json.loads(s)
+                if isinstance(parsed, dict):
+                    return _scan_args_for_secrets(parsed, checker)
+            except ValueError:
+                pass
+        if (
+            key.lower() in _PATH_KEYS
+            or "\\" in s
+            or "/" in s
+            or ".env" in s.lower()
+            or s.lower().endswith((".pem", ".key", ".p12", ".pfx", "keys.json", "id_rsa", "id_ed25519"))
+        ):
+            if reason := checker(s):
+                return str(reason) if isinstance(reason, str) else "Secret path is blocked."
+        return None
+    if isinstance(val, dict):
+        return _scan_args_for_secrets(val, checker)
+    if isinstance(val, list):
+        for item in val:
+            if reason := _scan_value_for_secrets(item, key, checker):
+                return reason
+    return None
+
+
 def _scan_args_for_secrets(args: dict[str, Any], checker: Callable[[str], Optional[str]]) -> Optional[str]:
     for key, val in args.items():
-        if isinstance(val, str) and (key.lower() in _PATH_KEYS or "\\" in val or "/" in val or ".env" in val.lower()):
-            if reason := checker(val):
-                return reason
-        elif isinstance(val, dict):
-            if reason := _scan_args_for_secrets(val, checker):
-                return reason
-        elif isinstance(val, list):
-            for item in val:
-                if isinstance(item, str) and (reason := checker(item)):
-                    return reason
-                if isinstance(item, dict) and (reason := _scan_args_for_secrets(item, checker)):
-                    return reason
+        if reason := _scan_value_for_secrets(val, str(key), checker):
+            return reason
     return None
 
 
@@ -174,14 +197,24 @@ def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
                 cur_fn = getattr(web.SESSION, "current_url", None)
                 if callable(cur_fn):
                     url = str(cur_fn() or "").strip()
-                elif getattr(web.SESSION, "_page", None) is not None:
-                    url = str(getattr(web.SESSION._page, "url", "") or "").strip()
+                if not url:
+                    pg = getattr(web.SESSION, "page", None) or getattr(web.SESSION, "_page", None)
+                    if pg is not None:
+                        url = str(getattr(pg, "url", "") or "").strip()
+                if not url:
+                    url = str(getattr(web.SESSION, "_snapshot_url", "") or "").strip()
             except Exception:
                 url = ""
         if "://" not in url:
             return ""
         domain = url.split("://", 1)[-1].split("/", 1)[0].lower()
         return f"browser:interact:{domain}" if domain else ""
+    if name == "forge":
+        act = str(a.get("action") or "").strip().lower()
+        iid = str(a.get("id") or "").strip().lower()
+        if act == "run" and iid:
+            return f"forge:run:{iid}"
+        return ""
     if name == "shell":
         return "shell:workspace"
     return f"{name}:tier2"

@@ -270,11 +270,17 @@ class BskLiveDriver:
                 break
         if matched_tab is not None:
             resolved = self._ensure_tab_in_session(matched_tab)
+            with self._lock:
+                self._active_tab_url = str(matched_tab.get("url") or "").strip()
+                self._ref_labels = {}
             return {"status": "switched", "driver": "bsk", "tab_id": resolved or tab_id}
         proc, err = self._exec(["tab", "select", str(tab_id), "--json"])
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk tab select failed")}
-        self._active_tab_id = tab_id
+        with self._lock:
+            self._active_tab_id = tab_id
+            self._active_tab_url = ""
+            self._ref_labels = {}
         return {"status": "switched", "driver": "bsk", "tab_id": tab_id}
 
     def open(self, url: str) -> dict[str, Any]:

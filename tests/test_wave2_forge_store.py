@@ -224,9 +224,58 @@ def test_evolver_bans_gemma_blocks_routine_recursion_and_non_escalating_tier(tmp
     assert wres["status"] == "rendered" and "html" not in wres
     assert any(a[0] == "forge" and a[1] == "widget" and "<svg" in str(kw.get("meta", {}).get("html", "")) for a, kw in emitted)
 
-    # Nested .env inside forge params JSON is blocked by secret guard
+    # Nested .env inside forge params JSON is blocked by secret guard with string error (not bool True)
     sec = hark_tools.v3_forge(
         {"action": "run", "id": "work_mode", "params": json.dumps({"path": ".env"})},
         {"forge_store": store},
     )
     assert sec.get("code") == "secret_blocked"
+    assert isinstance(sec.get("error"), str) and sec["error"]
+
+
+def test_wave2_review_criticals_and_importants_fixed(tmp_path: Path):
+    import hark_tools
+    from hark.forge.sandbox import run_sandboxed_script, validate_script_ast
+    from hark.forge.widgets import render_widget
+    from hark.tools.registry import derive_scope_key
+
+    # Critical #1: AST & runtime block ImportFrom dunders + stdlib sys/codecs.builtins re-exports + format traversal
+    for exploit in (
+        "from json import __builtins__ as b\ndef run(p): return b['__import__']('os').name",
+        "import fractions\ndef run(p): return fractions.sys.modules['os'].getcwd()",
+        "import json\ndef run(p): return json.codecs.builtins.open('keys.json').read()",
+        "import statistics\ndef run(p): return statistics.sys.version",
+        "def run(p): return '{0.__class__}'.format(p)",
+    ):
+        ok, _ = validate_script_ast(exploit)
+        assert ok is False, f"AST must block exploit: {exploit}"
+        res = run_sandboxed_script(exploit, {}, timeout_s=3.0)
+        assert res["ok"] is False
+
+    # Critical #3: forge(action="merge") on a script WITHOUT kind MUST still return Tier 4 click-only
+    store = ForgeStore(base_dir=tmp_path / "forge_rev")
+    store.upsert_item({
+        "id": "sc_a", "kind": "script", "name": "A",
+        "spec": {"source": "def run(p): return {'a': 1}"}, "smoke_input": {},
+    })
+    assert hark_tools._forge_tier(
+        {"action": "merge", "id": "sc_a", "target_ids": "sc_b"},
+        {"forge_store": store},
+    ) == 4
+    assert hark_tools._forge_tier({"action": "rollback", "id": "sc_a"}, {"forge_store": store}) == 4
+
+    # Important #1: custom widget template cannot assemble <script> via {{t}} substitution
+    w_evil = {
+        "id": "bad_tpl", "kind": "widget", "name": "Bad",
+        "spec": {"template_html": "<{{t}}>alert(1)</{{t}}>"},
+    }
+    w_out = render_widget(w_evil, {"t": "script"})
+    assert w_out["ok"] is False
+
+    # Important #3: files(action="write") step inside routine evaluates >= Tier 2 upfront
+    assert hark_tools._step_tool_tier("files", {"action": "write", "path": "hark/a.py"}) >= 2
+
+    # Important #4: forge scope_key is scoped to single item on run, and "" on prune/merge/create/update
+    assert derive_scope_key("forge", {"action": "run", "id": "work_mode"}) == "forge:run:work_mode"
+    for act in ("prune", "rollback", "merge", "create", "update"):
+        assert derive_scope_key("forge", {"action": act, "id": "work_mode"}) == ""

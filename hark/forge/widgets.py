@@ -215,12 +215,17 @@ def render_widget(item: dict[str, Any], data: dict[str, Any] | None = None) -> d
         template = str(spec.get("template_html") or "")
         if not template.strip():
             return {"ok": False, "error": f"Widget '{wid}' has no renderer or template_html."}
+        if re.search(r"<\s*/?\s*\{\{|\bon[a-z]*\{\{", template, re.IGNORECASE):
+            return {"ok": False, "error": "Placeholders inside HTML tag or event-attribute names are forbidden."}
         tpl_ok, tpl_reason = validate_widget_html(template, decode_entities=True)
         if not tpl_ok:
             return {"ok": False, "error": tpl_reason}
         body = template
         for k, v in payload.items():
             body = body.replace(f"{{{{{k}}}}}", _esc(v, 500))
+        post_ok, post_reason = validate_widget_html(body, decode_entities=False)
+        if not post_ok:
+            return {"ok": False, "error": post_reason}
 
     doc = _wrap_document(body, title)
     return {

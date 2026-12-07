@@ -2329,6 +2329,17 @@ def _parse_forge_params(raw: Any) -> dict[str, Any]:
 
 
 def _step_tool_tier(tool_name: str, step_args: dict[str, Any]) -> int:
+    if tool_name == "files":
+        act = str(step_args.get("action") or "list").strip().lower()
+        if act in ("write", "edit", "create", "append"):
+            try:
+                from hark.core.policy import classify_file_write_tier
+                return max(2, int(classify_file_write_tier(str(step_args.get("path") or ""))))
+            except Exception:
+                return 2
+        if act == "undo":
+            return 4
+        return 0
     spec = REGISTRY.get(tool_name)
     if spec is None:
         return 4
@@ -2345,19 +2356,29 @@ def _forge_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
     from hark.forge.router import resolve_forge_item
     from hark.forge.store import FORGE_STORE
 
+    store = (_ctx or {}).get("forge_store") or FORGE_STORE
     action = str(args.get("action") or "list").strip().lower()
     if action in ("list", "show", "health", "watch_start", "watch_stop"):
         return 0
-    if action in ("prune", "rollback"):
-        return 2
     params = _parse_forge_params(args.get("params"))
-    kind = str(args.get("kind") or params.get("kind") or "").strip().lower()
+    item_id = str(args.get("id") or params.get("id") or "").strip().lower()
+    existing = store.get_item(item_id) if item_id else None
+    kind = str(args.get("kind") or params.get("kind") or (existing.get("kind") if isinstance(existing, dict) else "") or "").strip().lower()
+
+    if action in ("prune", "rollback"):
+        return 4 if kind == "script" else 2
 
     if action in ("create", "update", "merge"):
         if kind == "script":
-            return 4  # Strictly Tier 4 click-only before script activation
+            return 4  # Strictly Tier 4 click-only before script activation/modification
+        if action == "merge":
+            raw_tids = args.get("target_ids") or params.get("target_ids") or ""
+            tids = [s.strip() for s in raw_tids.split(",") if s.strip()] if isinstance(raw_tids, str) else [str(s).strip() for s in (raw_tids or []) if str(s).strip()]
+            for sid in tids:
+                src = store.get_item(sid)
+                if isinstance(src, dict) and src.get("kind") == "script":
+                    return 4
         if kind == "adapter":
-            existing = FORGE_STORE.get_item(str(args.get("id") or params.get("id") or ""))
             new_spec = params.get("spec") if isinstance(params.get("spec"), dict) else {}
             if existing is not None and "url_patterns" in new_spec:
                 old_pats = (existing.get("spec") or {}).get("url_patterns")
@@ -2368,13 +2389,15 @@ def _forge_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
             return 0
         if kind == "routine":
             steps = (params.get("spec") or {}).get("steps") if isinstance(params.get("spec"), dict) else []
+            if not steps and isinstance(existing, dict):
+                steps = (existing.get("spec") or {}).get("steps") or []
             max_t, _ = compute_routine_max_tier(steps if isinstance(steps, list) else [], params.get("smoke_input"), tier_fn=_step_tool_tier)
             return max_t
         return 2
 
     if action == "run":
         target = str(args.get("id") or args.get("query") or "").strip()
-        item = FORGE_STORE.get_item(target) or resolve_forge_item(target, FORGE_STORE.list_items(), kind=kind or None)
+        item = store.get_item(target) or resolve_forge_item(target, store.list_items(), kind=kind or None)
         if item is None:
             return 0
         ikind = str(item.get("kind") or "")
@@ -2391,7 +2414,7 @@ def _forge_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
 
 def v3_forge(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Unified Reusable Forge dispatcher: run, list, show, create, update, merge, prune, rollback, health, watch."""
-    from hark.core.policy import is_secret_path
+    from hark.core.policy import secret_block_reason
     from hark.forge.evolver import ForgeEvolver, execute_routine
     from hark.forge.router import resolve_forge_item
     from hark.forge.sandbox import run_sandboxed_script
@@ -2404,9 +2427,9 @@ def v3_forge(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     evolver = ForgeEvolver(store)
     action = str(args.get("action") or "list").strip().lower()
     params = _parse_forge_params(args.get("params"))
-    secret_hit = _scan_args_for_secrets(params, is_secret_path)
+    secret_hit = _scan_args_for_secrets(params, secret_block_reason)
     if secret_hit:
-        return {"error": secret_hit, "code": "secret_blocked"}
+        return {"error": str(secret_hit), "code": "secret_blocked"}
 
     kind = str(args.get("kind") or params.get("kind") or "").strip().lower()
     item_id = str(args.get("id") or params.get("id") or "").strip().lower()
@@ -2485,10 +2508,11 @@ def v3_forge(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
                 approval_source=approval_src,
             )
             elapsed = round((time.monotonic() - t0) * 1000.0, 1)
-            rb = store.record_run(item["id"], ok=bool(out.get("ok")), elapsed_ms=elapsed, error=str(out.get("error") or ""))
-            if rb.get("rolled_back"):
-                _emit_progress("forge", "rollback", f"Auto-rolled back {item['id']} to v{rb['restored_version']}", status="done")
-                out["auto_rolled_back"] = rb["restored_version"]
+            if out.get("status") != "needs_approval":
+                rb = store.record_run(item["id"], ok=bool(out.get("ok")), elapsed_ms=elapsed, error=str(out.get("error") or ""))
+                if rb.get("rolled_back"):
+                    _emit_progress("forge", "rollback", f"Auto-rolled back {item['id']} to v{rb['restored_version']}", status="done")
+                    out["auto_rolled_back"] = rb["restored_version"]
             return out
         return {"error": f"Unsupported Forge kind '{ikind}'."}
 
