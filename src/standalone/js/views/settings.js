@@ -434,6 +434,7 @@ export function createSettingsView(ctx) {
       const providerCaps = Array.isArray(store.provider_capabilities)
         ? store.provider_capabilities.join(', ')
         : String(store.provider_capabilities || 'not inspected')
+      const engineCaps = Array.isArray(store.engine_capabilities) ? store.engine_capabilities.join(', ') : ''
       const artifacts = (store.artifacts || []).map(item =>
         esc(item.name) + ' · ' + (item.present ? Number(item.size_bytes || 0).toLocaleString() + ' bytes' : item.blocked_symlink ? 'blocked symlink' : item.unreadable ? 'unreadable' : 'not present')
       ).join(' · ')
@@ -451,6 +452,7 @@ export function createSettingsView(ctx) {
         (namespaces ? '<span class="setting-row__hint">' + esc(namespaces) + '</span>' : '') +
         (retention ? '<span class="setting-row__hint">' + esc(retention) + '</span>' : '') +
         '<span class="setting-row__hint">HARK access: ' + esc(caps.join(', ') || 'none exposed') + ' · Provider operations: ' + esc(providerCaps) + '</span>' +
+        (engineCaps ? '<span class="setting-row__hint">Engine lifecycle: ' + esc(engineCaps) + '</span>' : '') +
         '</div></div>'
     }).join('')
     return rows || '<div class="setting-row"><span class="setting-row__hint">No stores reported.</span></div>'
