@@ -182,6 +182,8 @@ def memory_inventory() -> dict[str, Any]:
     home = Path(core._home())
     provider = str(core.effective_memory_provider() or "native").strip().lower()
     call_journal = settings.get("call_journal", True) is not False
+    _ensure_pkg_path()
+    from hark.agent.continuity import DEFAULT_MAX_DIGESTS
 
     native_artifacts = [
         _inventory_artifact(home / "memories" / "MEMORY.md", "memories/MEMORY.md"),
@@ -221,7 +223,7 @@ def memory_inventory() -> dict[str, Any]:
         "artifacts": continuity_artifacts,
         "retention": {
             "policy": "max_items",
-            "max_items": 200,
+            "max_items": DEFAULT_MAX_DIGESTS,
             "expires_after_days": None,
         },
         "hark_capabilities": {
