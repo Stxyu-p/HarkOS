@@ -58,24 +58,8 @@ from hark.plugins.trinity import (  # noqa: E402
 )
 
 
-def _manifest_field(name: str, fallback: str) -> str:
-    """A field from the native manifest beside this module — never written twice."""
-    try:
-        text = (Path(__file__).resolve().parent / "plugin.yaml").read_text(encoding="utf-8")
-    except OSError:
-        return fallback
-    try:
-        import yaml
-        value = (yaml.safe_load(text) or {}).get(name)
-        return str(value).strip() if value not in (None, "") else fallback
-    except Exception:
-        # No YAML reader: take the top-level line, and ignore an inline comment.
-        match = re.search(rf"^{re.escape(name)}:\s*([^#\n]+)", text, re.MULTILINE)
-        return match.group(1).strip().strip("\"'") if match else fallback
-
-
-PLUGIN_ID = _manifest_field("name", "hark")
-VERSION = _manifest_field("version", "0.0.0")
+PLUGIN_ID = "hark"
+VERSION = "2.4.0"
 
 API_ROOT = "https://generativelanguage.googleapis.com"
 # Ephemeral tokens are minted on v1beta and spent on the v1alpha *Constrained* socket (verified).
@@ -1248,16 +1232,10 @@ def _run(argv: list[str], cwd: Optional[str] = None) -> str:
 
 
 def _workspace_cwd() -> Optional[str]:
-    """The one project folder for shell work: the ``project_root`` setting, else the terminal's."""
+    """The one project folder for shell work: the configured ``project_root``."""
     project = str(load_settings().get("project_root") or "").strip()
-    try:
-        from hermes_cli.config import load_config_readonly
-        cwd = str(((load_config_readonly() or {}).get("terminal") or {}).get("cwd") or "").strip()
-    except Exception:
-        cwd = ""
-    for path in (project, cwd):
-        if path and Path(path).is_dir():
-            return path
+    if project and Path(project).is_dir():
+        return project
     return None
 
 

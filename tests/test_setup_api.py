@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from dashboard import plugin_api
+import hark_api as plugin_api
 
 
 class FakeRequest:

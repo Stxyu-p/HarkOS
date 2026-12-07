@@ -33,7 +33,7 @@ def _standalone_client(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("HARK_KEYS_PATH", str(keys_file))
     serve = _load_mod("hark_serve_v3_test", "hark_serve.py")
     app = serve.create_app()
-    api = _load_mod("hark_plugin_api_v3_ref", "dashboard/plugin_api.py")
+    api = _load_mod("hark_plugin_api_v3_ref", "hark_api.py")
     core = api._core()
     core.APPROVAL_QUEUE.clear()
     core.PROGRESS_BUS.clear()

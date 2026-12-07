@@ -50,7 +50,7 @@ COMMAND_BUS = _HOTKEY_MOD.CommandBus()
 
 
 def _load_plugin_api():
-    path = ROOT / "dashboard" / "plugin_api.py"
+    path = ROOT / "hark_api.py"
     spec = importlib.util.spec_from_file_location("hark_standalone_api", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")

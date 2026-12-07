@@ -51,10 +51,6 @@ def test_standalone_never_tells_the_voice_to_delegate_to_hermes(tmp_path, core, 
     assert "Tier 0 (auto-run immediately, no confirmation)" in inst
     assert "3-tier autonomy" in inst
 
-    monkeypatch.setenv("HARK_STANDALONE", "0")
-    hosted = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
-    assert "ask_hermes" in hosted and "[Hermes update]" in hosted
-
 
 def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch):
     import importlib.util

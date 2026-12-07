@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _client():
-    spec = importlib.util.spec_from_file_location("hark_plugin_api_test", ROOT / "dashboard" / "plugin_api.py")
+    spec = importlib.util.spec_from_file_location("hark_plugin_api_test", ROOT / "hark_api.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -169,7 +169,7 @@ def test_log_never_persists_tool_arguments_or_logs_values(home, caplog):
 def test_privacy_status_reports_only_hark_owned_activity_files(home):
     (home.path / "hark").mkdir(exist_ok=True)
     (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\n', encoding="utf-8")
-    (home.path / "hark" / "sessions.jsonl").write_text('{"summary":"private"}\n', encoding="utf-8")
+    (home.path / "sessions.jsonl").write_text('{"summary":"private"}\n', encoding="utf-8")
 
     response = _client().get("/api/plugins/hark/privacy/data")
     assert response.status_code == 200
@@ -186,7 +186,7 @@ def test_privacy_export_contains_activity_and_continuity_without_config_or_keys(
 
     (home.path / "hark").mkdir(exist_ok=True)
     (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\n', encoding="utf-8")
-    (home.path / "hark" / "sessions.jsonl").write_text('{"summary":"my call"}\n', encoding="utf-8")
+    (home.path / "sessions.jsonl").write_text('{"summary":"my call"}\n', encoding="utf-8")
     (home.path / "config.yaml").write_text("api_key: must-not-export\n", encoding="utf-8")
 
     response = _client().get("/api/plugins/hark/privacy/export")
@@ -201,7 +201,7 @@ def test_privacy_export_contains_activity_and_continuity_without_config_or_keys(
 def test_privacy_clear_deletes_only_hark_activity_files(home):
     (home.path / "hark").mkdir(exist_ok=True)
     events = home.path / "hark" / "events.jsonl"
-    continuity = home.path / "hark" / "sessions.jsonl"
+    continuity = home.path / "sessions.jsonl"
     config = home.path / "config.yaml"
     events.write_text('{"event":"tool.end"}\n', encoding="utf-8")
     continuity.write_text('{"summary":"my call"}\n', encoding="utf-8")
@@ -244,7 +244,7 @@ def test_app_mode_persists_and_dictate_status_exposes_isolated_mode(home):
 
 
 def test_dictate_toggle_preserves_selected_mode_when_omitted(home, monkeypatch):
-    spec = importlib.util.spec_from_file_location("hark_plugin_api_dictate_test", ROOT / "dashboard" / "plugin_api.py")
+    spec = importlib.util.spec_from_file_location("hark_plugin_api_dictate_test", ROOT / "hark_api.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

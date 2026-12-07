@@ -28,7 +28,7 @@ import zipfile
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-_PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+_PLUGIN_ROOT = Path(__file__).resolve().parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
@@ -39,7 +39,7 @@ from hark_credentials import (
     set_gemini_live_api_key,
 )
 
-_CORE_PATH = Path(__file__).resolve().parent.parent / "hark_core.py"
+_CORE_PATH = Path(__file__).resolve().parent / "hark_core.py"
 _CORE_NAME = "hermes_hark_core"
 
 
@@ -1054,7 +1054,7 @@ def _bindings_from_settings(settings: dict[str, Any]) -> dict[str, str]:
 
 
 def _load_hotkey_parser() -> Callable[[str], tuple[int, int]]:
-    hk_path = Path(__file__).resolve().parent.parent / "hark_hotkey.py"
+    hk_path = Path(__file__).resolve().parent / "hark_hotkey.py"
     mod = sys.modules.get("hark_hotkey")
     if mod is None or getattr(mod, "__file__", None) != str(hk_path):
         spec = importlib.util.spec_from_file_location("hark_hotkey", hk_path)

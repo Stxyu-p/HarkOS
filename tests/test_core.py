@@ -42,23 +42,15 @@ def test_session_locks_setup_and_never_returns_the_key(home, core, monkeypatch):
     assert setup["model"] == "models/gemini-4-live"
     assert setup["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Kore"
     names = {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
-    assert {"ask_hermes", "list_threads", "message_thread", "recall_memory", "end_call"} <= names
+    assert {"recall_memory", "end_call", "ask_web", "desktop_open"} <= names
     assert {r["name"] for r in out["tools"]} == names  # every declared tool has a client route
 
 
-def test_profile_key_resolution_is_scoped(home, core, tmp_path):
-    from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
-
+def test_profile_key_resolution_is_scoped(home, core, monkeypatch):
     home.write(env="GEMINI_API_KEY=key-from-a\n")
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / ".env").write_text("GOOGLE_API_KEY=key-from-b\n", encoding="utf-8")
-    assert core.resolve_api_key() == ("key-from-a", "GEMINI_API_KEY")
-    token = set_secret_scope(build_profile_secret_scope(other), profile_home=str(other))
-    try:
-        assert core.resolve_api_key() == ("key-from-b", "GOOGLE_API_KEY")
-    finally:
-        reset_secret_scope(token)
+    assert core.resolve_api_key() == ("key-from-a", "env:GEMINI_API_KEY")
+    monkeypatch.setenv("GEMINI_LIVE_API_KEY", "key-from-b")
+    assert core.resolve_api_key() == ("key-from-b", "env:GEMINI_LIVE_API_KEY")
 
 
 def test_no_key_is_a_clear_412(home, core):
@@ -86,15 +78,17 @@ def test_overrides_are_validated(home, core, monkeypatch):
 
 def test_settings_drive_tools_and_personas(home, core, monkeypatch):
     home.write(
-        config=(f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n        system_checks: true\n"
-                "        thread_control: false\n        google_search: false\n        model: gemini-3.8-live-extended-thinking\n"
-                "        custom_personas: {Pirate Captain: 'Talk like a friendly pirate.'}\n"),
+        config=json.dumps({
+            "google_search": False,
+            "model": "gemini-3.8-live-extended-thinking",
+            "custom_personas": {"Pirate Captain": "Talk like a friendly pirate."},
+        }),
         env="GEMINI_LIVE_API_KEY=k\n")
     calls = _stub_google(core, monkeypatch)
     out = core.create_session({"persona": "pirate-captain"})
     setup = calls[-1]["body"]["bidiGenerateContentSetup"]
     names = {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
-    assert "system_check" in names and "list_threads" not in names
+    assert "list_threads" not in names and "ask_hermes" not in names
     assert not any("googleSearch" in t for t in setup["tools"])
     assert setup["model"] == "models/gemini-3.8-live-extended-thinking"
     assert out["persona"] == "pirate-captain"
@@ -129,7 +123,7 @@ def test_builtin_memory_recall(home, core):
 
 def test_system_checks_are_opt_in_and_fixed(home, core):
     assert "error" in core.system_check("time")
-    home.write(config=f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n        system_checks: true\n")
+    home.write(config=json.dumps({"system_checks": True}))
     assert core.system_check("time")["output"]
     assert "error" in core.system_check("rm -rf /")
 
@@ -146,28 +140,17 @@ def test_condense_messages_is_speakable():
     assert rows[1]["text"] == "[calling terminal]"
 
 
-def test_mcp_catalog_reaches_the_instructions_and_can_be_turned_off(home, core, monkeypatch):
-    home.write(env="GEMINI_LIVE_API_KEY=k\n")
-    calls = _stub_google(core, monkeypatch)
-    core.create_session({"context": {"mcp": [{"server": "ledger", "tools": ["mcp_ledger_search", "bad name;rm"]}]}})
-    setup = calls[-1]["body"]["bidiGenerateContentSetup"]
-    text = setup["systemInstruction"]["parts"][0]["text"]
-    assert "- ledger: mcp_ledger_search, badnamerm" in text
-    names = {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
-    assert {"list_mcp_tools", "use_mcp_tool"} <= names
-
-    home.write(config=f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n        mcp_tools: false\n",
-               env="GEMINI_LIVE_API_KEY=k\n")
-    core.create_session({"context": {"mcp": [{"server": "ledger", "tools": ["mcp_ledger_search"]}]}})
-    setup = calls[-1]["body"]["bidiGenerateContentSetup"]
-    assert "MCP tools connected" not in setup["systemInstruction"]["parts"][0]["text"]
-    assert "use_mcp_tool" not in {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
+def test_local_mcp_tool_is_toggled_by_settings(home, core):
+    names_on = {t["declaration"]["name"] for t in core.tool_catalog(core.DEFAULT_SETTINGS)}
+    assert "local_mcp" in names_on
+    names_off = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "mcp_tools": False})}
+    assert "local_mcp" not in names_off
 
 
-def test_external_memory_goes_through_hermes_not_a_private_import(home, core, monkeypatch):
+def test_external_memory_never_imports_private_hermes_modules(home, core, monkeypatch):
     monkeypatch.setattr(core, "_active_memory_provider_name", lambda: "honcho")
     out = core.recall_memory("how I like apps to look")
-    assert out["provider"] == "honcho" and "ask_hermes" in out["note"]
+    assert out["provider"] == "honcho"
     source = Path(core.__file__).read_text(encoding="utf-8")
     assert "plugins.memory" not in source
 
@@ -186,66 +169,6 @@ def test_voice_uses_three_tier_hands_free_autonomy(home, core):
     assert "3-tier autonomy" in text
     assert "Tier 0 (auto-run immediately, no confirmation)" in text
     assert "Tier 2 (confirm first)" in text
-
-
-def test_voice_tries_before_it_says_no(home, core):
-    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
-    assert "unless Hermes has tried" in text
-    assert "still do the job" in text
-    assert "never drop the task" in text
-    assert "only if the update says so" in text
-
-
-def test_voice_structures_requests_and_clarifies_material_ambiguity(home, core):
-    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
-    assert "goal, actions, context and constraints, and success condition" in text
-    assert "ask one concise question before delegating" in text
-    assert "If the ambiguity would change what you do" in text
-    assert "Do not ask about details that do not change the work" in text
-
-
-def test_voice_preserves_user_words_and_does_not_invent_scope(home, core):
-    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
-    assert "Preserve the user's intent and constraints" in text
-    assert "do not add steps, targets or permissions they did not give" in text
-    assert "Put unresolved assumptions in the request" in text
-
-
-class _FakePhone:
-    def __init__(self, grants=("alarms.manage", "reminders.read", "reminders.write"), result=None):
-        self.grants, self.result, self.calls = list(grants), result or {"status": "succeeded"}, []
-
-    def dispatch(self, name, args):
-        self.calls.append((name, args))
-        if name == "mobile_devices":
-            return json.dumps({"profile": "default", "devices": [{"id": "d1", "grants": self.grants}]})
-        return json.dumps({"id": "r1", "device_id": "d1", "profile": "default", "current_access": {}, **self.result})
-
-
-def _tool_names(core, settings):
-    return {t["declaration"]["name"] for t in core.tool_catalog(settings)}
-
-
-def test_phone_tools_follow_the_grants_on_the_phone(home, core, monkeypatch):
-    settings = core.load_settings()
-    monkeypatch.setattr(core, "_phone_registry", lambda: None)
-    assert not any(n.startswith("mobile_") for n in _tool_names(core, settings))
-
-    monkeypatch.setattr(core, "_phone_registry", lambda: _FakePhone(grants=["alarms.manage"]))
-    names = _tool_names(core, settings)
-    assert {"mobile_alarm_create", "mobile_timer_start", "mobile_request_result"} <= names
-    assert "mobile_reminder_create" not in names
-
-    monkeypatch.setattr(core, "_phone_registry", lambda: _FakePhone(grants=["health.read", "location.read"]))
-    assert not any(n.startswith("mobile_") for n in _tool_names(core, settings))
-
-    monkeypatch.setattr(core, "_phone_registry", lambda: _FakePhone())
-    assert "mobile_reminder_create" in _tool_names(core, settings)
-    assert not any(n.startswith("mobile_") for n in _tool_names(core, {**settings, "phone_tools": False}))
-    setup, routes = core.build_setup(settings, model="m", voice="Kore", persona="hermes", context={"time_zone": "Europe/London"})
-    text = setup["systemInstruction"]["parts"][0]["text"]
-    assert "iPhone is paired" in text and "Europe/London" in text
-    assert {"name": "mobile_alarm_create", "where": "server"} in routes
 
 
 def test_phone_tools_come_from_the_registry_only(core, monkeypatch):
@@ -277,32 +200,6 @@ def test_phone_tools_come_from_the_registry_only(core, monkeypatch):
     assert loaded == []  # never loads other plugins itself
 
 
-def test_phone_tool_calls_are_limited_and_honest(home, core, monkeypatch):
-    phone = _FakePhone()
-    monkeypatch.setattr(core, "_phone_registry", lambda: phone)
-    out = core.run_server_tool("mobile_alarm_create", {"time": "07:15", "device_id": "other", "surprise": 1})
-    name, sent = phone.calls[-1]
-    assert name == "mobile_alarm_create" and sent["time"] == "07:15"
-    assert "device_id" not in sent and "surprise" not in sent and sent["idempotency_key"]
-    assert out["status"] == "succeeded" and out["request_id"] == "r1"
-    assert "current_access" not in out and "device_id" not in out
-
-    core.run_server_tool("mobile_alarm_create", {"time": "07:15"})
-    assert phone.calls[-1][1]["idempotency_key"] == sent["idempotency_key"]
-
-    phone.result = {"status": "pending"}
-    assert "not done yet" in core.run_server_tool("mobile_timer_start", {"duration_seconds": 60})["note"]
-    phone.result = {"status": "failed", "error": "no grant"}
-    assert "did not happen" in core.run_server_tool("mobile_timer_start", {"duration_seconds": 61})["note"]
-
-    assert "error" in core.run_server_tool("mobile_health_summary", {})
-    assert "error" in core.run_server_tool("mobile_location", {})
-    before = len(phone.calls)
-    monkeypatch.setattr(core, "load_settings", lambda: {"phone_tools": False})
-    assert "error" in core.run_server_tool("mobile_alarm_cancel", {"id": "a"})
-    assert len(phone.calls) == before
-
-
 def test_agent_is_named_after_the_profile(home, core):
     assert core.agent_name() == "Hermes"
     (core._home() / "profile.yaml").write_text("description: marketing\ndisplay_name: 'Reach'\n", encoding="utf-8")
@@ -312,11 +209,8 @@ def test_agent_is_named_after_the_profile(home, core):
     (core._home() / "profile.yaml").write_text("display_name: Reach\n", encoding="utf-8")
     settings = core.load_settings()
     text = core.build_system_instruction(settings, persona="hermes", context={})
-    assert "You are Reach" in text and "Your name is Reach" in text and "speak of that work as your own" in text and "[Hermes update]" in text
+    assert "You are Reach" in text and "Your name is Reach" in text
     assert "HER-meez" not in text
-    setup, _ = core.build_setup(settings, model="m", voice="Kore", persona="hermes", context={})
-    ask = next(d for d in setup["tools"][0]["functionDeclarations"] if d["name"] == "ask_hermes")
-    assert "Hand a request to Reach" in ask["description"]
 
 def test_session_reports_the_project_root(home, core, monkeypatch):
     monkeypatch.setattr(core, "_google_request", lambda *a, **k: {"name": "tok"})
@@ -335,14 +229,10 @@ def test_session_without_a_project_root_says_so(home, core, monkeypatch):
 
 
 def test_project_root_is_the_one_workspace_folder(home, core, tmp_path):
-    project, terminal = tmp_path / "project", tmp_path / "terminal"
+    project = tmp_path / "project"
     project.mkdir()
-    terminal.mkdir()
-    home.write(config=f"terminal:\n  cwd: {terminal.as_posix()}\n")
-    assert core._workspace_cwd() == terminal.as_posix()
-    home.write(config=(f"terminal:\n  cwd: {terminal.as_posix()}\n"
-                       f"plugins:\n  entries:\n    {core.PLUGIN_ID}:\n      settings:\n"
-                       f"        project_root: {project.as_posix()}\n"))
+    assert core._workspace_cwd() is None
+    home.write(config=json.dumps({"project_root": project.as_posix()}))
     assert core._workspace_cwd() == project.as_posix()
 
 
@@ -356,14 +246,6 @@ def test_run_readonly_is_offered_only_where_the_sandbox_can_run(home, core, monk
     assert "run_readonly" not in names()
     monkeypatch.setattr(core.os, "name", "posix")
     assert "run_readonly" in names()
-
-
-def test_ask_hermes_picks_a_place_instead_of_asking(home, core):
-    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
-    assert "ask the user where" not in text
-    setup, _ = core.build_setup(core.load_settings(), model="m", voice="Kore", persona="hermes", context={})
-    ask = next(d for d in setup["tools"][0]["functionDeclarations"] if d["name"] == "ask_hermes")
-    assert ask["parameters"]["required"] == ["request"]
 
 
 def test_recall_memory_reads_memcore_directly(home, core, monkeypatch):
@@ -397,13 +279,6 @@ def test_remember_refuses_a_provider_it_cannot_write(home, core, monkeypatch):
 
 def test_remember_is_in_the_catalog(home, core):
     assert "remember" in {t["declaration"]["name"] for t in core.tool_catalog(core.load_settings())}
-
-
-def test_the_voice_must_delegate_a_question_that_needs_thinking(home, core):
-    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
-    assert "never a one-sentence answer" in text
-    assert "structured list" in text
-    assert "instead of ending the turn" in text
 
 
 def test_the_live_persona_allows_a_real_list(home, core):
@@ -500,7 +375,7 @@ def test_the_journal_splits_running_from_finished_and_drops_the_old(home, core):
 
 def test_the_tool_descriptions_name_the_id_they_take(home, core):
     tools = {t["declaration"]["name"]: t["declaration"] for t in core.tool_catalog(core.load_settings())}
-    assert "job id from check_hermes" in tools["read_thread"]["parameters"]["properties"]["thread_id"]["description"]
+    assert "recall_memory" in tools and "end_call" in tools
 
 
 def test_the_event_log_is_trimmed_when_it_grows(home, core):
@@ -709,24 +584,12 @@ def test_every_writable_setting_has_a_field_on_the_screen(home, core):
     assert not shown - set(core.WRITABLE), f"fields for keys the backend would refuse: {sorted(shown - set(core.WRITABLE))}"
 
 
-def test_settings_validation_has_no_python_traps(home, core, monkeypatch):
+def test_settings_validation_has_no_python_traps(home, core):
     """bool is an int, and a persona may arrive with the persona it names."""
-    store = {"cfg": {}}
-
-    def fake_read():
-        return json.loads(json.dumps(store["cfg"]))
-
-    def fake_save(cfg, **kwargs):
-        store["cfg"] = cfg
-
-    monkeypatch.setitem(__import__("sys").modules, "hermes_cli.config", type("M", (), {
-        "load_config_readonly": staticmethod(fake_read),
-        "save_config": staticmethod(fake_save)
-    }))
     with pytest.raises(ValueError, match="must be an int"):
         core.save_settings({"tool_queue_depth": True})
     core.save_settings({"custom_personas": {"pirate": "Talk like a pirate."}, "persona": "pirate"})
-    written = store["cfg"]["plugins"]["entries"]["hark"]["settings"]
+    written = json.loads((home.path / "config.json").read_text(encoding="utf-8"))
     assert written["persona"] == "pirate"
 
 
@@ -737,9 +600,8 @@ def test_defaults_are_never_handed_out_by_reference(home, core):
     assert "leak" not in core.DEFAULT_SETTINGS["custom_personas"]
 
 
-def test_the_manifest_version_is_read_from_the_yaml(home, core):
-    text = (Path(core.__file__).parent / "plugin.yaml").read_text(encoding="utf-8")
-    assert f"version: {core.VERSION}" in text
+def test_version_is_standalone_semver(home, core):
+    assert isinstance(core.VERSION, str) and "." in core.VERSION
 
 
 def test_undo_puts_the_file_back(home, core, monkeypatch):

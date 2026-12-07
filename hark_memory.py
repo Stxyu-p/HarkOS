@@ -1,4 +1,4 @@
-"""Hermes memory, call journal, conversation search, and stored thread reader for hark."""
+"""Standalone memory, call journal, and continuity store for hark."""
 
 from __future__ import annotations
 
@@ -28,11 +28,7 @@ def _core() -> Any:
 
 
 def active_memory_provider_name() -> str:
-    try:
-        from hermes_cli.config import load_config_readonly
-        return str(((load_config_readonly() or {}).get("memory") or {}).get("provider") or "").strip()
-    except Exception:
-        return ""
+    return ""
 
 
 def builtin_memory(query: str) -> list[str]:
@@ -368,35 +364,11 @@ def recall_memory(query: str) -> dict[str, Any]:
 
 
 def _memcore_plugin_settings() -> dict[str, Any]:
-    """Read Hermes MemCore binding only when HARK is hosted by Hermes."""
-    try:
-        core = _core()
-        if core is not None and core._host().is_standalone():
-            return {}
-    except Exception:
-        pass
-    try:
-        from hermes_cli.config import load_config_readonly
-        entries = (((load_config_readonly() or {}).get("plugins") or {}).get("entries") or {})
-        settings = (entries.get("memcore") or {}).get("settings") or {}
-        return settings if isinstance(settings, dict) else {}
-    except Exception:
-        return {}
+    return {}
 
 
 def memcore_agent_name() -> str:
-    raw = os.environ.get("MEMCORE_AGENT", "").strip()
-    if raw:
-        return raw
-    name = str(_memcore_plugin_settings().get("agent_name") or "").strip()
-    if name:
-        return name
-    try:
-        if _core()._host().is_standalone():
-            return "hark"
-    except Exception:
-        pass
-    return "hermes"
+    return os.environ.get("MEMCORE_AGENT", "").strip() or "hark"
 
 
 def memcore_store_path() -> str:
@@ -623,37 +595,12 @@ def journal_note(payload: dict[str, Any]) -> dict[str, Any]:
     return {"status": "saved"}
 
 
-def search_conversations(query: str, sort: str = "relevance") -> dict[str, Any]:
-    core = _core()
-    from tools.registry import discover_builtin_tools, registry
-    if registry.get_entry("session_search") is None:
-        discover_builtin_tools()
-    args: dict[str, Any] = {"query": str(query or "")[:300], "limit": 5}
-    if sort in ("newest", "oldest"):
-        args["sort"] = sort
-    raw = registry.dispatch("session_search", args)
-    try:
-        return {"results": json.loads(raw) if isinstance(raw, str) else raw}
-    except ValueError:
-        return {"results": core._clip(raw)}
+def search_conversations(_query: str, _sort: str = "relevance") -> dict[str, Any]:
+    return {"error": "Conversation search is unavailable in standalone mode."}
 
 
-def read_stored_thread(session_id: str, limit: int = 8) -> dict[str, Any]:
-    session_id = str(session_id or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_.:\-]{1,128}", session_id):
-        return {"error": "invalid thread id"}
-    from hermes_state import SessionDB
-    db = SessionDB()
-    try:
-        row = db.get_session(session_id)
-        if not row:
-            return {"error": "No thread with that id in this profile."}
-        msgs = db.get_messages(session_id, limit=max(1, min(int(limit or 8), 30)) * 3, latest=True,
-                               include_ancestors=True)
-    finally:
-        db.close()
-    return {"thread_id": session_id, "title": row.get("title") or "", "source": row.get("source") or "",
-            "messages": condense_messages(msgs, limit)}
+def read_stored_thread(_session_id: str, _limit: int = 8) -> dict[str, Any]:
+    return {"error": "Stored thread lookup is unavailable in standalone mode."}
 
 
 def condense_messages(msgs: list[dict[str, Any]], limit: int = 8) -> list[dict[str, str]]:
