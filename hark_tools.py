@@ -273,6 +273,16 @@ def _core_attr(name: str) -> Any:
     return _CoreAttr(name)
 
 
+def _capture_evolution_incident(
+    tool: str, error: str, args: dict[str, Any], ctx: dict[str, Any],
+) -> None:
+    core = _core()
+    callback = getattr(core, "capture_evolution_incident", None) if core is not None else None
+    if callable(callback):
+        safe_args = {"__argument_keys": sorted(str(key)[:80] for key in (args or {}).keys())[:40]}
+        callback(tool, error, safe_args, ctx)
+
+
 class _SpecView:
     """A hark_tools ToolSpec seen through what hark.tools.registry.ToolPipeline expects."""
 
@@ -368,6 +378,7 @@ class ToolRegistry:
                     settings_provider=lambda: {},
                     approval_queue=_core_attr("APPROVAL_QUEUE"),
                     progress_bus=_core_attr("PROGRESS_BUS"),
+                    incident_callback=_capture_evolution_incident,
                 )
             return self._pipeline
 

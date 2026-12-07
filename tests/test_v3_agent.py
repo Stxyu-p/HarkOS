@@ -257,6 +257,77 @@ def test_mission_runner_tier4_approval_pause_resume_and_voice_rejection(tmp_path
     assert rec.tool_invocations[0]["attempt_count"] == 2
 
 
+def test_mission_runner_auto_captures_tool_failures_once(tmp_path: Path):
+    captured: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+    runner = MissionRunner(
+        snapshot_root=tmp_path / "snaps",
+        incident_callback=lambda tool, error, args, context: captured.append(
+            (tool, error, dict(args), dict(context))
+        ),
+    )
+    turns = {"n": 0}
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns["n"] += 1
+        if turns["n"] == 1:
+            return {"text": "Run the check", "tool_calls": [
+                {"name": "probe", "args": {"target": "service-a"}}
+            ]}
+        return {"text": "The probe failed.", "tool_calls": []}
+
+    def tool_executor(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"error": "connection refused", "code": "network_error"}
+
+    mid = runner.start_mission("Check service", brain, tool_executor, max_steps=3)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert len(captured) == 1
+    tool, error, args, context = captured[0]
+    assert tool == "probe"
+    assert error == "connection refused"
+    assert args == {"__argument_keys": ["target"]}
+    assert context["source"] == "mission_runner"
+    assert context["mission_id"] == mid
+    assert context["step"] == 1 and context["call_index"] == 1
+
+
+def test_mission_runner_captures_failure_after_approval(tmp_path: Path):
+    aq = DummyApprovalQueue()
+    captured: list[tuple[str, str]] = []
+    runner = MissionRunner(
+        snapshot_root=tmp_path / "snaps",
+        incident_callback=lambda tool, error, _args, _context: captured.append((tool, error)),
+    )
+    turns = {"n": 0}
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns["n"] += 1
+        if turns["n"] == 1:
+            return {"text": "Need approval", "tool_calls": [
+                {"name": "deploy_check", "args": {"target": "staging"}}
+            ]}
+        return {"text": "The approved check failed.", "tool_calls": []}
+
+    def tool_executor(name: str, args: dict[str, Any], approved: bool = False) -> dict[str, Any]:
+        if not approved:
+            return {"needs_approval": True, "tier": 2, "summary": "Run deploy check"}
+        return {"error": "remote command failed", "code": "remote_error"}
+
+    mid = runner.start_mission(
+        "Check staging deployment", brain, tool_executor, approval_queue=aq, max_steps=3,
+    )
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        rec = runner.get_mission(mid)
+        if rec is not None and rec.state == MissionState.WAITING_APPROVAL:
+            break
+        time.sleep(0.01)
+    assert runner.resume(mid, approved=True, source="ui_click") is True
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert captured == [("deploy_check", "remote command failed")]
+
+
 def test_mission_runner_3_strike_stuck_guard(tmp_path: Path):
     runner = MissionRunner(snapshot_root=tmp_path / "snaps", strike_limit=3)
 
@@ -323,6 +394,30 @@ def test_mission_runner_1_click_multifile_rollback(tmp_path: Path):
 # =============================================================================
 # 3. Self-Evolution Engine
 # =============================================================================
+
+def test_evolution_auto_capture_redacts_and_groups_repeated_incidents(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+    error = "Request failed: Authorization: Bearer very-secret-token api_key=AIza123456789012345678901234"
+    context = {
+        "source": "tool_pipeline",
+        "api_key": "must-not-persist",
+        "argument_keys": ["path", "api_key"],
+        "mission_id": "mission-123",
+    }
+
+    first = evo.capture_incident("shell", error, context=context)
+    second = evo.capture_incident("shell", error, context=context)
+
+    assert first["count"] == 1 and first["deduplicated"] is False
+    assert second["count"] == 2 and second["deduplicated"] is True
+    rows = evo.list_incidents(tool="shell")
+    assert len(rows) == 1
+    assert rows[0]["count"] == 2
+    assert "very-secret-token" not in rows[0]["error"]
+    assert "AIza123456789012345678901234" not in rows[0]["error"]
+    assert rows[0]["context"]["api_key"] == "[REDACTED]"
+    assert "must-not-persist" not in str(rows[0]["context"])
+
 
 def test_evolution_incidents_and_antijunk_dictionary(tmp_path: Path):
     evo = EvolutionEngine(base_dir=tmp_path / ".hark")
