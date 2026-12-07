@@ -84,8 +84,13 @@ def test_local_mcp_add_and_remove_round_trip(tmp_path, core, monkeypatch):
     tools = core.run_server_tool("local_mcp", {"action": "list", "server": "notes"})
     assert tools["status"] == "ok" and tools["tools"][0]["name"] == "echo_note"
 
+    import hark_mcp
+    active_session = hark_mcp._SESSIONS["notes"][1]
+    assert active_session.is_alive
+
     removed = core.run_server_tool("local_mcp", {"action": "remove", "name": "notes"})
     assert removed["status"] == "removed" and removed["servers"] == []
+    assert active_session.is_alive is False, "removing a server must close its persistent process"
     assert json.loads((hark_home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"] == {}
 
     missing = core.run_server_tool("local_mcp", {"action": "remove", "name": "notes"})
