@@ -127,3 +127,75 @@ def test_memory_reports_what_it_will_use(home):
     assert body["effective"] in {"auto", "native", "memcore", "off"} or body["effective"] == "native"
     assert set(body["options"]) == {"auto", "native", "memcore", "off"}
     assert body["project"] == "default"
+
+
+def test_log_never_persists_tool_arguments_or_logs_values(home, caplog):
+    import logging
+
+    c = _client()
+    secret = "private-user-content-DO-NOT-STORE"
+    with caplog.at_level(logging.INFO):
+        response = c.post("/api/plugins/hark/log", json={
+            "event": "tool.call",
+            "tool": "write_file",
+            "args": {"path": "/private/report.txt", "content": secret},
+            "detail": secret,
+        })
+    assert response.status_code == 200
+    event_file = home.path / "hark" / "events.jsonl"
+    raw = event_file.read_text(encoding="utf-8")
+    assert secret not in raw
+    assert "/private/report.txt" not in raw
+    row = json.loads(raw.splitlines()[-1])
+    assert "args" not in row
+    assert "detail" not in row
+    assert secret not in caplog.text
+
+
+def test_privacy_status_reports_only_hark_owned_activity_files(home):
+    (home.path / "hark").mkdir(exist_ok=True)
+    (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\\n', encoding="utf-8")
+    (home.path / "hark" / "sessions.jsonl").write_text('{"summary":"private"}\\n', encoding="utf-8")
+
+    response = _client().get("/api/plugins/hark/privacy/data")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    names = {item["name"] for item in payload["files"]}
+    assert names == {"events.jsonl", "sessions.jsonl"}
+    assert all(item["size_bytes"] > 0 for item in payload["files"])
+
+
+def test_privacy_export_contains_activity_and_continuity_without_config_or_keys(home):
+    import io
+    import zipfile
+
+    (home.path / "hark").mkdir(exist_ok=True)
+    (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\\n', encoding="utf-8")
+    (home.path / "hark" / "sessions.jsonl").write_text('{"summary":"my call"}\\n', encoding="utf-8")
+    (home.path / "config.yaml").write_text("api_key: must-not-export\\n", encoding="utf-8")
+
+    response = _client().get("/api/plugins/hark/privacy/export")
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = set(archive.namelist())
+        assert names == {"events.jsonl", "sessions.jsonl", "README.txt"}
+        assert b"my call" in archive.read("sessions.jsonl")
+        assert b"must-not-export" not in b"".join(archive.read(name) for name in names)
+
+
+def test_privacy_clear_deletes_only_hark_activity_files(home):
+    (home.path / "hark").mkdir(exist_ok=True)
+    events = home.path / "hark" / "events.jsonl"
+    continuity = home.path / "hark" / "sessions.jsonl"
+    config = home.path / "config.yaml"
+    events.write_text('{"event":"tool.end"}\\n', encoding="utf-8")
+    continuity.write_text('{"summary":"my call"}\\n', encoding="utf-8")
+    config.write_text("keep: true\\n", encoding="utf-8")
+
+    response = _client().delete("/api/plugins/hark/privacy/activity")
+    assert response.status_code == 200
+    assert response.json()["deleted"] == ["events.jsonl", "sessions.jsonl"]
+    assert not events.exists()
+    assert not continuity.exists()
+    assert config.read_text(encoding="utf-8") == "keep: true\\n"
