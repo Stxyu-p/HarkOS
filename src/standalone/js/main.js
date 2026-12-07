@@ -5,6 +5,7 @@ import { createApprovalPill } from './approval_pill.js'
 import { createFaviconUpdater, createOrbLoop, renderTier4Banner } from './chrome.js'
 import { createCmdk } from './cmdk.js'
 import { applyI18n, getLang, setLang, t } from './i18n.js'
+import { createWidgetCard } from './widget_card.js'
 import {
   FOCUS_KEY, MIKA_PRESET, SKIN_KEY, THEME_KEY, VIEW_ALIASES, VIEW_TITLES,
   formatDuration, hasTier4Pending, normalizeApprovals, state, toast
@@ -409,6 +410,7 @@ export function bootApp(deps = {}) {
   const settings = createSettingsView(ctx)
   const setup = createSetupWizard({ onConfigured: loadStatus })
   const approvalPill = createApprovalPill(ctx)
+  const widgetCard = createWidgetCard()
   createCmdk(ctx)
 
   const stream = createEventStream({
@@ -466,7 +468,13 @@ export function bootApp(deps = {}) {
           engine.injectNotice(`[System update] Timer finished: ${ev.detail || 'reminder'}. Tell the user now.`)
         } else if (ev.kind === 'orb' && (ev.step === 'done' || ev.step === 'pass') && ev.detail) {
           engine.injectNotice(`[System update] Dropped file ready: ${ev.detail}.`)
+        } else if (ev.kind === 'forge' && ev.step === 'rollback') {
+          toast(ev.detail || 'Forge item auto-rolled back')
+          engine.injectNotice(`[System update] ${ev.detail || 'Forge item rolled back to previous version'}. Mention briefly.`)
         }
+      }
+      if (ev && ev.kind === 'forge' && ev.step === 'widget' && ev.meta && ev.meta.html) {
+        widgetCard.show(ev.meta)
       }
       studio.renderProgressPill()
       if (state.activeView === 'activity') activity.render()

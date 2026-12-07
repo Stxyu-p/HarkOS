@@ -1556,3 +1556,115 @@ async def post_orb_overlay_toggle(body: Optional[dict[str, Any]] = None) -> dict
     payload = body if isinstance(body, dict) else {}
     enabled = bool(payload["enabled"]) if "enabled" in payload and payload["enabled"] is not None else None
     return await asyncio.to_thread(_toggle_overlay_sync, _core(), enabled)
+
+
+# ── Unified Reusable Forge endpoints (Wave 2) ────────────────────────────────────────────────────
+
+def _strip_client_approval_fields(data: dict[str, Any]) -> dict[str, Any]:
+    clean = dict(data)
+    for k in ("approved", "approval_source", "approval_ctx"):
+        clean.pop(k, None)
+    return clean
+
+
+@router.get("/forge")
+async def get_forge(kind: Optional[str] = None) -> dict[str, Any]:
+    """List Unified Forge items, health telemetry, prune candidates, and Watch & Learn status."""
+    from hark.forge.store import FORGE_STORE
+    from hark.forge.watcher import WATCH_LEARNER
+
+    items = await asyncio.to_thread(FORGE_STORE.list_items, kind)
+    cands = await asyncio.to_thread(FORGE_STORE.prune_candidates)
+    return {
+        "items": items,
+        "count": len(items),
+        "prune_candidates": cands,
+        "watcher": WATCH_LEARNER.status(),
+    }
+
+
+@router.get("/forge/{item_id}")
+async def get_forge_item(item_id: str) -> dict[str, Any]:
+    from hark.forge.store import FORGE_STORE
+
+    item = await asyncio.to_thread(FORGE_STORE.get_item, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Forge item '{item_id}' not found.")
+    snaps = await asyncio.to_thread(FORGE_STORE.list_snapshots, item_id)
+    return {"item": item, "snapshots": snaps}
+
+
+@router.post("/forge/run")
+async def post_forge_run(request: Request, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    _require_loopback_credential_write(request)
+    payload = _strip_client_approval_fields(body if isinstance(body, dict) else {})
+    params = payload.get("params") if isinstance(payload.get("params"), (dict, str)) else {}
+    tool_args = {
+        "action": "run",
+        "id": str(payload.get("id") or ""),
+        "query": str(payload.get("query") or ""),
+        "kind": str(payload.get("kind") or ""),
+        "params": params if isinstance(params, str) else json.dumps(params, ensure_ascii=False),
+    }
+    return await asyncio.to_thread(_core().run_server_tool, "forge", tool_args, {})
+
+
+@router.post("/forge/create")
+async def post_forge_create(request: Request, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    _require_loopback_credential_write(request)
+    payload = _strip_client_approval_fields(body if isinstance(body, dict) else {})
+    tool_args = {
+        "action": "create",
+        "id": str(payload.get("id") or ""),
+        "kind": str(payload.get("kind") or ""),
+        "params": json.dumps(payload, ensure_ascii=False),
+    }
+    return await asyncio.to_thread(_core().run_server_tool, "forge", tool_args, {})
+
+
+@router.post("/forge/{item_id}/rollback")
+async def post_forge_rollback(request: Request, item_id: str, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    _require_loopback_credential_write(request)
+    from hark.forge.store import FORGE_STORE
+
+    payload = body if isinstance(body, dict) else {}
+    ver = payload.get("version")
+    try:
+        return await asyncio.to_thread(
+            FORGE_STORE.rollback_item, item_id, version=int(ver) if ver is not None else None
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.delete("/forge/{item_id}")
+async def delete_forge_item(request: Request, item_id: str) -> dict[str, Any]:
+    _require_loopback_credential_write(request)
+    from hark.forge.store import FORGE_STORE
+
+    try:
+        return await asyncio.to_thread(FORGE_STORE.delete_item, item_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.post("/forge/watch")
+async def post_forge_watch(request: Request, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    _require_loopback_credential_write(request)
+    from hark.forge.watcher import WATCH_LEARNER
+
+    payload = body if isinstance(body, dict) else {}
+    act = str(payload.get("action") or "status").strip().lower()
+    if act == "start":
+        return await asyncio.to_thread(
+            WATCH_LEARNER.start,
+            name=str(payload.get("name") or "custom_routine"),
+            trigger=str(payload.get("trigger") or ""),
+        )
+    if act == "stop":
+        return await asyncio.to_thread(WATCH_LEARNER.stop)
+    return WATCH_LEARNER.status()

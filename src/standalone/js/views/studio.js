@@ -6,6 +6,7 @@ import { ORB_SKINS, esc, state, toast } from '../state.js'
 
 const CAP_PILLS = [
   { key: 'screen_look', label: 'Vision' },
+  { key: 'deep_think_voice', label: 'Deep Think' },
   { key: 'desktop_tools', label: 'Desktop' },
   { key: 'voice_approval', label: 'Voice Approve' },
   { key: 'google_search', label: 'Quick Facts' },
@@ -70,7 +71,7 @@ export function createStudioView(ctx) {
   function renderCapPills() {
     const s = (state.status && state.status.settings) || {}
     el.capPills.innerHTML = CAP_PILLS.map(cap => {
-      const on = cap.key === 'screen_look' ? s[cap.key] === true : s[cap.key] !== false
+      const on = (cap.key === 'screen_look' || cap.key === 'deep_think_voice') ? s[cap.key] === true : s[cap.key] !== false
       return `<button type="button" class="cap-pill${on ? ' cap-pill--on' : ''}" data-cap="${esc(cap.key)}" aria-pressed="${on}"><span class="cap-pill__dot"></span><span>${esc(cap.label)}</span></button>`
     }).join('')
   }
@@ -276,8 +277,13 @@ export function createStudioView(ctx) {
     if (!btn || !state.status) return
     const key = btn.dataset.cap
     const s = state.status.settings || {}
-    const cur = key === 'screen_look' ? s[key] === true : s[key] !== false
-    ctx.saveSettings({ [key]: !cur }, `${btn.textContent.trim()} ${!cur ? 'ON' : 'OFF'}`)
+    const cur = (key === 'screen_look' || key === 'deep_think_voice') ? s[key] === true : s[key] !== false
+    const next = !cur
+    if (key === 'deep_think_voice' && ctx.engine && typeof ctx.engine.switchModel === 'function') {
+      const targetModel = next ? 'gemini-3.8-live-extended-thinking' : (s.model || 'gemini-4-live')
+      ctx.engine.switchModel(targetModel)
+    }
+    ctx.saveSettings({ [key]: next }, `${btn.textContent.trim()} ${next ? 'ON' : 'OFF'}`)
   })
   if (el.chipBar) {
     el.chipBar.addEventListener('click', e => {

@@ -102,21 +102,29 @@ export function createPluginsView(ctx) {
     mcpAddBtn: $('mcpAddBtn'),
     mcpList: $('mcpList'),
     modelRegistryList: $('modelRegistryList'),
-    toolsGrid: $('toolsGrid')
+    toolsGrid: $('toolsGrid'),
+    forgeFilterBar: $('forgeFilterBar'),
+    forgeWatchName: $('forgeWatchName'),
+    forgeWatchBtn: $('forgeWatchBtn'),
+    forgeGrid: $('forgeGrid')
   }
 
   let expandedMcp = new Set()
+  let forgeFilter = ''
+  let forgeData = { items: [], watcher: { watching: false, step_count: 0 } }
 
   async function refresh() {
     try {
-      const [tr, mcp, reg] = await Promise.all([
+      const [tr, mcp, reg, fg] = await Promise.all([
         api.trinity().catch(() => null),
         api.mcpList().catch(() => null),
-        api.modelsRegistry().catch(() => null)
+        api.modelsRegistry().catch(() => null),
+        api.forgeList().catch(() => null)
       ])
       if (tr) state.trinity = tr.plugins || tr
       if (mcp) state.mcpServers = Array.isArray(mcp) ? mcp : (mcp.servers || mcp.items || [])
       if (reg) state.modelRegistry = reg
+      if (fg && Array.isArray(fg.items)) forgeData = fg
     } catch {}
     render()
   }
@@ -247,8 +255,49 @@ export function createPluginsView(ctx) {
     }).join('')
   }
 
+  function renderForge() {
+    if (!el.forgeGrid) return
+    const watcher = forgeData.watcher || {}
+    if (el.forgeWatchBtn) {
+      el.forgeWatchBtn.textContent = watcher.watching
+        ? `Stop Watch (${watcher.step_count || 0})`
+        : 'Watch & Learn'
+      el.forgeWatchBtn.classList.toggle('btn--live', Boolean(watcher.watching))
+      el.forgeWatchBtn.classList.toggle('btn--primary', !watcher.watching)
+    }
+    const items = (forgeData.items || []).filter(it => !forgeFilter || it.kind === forgeFilter)
+    if (!items.length) {
+      el.forgeGrid.innerHTML = '<div class="empty-state empty-state--compact">No Forge items in this category yet.</div>'
+      return
+    }
+    el.forgeGrid.innerHTML = items.map(it => {
+      const h = it.health || {}
+      const pct = Math.round(Number(h.success_rate != null ? h.success_rate : 1) * 100)
+      const runs = Number(h.runs || 0)
+      const ver = Number(it.version || 1)
+      const trigs = (it.triggers || []).slice(0, 3).map(x => `<span class="tag">${esc(x)}</span>`).join('')
+      const rbBtn = ver > 1 ? `<button type="button" class="btn btn--sm btn--ghost" data-forge-rb="${esc(it.id)}">Rollback</button>` : ''
+      const delBtn = !it.builtin ? `<button type="button" class="btn btn--sm btn--ghost" data-forge-del="${esc(it.id)}">Prune</button>` : ''
+      return (
+        `<article class="card">` +
+        `  <div class="card__top">` +
+        `    <span class="card__title">${esc(it.name || it.id)}</span>` +
+        `    <span class="badge mono">${esc(it.kind)} · v${ver}</span>` +
+        `  </div>` +
+        `  <p class="card__desc">${esc(it.description || '')}</p>` +
+        `  <div class="card__tags"><span class="tag mono">${pct}% · ${runs} runs</span>${trigs}</div>` +
+        `  <div class="inline-badges" style="margin-top:8px">` +
+        `    <button type="button" class="btn btn--sm btn--primary" data-forge-run="${esc(it.id)}">${it.kind === 'widget' ? 'Preview' : 'Run'}</button>` +
+        `    ${rbBtn}${delBtn}` +
+        `  </div>` +
+        `</article>`
+      )
+    }).join('')
+  }
+
   function render() {
     renderHealthBanner()
+    renderForge()
     renderTrinity()
     renderMcp()
     renderModelRegistry()
@@ -346,6 +395,64 @@ export function createPluginsView(ctx) {
       } catch (err) { toast(err.message || 'Remove failed') }
     }
   })
+
+  if (el.forgeFilterBar) {
+    el.forgeFilterBar.addEventListener('click', e => {
+      const btn = e.target.closest('[data-forge-filter]')
+      if (!btn) return
+      forgeFilter = btn.dataset.forgeFilter || ''
+      el.forgeFilterBar.querySelectorAll('[data-forge-filter]').forEach(b => {
+        b.classList.toggle('mode-pill--active', (b.dataset.forgeFilter || '') === forgeFilter)
+      })
+      renderForge()
+    })
+  }
+
+  if (el.forgeWatchBtn) {
+    el.forgeWatchBtn.addEventListener('click', async () => {
+      const watching = Boolean(forgeData.watcher && forgeData.watcher.watching)
+      try {
+        if (watching) {
+          const out = await api.forgeWatch({ action: 'stop' })
+          toast(out.ok ? `Saved routine (${out.captured_steps || 0} steps)` : (out.error || 'Watch stopped'))
+        } else {
+          const name = (el.forgeWatchName && el.forgeWatchName.value.trim()) || 'custom_routine'
+          await api.forgeWatch({ action: 'start', name, trigger: name })
+          toast(`Watch & Learn started: ${name}`)
+        }
+        await refresh()
+      } catch (err) { toast(err.message || 'Watch & Learn failed') }
+    })
+  }
+
+  if (el.forgeGrid) {
+    el.forgeGrid.addEventListener('click', async e => {
+      const runBtn = e.target.closest('[data-forge-run]')
+      if (runBtn) {
+        const id = runBtn.dataset.forgeRun
+        try {
+          const out = await api.forgeRun({ id })
+          toast(out.error ? out.error : (out.summary || `Ran ${id}`))
+          if (out.status === 'rendered') ctx.switchView('studio')
+          await refresh()
+        } catch (err) { toast(err.message || 'Forge run failed') }
+        return
+      }
+      const rbBtn = e.target.closest('[data-forge-rb]')
+      if (rbBtn) {
+        const id = rbBtn.dataset.forgeRb
+        try { await api.forgeRollback(id); toast(`Rolled back ${id}`); await refresh() }
+        catch (err) { toast(err.message || 'Rollback failed') }
+        return
+      }
+      const delBtn = e.target.closest('[data-forge-del]')
+      if (delBtn) {
+        const id = delBtn.dataset.forgeDel
+        try { await api.forgeDelete(id); toast(`Pruned ${id}`); await refresh() }
+        catch (err) { toast(err.message || 'Prune failed') }
+      }
+    })
+  }
 
   return { render, refresh }
 }

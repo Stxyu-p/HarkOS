@@ -378,6 +378,10 @@ export function createSettingsView(ctx) {
       ]) +
       toggleRow('tool_earcon', 'Tool Start Blip', 'Subtle acoustic earcon when a tool starts running.', s.tool_earcon !== false) +
       toggleRow('adaptive_endpointing', 'Noise-Adaptive Pauses', 'Extend silence threshold in noisy rooms.', s.adaptive_endpointing !== false) +
+      toggleRow('deep_think_voice', 'Deep Think Voice Mode', 'Use gemini-3.8-live-extended-thinking without overwriting your base voice model.', s.deep_think_voice === true) +
+      selectRow('visual_widgets_mode', 'Visual Widgets', 'When Studio pops out sandboxed SVG visual cards.', s.visual_widgets_mode || 'on_demand', [
+        { id: 'off', label: 'Off' }, { id: 'on_demand', label: 'On-Demand' }, { id: 'smart_auto', label: 'Smart Auto' }
+      ]) +
       toggleRow('google_search', 'Quick Facts Grounding', 'Fast grounded search without full mission delegation.', s.google_search !== false) +
       toggleRow('tool_queue', 'Queue Tool Calls', 'Run overlapping tool calls sequentially in order.', s.tool_queue !== false) +
       `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Tool Queue Depth</span></div>` +

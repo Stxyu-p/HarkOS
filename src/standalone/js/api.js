@@ -85,6 +85,12 @@ export const api = {
   orbDrop: payload => rest('/orb/drop', { method: 'POST', body: payload }),
   orbPointAsk: (prompt = '') => rest('/orb/point_ask', { method: 'POST', body: prompt ? { prompt } : {} }),
   orbOverlayToggle: enabled => rest('/orb/overlay/toggle', { method: 'POST', body: typeof enabled === 'boolean' ? { enabled } : {} }),
+  forgeList: (kind = '') => rest('/forge' + (kind ? `?kind=${encodeURIComponent(kind)}` : '')),
+  forgeRun: payload => rest('/forge/run', { method: 'POST', body: payload }),
+  forgeCreate: payload => rest('/forge/create', { method: 'POST', body: payload }),
+  forgeRollback: (id, version) => rest(`/forge/${encodeURIComponent(id)}/rollback`, { method: 'POST', body: version != null ? { version } : {} }),
+  forgeDelete: id => rest(`/forge/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  forgeWatch: payload => rest('/forge/watch', { method: 'POST', body: payload }),
   commands: since => rest(`/commands?since=${Number(since) || 0}`),
   progress: since => rest(`/progress?since=${Number(since) || 0}`)
 }

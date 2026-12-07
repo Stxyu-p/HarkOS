@@ -200,6 +200,9 @@
                 </div>
               </div>
 
+              <!-- Wave 2: Sandboxed Visual Widget Pop-Out Card (sandbox="" + strict CSP) -->
+              <div class="widget-card hidden" id="studioWidgetCard" role="region" aria-label="Visual Widget"></div>
+
               <div class="quick-prompts" id="quickPrompts" aria-label="Quick starter prompts">
                 <button type="button" class="prompt-chip" data-prompt="ช่วยดูหน้าจอตอนนี้แล้วสรุปให้หน่อยว่ากำลังทำอะไรอยู่">ดูหน้าจอแล้วสรุป</button>
                 <button type="button" class="prompt-chip" data-prompt="ช่วยค้นข่าวเทคโนโลยีและ AI ล่าสุดวันนี้แบบสั้นๆ">เช็กข่าว AI วันนี้</button>
@@ -409,6 +412,24 @@
                 <span class="pool-stat__label">MCP</span>
                 <span class="pool-stat__val mono" id="poolMemory">—</span>
               </div>
+            </div>
+
+            <div class="section-block">
+              <h2 class="section-title">Unified Forge Workshop</h2>
+              <div class="forge-bar">
+                <div class="forge-filters" id="forgeFilterBar">
+                  <button type="button" class="mode-pill mode-pill--active" data-forge-filter="">All</button>
+                  <button type="button" class="mode-pill" data-forge-filter="widget">Widgets</button>
+                  <button type="button" class="mode-pill" data-forge-filter="routine">Routines</button>
+                  <button type="button" class="mode-pill" data-forge-filter="adapter">Adapters</button>
+                  <button type="button" class="mode-pill" data-forge-filter="script">Scripts</button>
+                </div>
+                <div class="forge-watch" id="forgeWatchBar">
+                  <input type="text" class="field-input field-input--sm" id="forgeWatchName" placeholder="Routine name (Watch &amp; Learn)…" />
+                  <button type="button" class="btn btn--sm btn--primary" id="forgeWatchBtn">Watch &amp; Learn</button>
+                </div>
+              </div>
+              <div class="card-grid" id="forgeGrid"></div>
             </div>
 
             <div class="section-block">
