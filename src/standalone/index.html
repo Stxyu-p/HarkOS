@@ -120,6 +120,7 @@
         <div class="topbar__left">
           <span class="topbar__heading" id="topbarHeading">Studio</span>
           <span class="topbar__meta mono" id="topbarMeta">Connecting…</span>
+          <button type="button" class="btn btn--ghost btn--sm hidden" id="setupOpenBtn">Finish setup</button>
           <button type="button" class="ambient-pill ambient-pill--topbar" id="ambientPill" title="Live desktop context (click to refresh)">
             <span class="ambient-pill__dot"></span>
             <span id="ambientWindow">Desktop idle</span>
@@ -496,6 +497,49 @@
         </div>
       </section>
     </main>
+  </div>
+
+
+  <!-- First-run setup. API keys are sent only to the local backend and stored by the OS credential manager. -->
+  <div class="setup-backdrop hidden" id="setupModal" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+    <section class="setup-dialog">
+      <div class="setup-dialog__eyebrow mono">HARK · FIRST RUN</div>
+      <h1 class="setup-dialog__title" id="setupTitle">Let's get HARK ready.</h1>
+      <p class="setup-dialog__lead">Connect a Gemini Live key, check the connection, then start talking. Your key stays on this device.</p>
+
+      <div class="setup-step">
+        <div class="setup-step__number">01</div>
+        <div class="setup-step__body">
+          <strong>Get a Gemini API key</strong>
+          <p>Create a key in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. HARK never asks you to paste it into a config file.</p>
+        </div>
+      </div>
+
+      <form class="setup-key-form" id="setupKeyForm">
+        <label class="setup-key-form__label" for="setupApiKey">Gemini Live API key</label>
+        <input class="field-input mono" id="setupApiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste your API key" />
+        <div class="setup-key-form__hint" id="setupStoreHint">The key is stored in your operating system's credential manager, not in HARK config or browser storage.</div>
+        <button class="btn btn--primary" id="setupSaveBtn" type="submit">Save securely</button>
+      </form>
+
+      <div class="setup-fallback hidden" id="setupFallback" role="note">
+        <strong>Secure credential storage isn't available yet.</strong>
+        <p id="setupFallbackReason">HARK will not save your key as plain text. Install the optional keyring support and use an OS-managed keychain, or configure an existing environment variable / key pool.</p>
+        <p class="mono setup-fallback__command">python -m pip install -r requirements-standalone.txt</p>
+        <a href="https://github.com/Stxyu-p/hark/blob/master/docs/FIRST_RUN_SETUP.md" target="_blank" rel="noopener noreferrer">Setup guide</a>
+      </div>
+
+      <div class="setup-privacy">
+        <strong>Know what stays local and what leaves</strong>
+        <p>Your key is held by the OS credential manager. Voice audio and the context you enable (including screen captures when Vision is used) are sent to Google Gemini for processing. HARK's local settings and runtime data stay in its user-data directory. Other local tools act under the permissions you grant.</p>
+      </div>
+
+      <div class="setup-dialog__status" id="setupStatus" role="status" aria-live="polite">Waiting for setup.</div>
+      <div class="setup-dialog__actions">
+        <button type="button" class="btn btn--ghost btn--sm" id="setupLaterBtn">Set up later</button>
+        <button type="button" class="btn btn--sm" id="setupTestBtn">Test connection</button>
+      </div>
+    </section>
   </div>
 
   <!-- Command Palette (Ctrl+K) -->

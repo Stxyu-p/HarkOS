@@ -11,6 +11,7 @@ import { createActivityView } from './views/activity.js'
 import { createDictateView } from './views/dictate.js'
 import { createPluginsView } from './views/plugins.js'
 import { createSettingsView } from './views/settings.js'
+import { createSetupWizard } from './setup.js'
 import { createStudioView } from './views/studio.js'
 
 export function bootApp(deps = {}) {
@@ -187,6 +188,7 @@ export function bootApp(deps = {}) {
       return
     }
     const st = state.status
+    setup.refresh(st)
     if (st.orb_skin) state.orbSkin = st.orb_skin
     else if (st.settings && st.settings.orb_skin) state.orbSkin = st.settings.orb_skin
     if (Array.isArray(st.approvals_pending)) state.approvals = normalizeApprovals(st.approvals_pending)
@@ -278,6 +280,7 @@ export function bootApp(deps = {}) {
   const activity = createActivityView(ctx)
   const plugins = createPluginsView(ctx)
   const settings = createSettingsView(ctx)
+  const setup = createSetupWizard({ onConfigured: loadStatus })
   createCmdk(ctx)
 
   const stream = createEventStream({
