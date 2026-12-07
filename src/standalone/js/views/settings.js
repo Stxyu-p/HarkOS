@@ -331,7 +331,7 @@ export function createSettingsView(ctx) {
       selectRow('brain_mode', 'Thinker Brain Mode', 'Route heavy reasoning & missions through Hermes, 9router, Direct Key, or Gemini Pool.', mode, BRAIN_MODES) +
       textRow('brain_base_url', 'Base URL (OpenAI-Compatible)', 'e.g. http://127.0.0.1:20128/v1 or https://openrouter.ai/api/v1', s.brain_base_url, 'http://127.0.0.1:20128/v1') +
       textRow('brain_model', 'Model ID', 'Leave blank for provider default.', s.brain_model, 'e.g. gpt-5.4 / claude-sonnet-4-6 / gemini-3.5-flash-lite') +
-      textRow('brain_api_key', 'API Key (Optional)', 'Stored locally in ~/.hark/config.json; or reference an env var below.', s.brain_api_key, 'sk-…', 'password') +
+      textRow('brain_api_key', 'API Key (Optional)', 'Saved in this HARK profile's local config; settings exports omit it. Use an environment variable to avoid storing a raw key here.', s.brain_api_key, 'sk-…', 'password') +
       textRow('brain_api_key_env', 'API Key Env Var', 'Preferred over raw key (e.g. OPENAI_API_KEY, ROUTER_API_KEY).', s.brain_api_key_env, 'OPENAI_API_KEY') +
       `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Connection Check</span><span class="setting-row__hint">Verify endpoint reachability and model response.</span></div>` +
       `<div class="inline-badges">${testBadge}<button type="button" class="btn btn--primary btn--sm" id="brainTestBtn">Test Connection</button></div></div>` +
@@ -400,7 +400,7 @@ export function createSettingsView(ctx) {
         { id: 'workspace', label: 'Workspace Directory' },
         { id: 'user_home', label: 'User Home (Default Read)' }
       ]) +
-      textRow('project_root', 'Project Root Folder', 'Default workspace for Tier 2 file edits and grep.', s.project_root, 'C:\\Users\\…\\Workspace') +
+      textRow('project_root', 'Project Root Folder', 'Choose the folder HARK should use for scoped file reads, searches, and approved edits.', s.project_root, 'Absolute folder path on this device') +
       toggleRow('file_tools', 'Read & Search Files', 'Enable fs_list, fs_find, fs_read (.docx/.pdf), fs_grep.', s.file_tools !== false) +
       toggleRow('file_edits', 'Propose Guarded File Edits', 'Creates .bak snapshots before modifying files.', s.file_edits !== false) +
       toggleRow('screen_look', 'Smart Lazy Vision', 'Capture compressed screen context when needed.', s.screen_look === true) +

@@ -1,8 +1,8 @@
 """Host adapter for hark: seamless Standalone mode + Native Hermes Bridge.
 
 Automatically detects whether Hermes (``hermes_cli`` / ``hermes_constants``) is loaded in
-this process, or switches to lightweight Standalone mode (``~/.hark/config.json`` + 10-key
-pool) when Hermes is absent or ``HARK_STANDALONE=1`` is set.
+this process, or switches to lightweight Standalone mode with an OS-native per-user data
+root when Hermes is absent or ``HARK_STANDALONE=1`` is set. See ``docs/USER_DATA_PATHS.md``.
 """
 
 from __future__ import annotations
@@ -36,8 +36,8 @@ def mode() -> str:
 
 def home_dir() -> Path:
     if is_standalone():
-        raw = os.environ.get("HARK_HOME", "").strip()
-        return Path(raw).expanduser() if raw else Path.home() / ".hark"
+        from hark_paths import resolve_user_paths
+        return resolve_user_paths().root
     from hermes_constants import get_hermes_home
     return Path(get_hermes_home())
 

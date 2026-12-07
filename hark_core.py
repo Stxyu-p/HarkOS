@@ -1230,7 +1230,7 @@ def _run(argv: list[str], cwd: Optional[str] = None) -> str:
     if not shutil.which(argv[0]):
         return f"{argv[0]} is not available on this machine."
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=8, cwd=cwd, stdin=subprocess.DEVNULL,
-                          env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
+                          env={"PATH": os.environ.get("PATH", os.defpath),
                                "LC_ALL": "C", "LANG": "C"})
     return _clip((proc.stdout or proc.stderr or "").strip(), 3000)
 

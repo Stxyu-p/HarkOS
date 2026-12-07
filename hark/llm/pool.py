@@ -1,7 +1,7 @@
 """Multi-endpoint Gemini API key pool with grounding cooldown, Decisions API, and Embeddings.
 
-Loads keys from ``~/.config/gemini-api/keys.json`` (or ``HARK_KEYS_PATH``) plus optional
-fallback. Tracks per-(key, model, scope) cooldowns and a pool-wide ``grounding_disabled_until``
+Loads keys from the HARK user-data directory's ``keys.json`` (or ``HARK_KEYS_PATH``) plus optional
+fallback. An existing legacy ``~/.config/gemini-api/keys.json`` is read when no new file exists. Tracks per-(key, model, scope) cooldowns and a pool-wide ``grounding_disabled_until``
 circuit breaker so search grounding 429s never waste dozens of requests.
 """
 
@@ -15,6 +15,8 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Mapping, Optional, Sequence
+
+from hark_paths import default_api_keys_path
 import urllib.error
 import urllib.request
 
@@ -37,8 +39,7 @@ def _fingerprint(key: str) -> str:
 
 
 def _default_pool_path() -> Path:
-    raw = os.environ.get("HARK_KEYS_PATH", "").strip()
-    return Path(raw).expanduser() if raw else (Path.home() / ".config" / "gemini-api" / "keys.json")
+    return default_api_keys_path()
 
 
 def load_pool_keys(fallback_key: str = "", pool_path: Optional[Path] = None) -> list[str]:
