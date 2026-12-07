@@ -79,6 +79,7 @@ def test_ensure_project_retries_after_project_creation_failure(monkeypatch):
     assert hark_memory.ensure_project("workspace") is False
     assert hark_memory.ensure_project("workspace") is True
     assert attempts["project"] == 2
+    assert ("agent", "add", "hark-agent") in core.calls
     assert ("member", "add", "workspace", "hark-agent") in core.calls
 
 
