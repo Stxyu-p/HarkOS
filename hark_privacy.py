@@ -28,7 +28,7 @@ def sanitize_event_log(path: Path) -> int:
     try:
         original = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return 0
+        raise
     clean_lines: list[str] = []
     removed = 0
     for line in original:
@@ -65,7 +65,7 @@ def sanitize_event_log(path: Path) -> int:
                 os.unlink(temp_name)
             except OSError:
                 pass
-        return 0
+        raise
 
 
 def _regular_files(files: Iterable[tuple[str, Path]]) -> list[tuple[str, Path, int]]:

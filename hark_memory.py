@@ -362,6 +362,8 @@ def journal_state(limit: int = 6) -> dict[str, Any]:
     if not settings.get("call_journal", True):
         return {"window_minutes": 0, "running": [], "finished": []}
     path = core._home() / "hark" / "events.jsonl"
+    if path.is_symlink():
+        return {"window_minutes": window, "running": [], "finished": []}
     from hark_privacy import sanitize_event_log
     sanitize_event_log(path)
     if not path.exists():

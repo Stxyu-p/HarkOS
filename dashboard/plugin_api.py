@@ -235,14 +235,20 @@ def _privacy_activity_files(core):
 async def get_privacy_data() -> dict[str, Any]:
     from hark_privacy import activity_manifest, sanitize_event_log
     files = _privacy_activity_files(_core())
-    sanitize_event_log(files[0][1])
+    try:
+        sanitize_event_log(files[0][1])
+    except OSError:
+        raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
     return {"ok": True, "files": activity_manifest(files), "notice": "MemCore journal copies and Hermes conversation history are managed separately."}
 
 @router.get("/privacy/export")
 async def get_privacy_export() -> StreamingResponse:
     from hark_privacy import export_activity, sanitize_event_log
     files = _privacy_activity_files(_core())
-    sanitize_event_log(files[0][1])
+    try:
+        sanitize_event_log(files[0][1])
+    except OSError:
+        raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
     try:
         payload = export_activity(files)
     except ValueError as exc:

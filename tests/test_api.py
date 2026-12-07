@@ -199,3 +199,16 @@ def test_privacy_clear_deletes_only_hark_activity_files(home):
     assert not events.exists()
     assert not continuity.exists()
     assert config.read_text(encoding="utf-8") == "keep: true\n"
+
+
+def test_privacy_export_fails_closed_when_legacy_log_cannot_be_sanitized(home, monkeypatch):
+    import hark_privacy
+
+    (home.path / "hark").mkdir(exist_ok=True)
+    (home.path / "hark" / "events.jsonl").write_text('{"args":"private"}\\n', encoding="utf-8")
+    def fail_sanitize(_path):
+        raise PermissionError("cannot rewrite legacy log")
+    monkeypatch.setattr(hark_privacy, "sanitize_event_log", fail_sanitize)
+    response = _client().get("/api/plugins/hark/privacy/export")
+    assert response.status_code == 503
+    assert b"private" not in response.content
