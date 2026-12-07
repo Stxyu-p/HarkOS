@@ -208,7 +208,14 @@ def memcore_agent_name() -> str:
     if raw:
         return raw
     name = str(_memcore_plugin_settings().get("agent_name") or "").strip()
-    return name or "hermes"
+    if name:
+        return name
+    try:
+        if _core()._host().is_standalone():
+            return "hark"
+    except Exception:
+        pass
+    return "hermes"
 
 
 def memcore_store_path() -> str:
@@ -424,6 +431,7 @@ def journal_note(payload: dict[str, Any]) -> dict[str, Any]:
     failed = memcore_error(done)
     if failed:
         return {"status": "refused", "detail": core._clip(failed, 200)}
+    clear_memcore_cache()
     return {"status": "saved"}
 
 
