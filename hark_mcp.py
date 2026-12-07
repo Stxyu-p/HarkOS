@@ -77,10 +77,12 @@ class _McpStdioSession:
         self._reader: Optional[threading.Thread] = None
         self._next_id = 2
         self._initialized = False
+        self._closed = False
 
     @property
     def is_alive(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        # An unstarted session is reusable; an explicitly closed one is not.
+        return not self._closed and (self._proc is None or self._proc.poll() is None)
 
     def _read_stdout(self) -> None:
         proc = self._proc
@@ -146,6 +148,7 @@ class _McpStdioSession:
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", errors="replace", bufsize=1, env=env, **kwargs,
         )
+        self._closed = False
         self._reader = threading.Thread(target=self._read_stdout, name="hark-mcp-stdout", daemon=True)
         self._reader.start()
         init_id = 1
@@ -187,6 +190,7 @@ class _McpStdioSession:
         proc = self._proc
         if proc is None:
             self._initialized = False
+            self._closed = True
             return
         try:
             if proc.poll() is None and self._initialized and proc.stdin is not None:
@@ -224,6 +228,7 @@ class _McpStdioSession:
                     pass
             self._proc = None
             self._initialized = False
+            self._closed = True
             self._reader = None
 
 
