@@ -300,6 +300,12 @@ class ToolPipeline:
             try:
                 if (vres := verify_hook(call_args, result, call_ctx)) is not None:
                     result = {**result, "verification": vres}
+                    # A failed postcondition is a failed tool call, not a successful
+                    # action with an informational warning. Propagate it to callers
+                    # and the progress bus so missions cannot report false success.
+                    if isinstance(vres, dict) and vres.get("ok") is False and not result.get("error"):
+                        result["error"] = str(vres.get("error") or "Post-action verification failed.")
+                        result["code"] = "verification_failed"
             except Exception as exc:
                 result = {**result, "verification": {"ok": False, "error": str(exc)}}
 
