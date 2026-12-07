@@ -2216,6 +2216,7 @@ def v3_evolve(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
                 new_text=new_text,
                 test_cmd=test_cmd,
                 approval_queue=core.APPROVAL_QUEUE,
+                cwd=Path(core.__file__).resolve().parent,
             )
             if rec.get("approval_id"):
                 qitem = core.APPROVAL_QUEUE.get(rec["approval_id"])
