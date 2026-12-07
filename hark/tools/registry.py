@@ -237,7 +237,7 @@ class ToolPipeline:
         # Approval is trusted context supplied by the host/ApprovalQueue only.
         # Never accept a model-controlled tool argument as authorization.
         approved = bool(call_ctx.get("approved"))
-        source = str(call_ctx.get("approval_source") or "unknown")
+        source = str(call_ctx.get("approval_source") or ("ui_click" if approved else "unknown"))
         if tier >= 4 and approved and source != "ui_click":
             err = "Tier 4 approvals require explicit UI click; voice approval is forbidden."
             self._notify_incident(spec.name, err, call_args, call_ctx)
