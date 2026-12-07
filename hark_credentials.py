@@ -78,8 +78,6 @@ def set_gemini_live_api_key(value: Any) -> None:
         stored = keyring.get_password(SERVICE_NAME, ACCOUNT_NAME)
         if stored != secret:
             raise CredentialStoreUnavailable("The OS credential manager did not verify the saved key.")
-    except ValueError:
-        raise
     except CredentialStoreUnavailable:
         raise
     except Exception:
