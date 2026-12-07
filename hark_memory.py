@@ -152,6 +152,187 @@ def memory_state() -> dict[str, Any]:
     }
 
 
+def _inventory_artifact(path: Path, label: str) -> dict[str, Any]:
+    """Metadata only: never read local memory or continuity contents for the inventory."""
+    item: dict[str, Any] = {"name": label, "present": False, "size_bytes": None}
+    try:
+        if path.is_symlink():
+            item["blocked_symlink"] = True
+            return item
+        if path.is_file():
+            item["present"] = True
+            item["size_bytes"] = path.stat().st_size
+    except OSError:
+        item["unreadable"] = True
+    return item
+
+
+def _inventory_status(artifacts: list[dict[str, Any]]) -> str:
+    if any(item.get("blocked_symlink") for item in artifacts):
+        return "blocked_symlink"
+    if any(item.get("unreadable") for item in artifacts):
+        return "unreadable"
+    return "present" if any(item["present"] for item in artifacts) else "not_found"
+
+
+def memory_inventory() -> dict[str, Any]:
+    """Read-only inventory of memory stores and only the capabilities HARK can verify."""
+    core = _core()
+    settings = core.load_settings()
+    home = Path(core._home())
+    provider = str(core.effective_memory_provider() or "native").strip().lower()
+    call_journal = settings.get("call_journal", True) is not False
+    _ensure_pkg_path()
+    from hark.agent.continuity import DEFAULT_MAX_DIGESTS
+
+    native_artifacts = [
+        _inventory_artifact(home / "memories" / "MEMORY.md", "memories/MEMORY.md"),
+        _inventory_artifact(home / "memories" / "USER.md", "memories/USER.md"),
+    ]
+    native_present = any(item["present"] for item in native_artifacts)
+    stores: list[dict[str, Any]] = [{
+        "id": "hermes-native",
+        "name": "Hermes Native Memory",
+        "provider": "native",
+        "owner": "Hermes profile",
+        "status": _inventory_status(native_artifacts),
+        "storage": "Profile memory files",
+        "artifacts": native_artifacts,
+        "role": "Additive profile memory; it may remain active alongside an external provider.",
+        "provider_capabilities": ["add", "patch", "remove"],
+        "hark_capabilities": {
+            "read": native_present,
+            "write": False,
+            "remove": False,
+            "export": False,
+            "delete": False,
+        },
+        "notes": "Native memory management is owned by Hermes. HARK does not expose its add/patch/remove controls yet.",
+    }]
+
+    continuity_path = _continuity_store_path()
+    continuity_artifacts = [_inventory_artifact(continuity_path, "sessions.jsonl")]
+    continuity_status = _inventory_status(continuity_artifacts)
+    continuity_safe = continuity_status not in {"blocked_symlink", "unreadable"}
+    stores.append({
+        "id": "hark-continuity",
+        "name": "HARK Call Continuity",
+        "provider": "hark",
+        "owner": "HARK profile",
+        "status": continuity_status,
+        "storage": "Profile-local sessions.jsonl",
+        "artifacts": continuity_artifacts,
+        "retention": {
+            "policy": "max_items",
+            "max_items": DEFAULT_MAX_DIGESTS,
+            "expires_after_days": None,
+        },
+        "hark_capabilities": {
+            "read": continuity_status == "present",
+            "write": call_journal and continuity_safe,
+            "export": continuity_safe,
+            "delete": continuity_safe,
+        },
+        "notes": f"Count-bounded to {DEFAULT_MAX_DIGESTS} digests; no age-based expiration. Clearing local activity does not remove MemCore journal copies.",
+    })
+
+    events_path = home / "hark" / "events.jsonl"
+    event_artifacts = [_inventory_artifact(events_path, "hark/events.jsonl")]
+    event_status = _inventory_status(event_artifacts)
+    events_safe = event_status not in {"blocked_symlink", "unreadable"}
+    stores.append({
+        "id": "hark-events",
+        "name": "HARK Activity Metadata",
+        "provider": "hark",
+        "owner": "HARK profile",
+        "status": event_status,
+        "storage": "Profile-local hark/events.jsonl",
+        "artifacts": event_artifacts,
+        "hark_capabilities": {
+            "read": event_status == "present",
+            "write": events_safe,
+            "export": events_safe,
+            "delete": events_safe,
+        },
+        "notes": "Operational metadata only; event payloads and tool arguments are discarded.",
+    })
+
+    memcore_available = bool(shutil.which("memcore"))
+    if provider == "memcore" or memcore_available or call_journal:
+        stores.append({
+            "id": "memcore",
+            "name": "MemCore",
+            "provider": "memcore",
+            "owner": "MemCore store and project membership",
+            "status": "cli_available" if memcore_available else "cli_missing",
+            "storage": "MemCore-managed database",
+            "namespaces": {
+                "memory_project": str(settings.get("memory_project") or "default"),
+                "journal_project": str(settings.get("journal_project") or "hark"),
+            },
+            "provider_capabilities": ["search", "remember", "supersede", "reject"],
+            "engine_capabilities": ["disable", "restore", "maintenance_gc"],
+            "hark_capabilities": {
+                "search": memcore_available,
+                "remember": memcore_available and provider == "memcore",
+                "journal_write": memcore_available and call_journal,
+                "export": False,
+                "delete": False,
+                "lifecycle_management": False,
+            },
+            "notes": "MemCore lifecycle operations are provider-governed. HARK does not yet expose them as management actions.",
+        })
+
+    if provider not in {"native", "builtin", "default", "none", "off", "memcore"}:
+        stores.append({
+            "id": f"external-provider:{provider}",
+            "name": f"{provider} Memory Provider",
+            "provider": provider,
+            "owner": f"{provider} provider / Hermes profile",
+            "status": "configured",
+            "storage": "Provider-managed; location not inspected",
+            "artifacts": [],
+            "provider_capabilities": "unknown",
+            "hark_capabilities": {
+                "read": "delegated",
+                "write": False,
+                "forget": False,
+                "delete": False,
+                "export": False,
+            },
+            "notes": "HARK delegates provider-specific memory work to Hermes. Provider mutation capabilities have not been introspected.",
+        })
+
+    standalone = bool(core._host().is_standalone())
+    stores.append({
+        "id": "hermes-conversations",
+        "name": "Hermes Conversation History",
+        "provider": "hermes-session-db",
+        "owner": "Hermes profile",
+        "status": "unavailable_standalone" if standalone else "managed_externally",
+        "storage": "Hermes SessionDB",
+        "artifacts": [],
+        "hark_capabilities": {
+            "search": not standalone,
+            "read": not standalone,
+            "export": False,
+            "delete": False,
+        },
+        "notes": (
+            "Unavailable in Standalone mode; Hermes SessionDB is only accessible when hosted by Hermes."
+            if standalone else
+            "HARK can search/read through Hermes session APIs; export and deletion remain Hermes-managed."
+        ),
+    })
+
+    return {
+        "schema_version": 1,
+        "effective_provider": provider,
+        "stores": stores,
+        "notice": "Read-only inventory. Capabilities describe verified HARK access separately from provider capabilities; no data was changed.",
+    }
+
+
 def recall_memory(query: str) -> dict[str, Any]:
     core = _core()
     query = str(query or "").strip()[:500]

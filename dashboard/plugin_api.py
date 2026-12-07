@@ -337,6 +337,12 @@ async def get_memory() -> dict[str, Any]:
     return await asyncio.to_thread(_core().memory_state)
 
 
+@router.get("/memory/inventory")
+async def get_memory_inventory() -> dict[str, Any]:
+    """Read-only ownership/capability inventory; never reads memory contents."""
+    return await asyncio.to_thread(_core().memory_inventory)
+
+
 @router.post("/settings")
 async def post_settings(body: dict[str, Any]) -> dict[str, Any]:
     """Change any writable setting from the call screen, through Hermes' own config writer."""
