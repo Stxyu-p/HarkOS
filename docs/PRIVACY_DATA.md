@@ -13,7 +13,8 @@ one-way: removed content cannot be recovered from the event log.
 
 Call Continuity is separate from durable memory. The existing **Call Continuity
 Journal** setting controls whether HARK writes future call summaries and injects
-recent digests into new sessions.
+recent digests into new sessions. When the MemCore CLI is available, HARK also writes a copy
+of the call note to the configured MemCore journal project.
 
 ## Export and deletion
 

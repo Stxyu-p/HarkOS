@@ -429,7 +429,7 @@ export function createSettingsView(ctx) {
       `<div class="setting-card">` +
       selectRow('memory_provider', 'Memory Provider', 'Active durable cross-session memory backend.', mem.choice || s.memory_provider || 'auto', opts) +
       textRow('memory_project', 'Memory Project', 'Project namespace for recalled memories.', s.memory_project || 'default', 'default') +
-      toggleRow('call_journal', 'Call Continuity Journal', 'Store local call summaries and inject recent digests into new sessions. Disable to stop future journal writes.', s.call_journal !== false) +
+      toggleRow('call_journal', 'Call Continuity Journal', 'Store local call summaries, inject recent digests, and write notes to the MemCore journal project when available. Disable to stop future journal writes.', s.call_journal !== false) +
       textRow('journal_project', 'Journal Namespace', 'Kept separate from durable long-term facts.', s.journal_project || 'hark', 'hark') +
       `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Continuity Window (Minutes)</span></div>` +
       `<input type="number" class="field-input field-input--num mono" data-setting="journal_window_minutes" min="1" max="120" value="${esc(Number(s.journal_window_minutes) || 10)}" /></div>` +
