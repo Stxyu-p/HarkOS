@@ -59,6 +59,11 @@ def _atomic_write(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:10]}.tmp")
     try:
+        try:
+            tmp.touch(mode=0o600, exist_ok=False)
+            tmp.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
         with tmp.open("wb") as handle:
             handle.write(payload)
             handle.flush()
@@ -90,6 +95,11 @@ class MissionSnapshot:
         self.mission_id = mission_id
         self.dir = (Path(snapshot_root) if snapshot_root else _default_snapshot_root()) / mission_id
         self.manifest_path = self.dir / "manifest.json"
+        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self.dir.chmod(stat.S_IRWXU)
+        except OSError:
+            pass
         self._lock = threading.Lock()
         self._entries: dict[str, dict[str, Any]] = {}
         self.load_error = ""
@@ -203,6 +213,16 @@ class MissionSnapshot:
         if changed:
             # The write-ahead entry should already exist. This also keeps direct callers safe.
             self.prepare_pre_state(pre_state)
+        else:
+            # A successful no-op must not leave a deletion/restoration claim behind:
+            # otherwise rollback could affect a file created later by unrelated work.
+            key = str(p.resolve())
+            with self._lock:
+                if key in self._entries:
+                    candidate = dict(self._entries)
+                    candidate.pop(key, None)
+                    self._write_manifest_locked(candidate)
+                    self._entries = candidate
         return changed
 
     @property
@@ -211,7 +231,7 @@ class MissionSnapshot:
             return list(self._entries.keys())
 
     def rollback(self) -> dict[str, Any]:
-        """Verify every backup first, then restore all entries or none."""
+        """Verify every backup before beginning restoration; report any restore failures."""
         reverted, deleted, errors = [], [], []
         with self._lock:
             if self.load_error:
@@ -324,6 +344,7 @@ class MissionJournal:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=FULL")
                 conn.execute("PRAGMA busy_timeout=10000")
+                self._secure_files()
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS missions ("
                     "mission_id TEXT PRIMARY KEY, created_at REAL NOT NULL, "
@@ -337,6 +358,14 @@ class MissionJournal:
             self.path.chmod(stat.S_IRUSR | stat.S_IWUSR)
         except OSError:
             pass
+
+    def _secure_files(self) -> None:
+        for candidate in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+            try:
+                if candidate.exists():
+                    candidate.chmod(stat.S_IRUSR | stat.S_IWUSR)
+            except OSError:
+                pass
 
     @staticmethod
     def _payload(rec: MissionRecord) -> dict[str, Any]:
@@ -362,6 +391,7 @@ class MissionJournal:
             try:
                 conn.execute("PRAGMA synchronous=FULL")
                 conn.execute("PRAGMA busy_timeout=10000")
+                self._secure_files()
                 with conn:
                     conn.execute(
                         "INSERT INTO missions(mission_id, created_at, updated_at, state, payload) "
