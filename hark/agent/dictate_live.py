@@ -78,6 +78,9 @@ def compute_pcm16_rms(pcm_bytes: bytes) -> float:
     return max(0.0, min(1.0, rms * 4.5))
 
 
+pcm16_rms = compute_pcm16_rms
+
+
 def pcm_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = _SAMPLE_RATE) -> bytes:
     """Wrap raw 16-bit mono PCM bytes into a valid RIFF WAV payload."""
     buf = io.BytesIO()

@@ -41,12 +41,18 @@ export function createDictateView(ctx) {
     waveBars.push(bar)
   }
 
+  const rmsHistory = new Array(24).fill(0)
+
   function tickWave() {
     const active = state.dictate.recording
-    const t = performance.now() * 0.008
+    const rawRms = active ? Math.max(0, Math.min(1, Number(state.dictate.rms || 0))) : 0
+    rmsHistory.shift()
+    rmsHistory.push(rawRms)
     for (let i = 0; i < waveBars.length; i++) {
       const dist = Math.abs(i - 11.5) / 11.5
-      const h = active ? Math.max(5, Math.round(6 + (1 - dist * 0.55) * (12 + 12 * Math.abs(Math.sin(t + i * 0.55))))) : 5
+      const sample = rmsHistory[i] || 0
+      const level = active ? Math.max(0.08, sample) * (1 - dist * 0.35) : 0
+      const h = active ? Math.max(5, Math.round(5 + level * 26)) : 5
       waveBars[i].style.height = `${h}px`
     }
   }

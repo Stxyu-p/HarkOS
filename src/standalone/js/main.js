@@ -142,8 +142,20 @@ export function bootApp(deps = {}) {
   function ensureLiveMicMutedForDictate() {
     const snap = engine.snapshot()
     if (snap.phase === 'live' && !snap.muted) {
+      state.liveAutoDuckedByDictate = true
       engine.toggleMute()
-      toast('Live mic muted so Dictate does not collide')
+      toast('Live mic ducked for Dictate')
+    }
+  }
+
+  function restoreLiveMicAfterDictate() {
+    state.dictate.rms = 0
+    if (!state.liveAutoDuckedByDictate) return
+    state.liveAutoDuckedByDictate = false
+    const snap = engine.snapshot()
+    if (snap.phase === 'live' && snap.muted) {
+      engine.toggleMute()
+      toast('Live mic resumed')
     }
   }
 
@@ -346,7 +358,12 @@ export function bootApp(deps = {}) {
       state.progressLog.push(ev)
       if (state.progressLog.length > 60) state.progressLog.shift()
       if (ev && (ev.kind === 'dictate' || ev.scope === 'dictate')) {
+        if (ev.step === 'level') {
+          state.dictate.rms = Math.max(0, Math.min(1, Number((ev.meta && ev.meta.rms) || 0)))
+          return
+        }
         if (ev.step === 'recording') {
+          ensureLiveMicMutedForDictate()
           state.dictate.recording = true
           state.dictate.phase = 'recording'
           state.dictate.liveText = ''
@@ -358,12 +375,14 @@ export function bootApp(deps = {}) {
           dictate.render()
         } else if (ev.step === 'transcribing') {
           state.dictate.recording = false
+          state.dictate.rms = 0
           state.dictate.phase = 'transcribing'
           dictate.render()
         } else if (ev.step === 'done' || ev.step === 'error') {
           state.dictate.recording = false
           state.dictate.phase = ev.step
           state.dictate.liveText = ''
+          restoreLiveMicAfterDictate()
           dictate.refresh()
         }
         renderGlobalChrome()

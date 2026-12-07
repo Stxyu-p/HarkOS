@@ -116,7 +116,8 @@ export const state = {
   pointerX: 0,
   pointerY: 0,
   pendingPrompt: '',
-  ambient: { window: '', clipboard_chars: 0, active_missions: 0, mouse_yielded: false },
+  ambient: { window: '', clipboard_chars: 0, active_missions: 0, mouse_yielded: false, last_dictated_text: '' },
+  liveAutoDuckedByDictate: false,
   approvals: [],
   missions: [],
   trinity: null,
@@ -125,6 +126,7 @@ export const state = {
   dictate: {
     recording: false,
     mode: 'smart',
+    rms: 0,
     lastEntry: null,
     history: [],
     dictionary: { terms: [], phonetic_map: {}, aliases: {} }

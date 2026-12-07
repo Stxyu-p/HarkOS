@@ -440,7 +440,16 @@ async def get_progress(since: int = 0, limit: Optional[int] = None) -> dict[str,
 
 @router.get("/ambient")
 async def get_ambient() -> dict[str, Any]:
-    return {"ok": True, **await asyncio.to_thread(_core().ambient_state)}
+    core = _core()
+    amb = await asyncio.to_thread(core.ambient_state)
+    last_dictated = ""
+    try:
+        hist = await asyncio.to_thread(core.get_dictate_engine().search_history, "", None, 1)
+        if hist and isinstance(hist[0], dict):
+            last_dictated = str(hist[0].get("final_text") or "")[:300]
+    except Exception:
+        pass
+    return {"ok": True, **amb, "last_dictated_text": last_dictated}
 
 
 @router.get("/stream")
@@ -810,11 +819,15 @@ def _try_start_live_dictate(core: Any, eng: Any, resolved: str, hud: Any, hotkey
     )
     model_id = live_ladder[0]
     last_emit = [0.0]
+    last_level_emit = [0.0]
 
     def _on_update(confirmed: str, interim: str, level: float) -> None:
         if hud is not None:
             hud.update_partial(interim, confirmed_text=confirmed, level=level)
         now = time.monotonic()
+        if (now - last_level_emit[0]) >= 0.066:
+            last_level_emit[0] = now
+            core.PROGRESS_BUS.emit("dictate", "level", "", status="working", meta={"rms": round(float(level or 0.0), 3)})
         preview = " ".join(p for p in (confirmed, interim) if p).strip()
         if preview and (now - last_emit[0]) >= 0.25:
             last_emit[0] = now
