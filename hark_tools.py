@@ -1843,20 +1843,13 @@ def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[st
     return {"ok": actual == result["digest"], "digest_matches": actual == result["digest"]}
 
 
-def _files_tier(args: dict[str, Any], context: dict[str, Any]) -> int:
-    """Reads are automatic; writes use path scope and undo is always click-only."""
+def _files_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
+    """Reads are automatic; writes park via Step 5b with a diff preview; undo is click-only."""
     action = str(args.get("action") or "list").strip().lower()
-    if action in {"list", "find", "read", "grep"}:
+    if action in {"list", "find", "read", "grep", "write"}:
         return 0
     if action == "undo":
         return 4
-    if action == "write":
-        _ensure_hark_pkg()
-        from hark.tools.files import classify_write_tier
-        base = context.get("project_root") or context.get("workspace_root") or str(Path.cwd())
-        target = str(args.get("path") or "")
-        candidate = str(Path(target).expanduser() if Path(target).expanduser().is_absolute() else Path(base) / target)
-        return classify_write_tier(candidate, context)
     return 4
 
 
