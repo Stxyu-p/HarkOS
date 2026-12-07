@@ -2190,7 +2190,9 @@ def v3_evolve(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
     if action == "learn_term":
         spoken = str(args.get("spoken") or "").strip()
         canonical = str(args.get("canonical") or args.get("target") or "").strip()
-        explicit = bool(args.get("explicit_fix", True))
+        # Model-supplied tool calls are observations, not proof of a user correction.
+        # Only repeated corroborating observations may promote a mapping.
+        explicit = False
         if str(args.get("kind") or "term").strip().lower() == "alias":
             return evo.learn_alias(spoken, canonical, explicit_fix=explicit)
         return evo.learn_dictionary_term(spoken, canonical, explicit_fix=explicit)
@@ -2216,6 +2218,7 @@ def v3_evolve(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
                 new_text=new_text,
                 test_cmd=test_cmd,
                 approval_queue=core.APPROVAL_QUEUE,
+                cwd=Path(core.__file__).resolve().parent,
             )
             if rec.get("approval_id"):
                 qitem = core.APPROVAL_QUEUE.get(rec["approval_id"])
