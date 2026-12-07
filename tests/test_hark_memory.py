@@ -117,7 +117,7 @@ def test_remember_passes_explicit_agent(monkeypatch):
 
 
 def test_memcore_search_uses_explicit_store_binding(monkeypatch):
-    core = FakeCore(lambda *args: subprocess.CompletedProcess(args, 0, "result\\n", ""))
+    core = FakeCore(lambda *args: subprocess.CompletedProcess(args, 0, "result\n", ""))
     monkeypatch.setattr(hark_memory, "_core", lambda: core)
     monkeypatch.setenv("MEMCORE_AGENT", "hark-agent")
     monkeypatch.setenv("MEMCORE_DB", "~/isolated/memory.db")
