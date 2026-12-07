@@ -260,8 +260,7 @@ def _handle_hotkey_action(action: str, api_mod: Any) -> None:
     core = api_mod._core()
     core.PROGRESS_BUS.emit("command", action, "hotkey", meta=item)
     if action in ("toggle_dictate", "toggle_translate"):
-        default_mode = str(core.load_settings().get("dictate_default_mode") or "smart")
-        mode = "translate_en" if action == "toggle_translate" else default_mode
+        mode = "translate_en" if action == "toggle_translate" else None
         threading.Thread(
             target=api_mod._toggle_dictate_sync,
             args=(core, mode, True),
@@ -298,6 +297,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--open", action="store_true", help="Open the voice console in your default browser")
     parser.add_argument("--app", action="store_true", help="Launch in frameless Edge/Chrome Desktop App window")
     parser.add_argument("--overlay", action="store_true", help="Launch Floating Desktop Orb overlay on startup (default off)")
+    parser.add_argument("--dictate-only", action="store_true", help="Open directly in isolated Dictate (STT-only) mode")
     parser.add_argument("--hotkey", default=None, help="Override global call toggle hotkey (default from settings)")
     parser.add_argument("--mute-hotkey", default=None, help="Override global mute toggle hotkey (default from settings)")
     parser.add_argument("--dictate-hotkey", default=None, help="Override global Dictate toggle hotkey (default from settings)")
@@ -349,12 +349,13 @@ def main(argv: list[str] | None = None) -> int:
         if overlay_started:
             print("hark floating desktop orb overlay active")
 
-    print(f"hark standalone listening on {url} (Ctrl+C to stop)")
+    launch_url = f"{url}/?mode=dictate" if args.dictate_only else url
+    print(f"hark standalone listening on {launch_url} (Ctrl+C to stop)")
     if args.app:
-        launched = launch_desktop_app(url)
+        launched = launch_desktop_app(launch_url)
         print(f"hark desktop app window launched via {launched}")
     elif args.open:
-        webbrowser.open(url, new=2)
+        webbrowser.open(launch_url, new=2)
     try:
         import uvicorn
         uvicorn.run(app, host=args.host, port=args.port, log_level="warning")

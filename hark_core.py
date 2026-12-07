@@ -208,6 +208,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hotkey_orb": "alt+shift+o",
     "hotkey_point_ask": "alt+shift+a",
     "dictate_default_mode": "smart",
+    "app_mode": "assistant",
     "dictate_restore_clipboard": True,
     "tts_voice": "auto",
     "mission_max_steps": 20,
@@ -228,6 +229,7 @@ PERSONA_VERBOSITY = ("terse", "natural", "detailed")
 PERSONA_PLAYFULNESS = ("serious", "subtle", "playful")
 PRIMARY_LANGUAGES = ("auto", "th", "en")
 DICTATE_DEFAULT_MODES = ("smart", "verbatim", "translate_en", "rewrite")
+APP_MODES = ("assistant", "dictate")
 TTS_VOICES = (
     "auto",
     "th-TH-PremwadeeNeural",
@@ -248,6 +250,7 @@ _ENUM_SETTINGS: dict[str, tuple[str, ...]] = {
     "persona_playfulness": PERSONA_PLAYFULNESS,
     "primary_language": PRIMARY_LANGUAGES,
     "dictate_default_mode": DICTATE_DEFAULT_MODES,
+    "app_mode": APP_MODES,
     "tts_voice": TTS_VOICES,
 }
 # Bounds for the number settings the screen may write.

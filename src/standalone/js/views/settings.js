@@ -383,6 +383,10 @@ export function createSettingsView(ctx) {
       `<input type="number" class="field-input field-input--num mono" data-setting="tool_queue_depth" min="1" max="32" value="${esc(Number(s.tool_queue_depth) || 8)}" /></div>` +
       `</div>` +
       `<div class="setting-card">` +
+      selectRow('app_mode', 'Operating Mode', 'Choose whether HARK opens in Assistant (Live + Tools) or isolated Dictate (STT-only) mode.', s.app_mode || 'assistant', [
+        { value: 'assistant', label: 'Assistant (Live + Tools)' },
+        { value: 'dictate', label: 'Dictate (STT-only)' }
+      ]) +
       selectRow('dictate_default_mode', 'Default Dictate Mode', 'Mode used when triggering global dictation hotkey.', s.dictate_default_mode || 'smart', dictateOpts) +
       toggleRow('dictate_restore_clipboard', 'Restore Clipboard after Paste', 'Preserve your prior clipboard content after auto-pasting dictated text.', s.dictate_restore_clipboard !== false) +
       selectRow('tts_voice', 'Local TTS Voice', 'Neural voice used for local edge-tts read-aloud offload.', s.tts_voice || 'auto', TTS_VOICE_CHOICES) +

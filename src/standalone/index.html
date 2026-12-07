@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" id="appShell">
     <!-- Left Navigation Rail (5 Views on Desktop & Mobile Bottom Nav) -->
     <aside class="rail" aria-label="Primary navigation">
       <div class="rail__brand">
@@ -131,6 +131,10 @@
           </button>
         </div>
         <div class="topbar__right">
+          <div class="mode-switch" id="modeSwitch" role="group" aria-label="Operating mode">
+            <button type="button" class="mode-switch__btn mode-switch__btn--active" data-app-mode="assistant">Assistant</button>
+            <button type="button" class="mode-switch__btn" data-app-mode="dictate">Dictate</button>
+          </div>
           <button type="button" class="btn btn--ghost btn--icon mobile-only" id="mobileCmdkBtn" aria-label="Open command palette" title="Command palette">
             <svg class="icon icon--sm" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="11" cy="11" r="7" />

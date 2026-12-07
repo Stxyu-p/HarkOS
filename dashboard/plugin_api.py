@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, NoReturn, Optional
@@ -715,6 +716,8 @@ async def get_dictate_status() -> dict[str, Any]:
         "ok": True,
         "recording": eng.recorder.is_recording,
         "mode": core._DICTATE_MODE,
+        "default_mode": str(settings.get("dictate_default_mode") or "smart"),
+        "app_mode": str(settings.get("app_mode") or "assistant"),
         "modes": sorted(core.DICTATE_MODES),
         "hotkeys": {
             "dictate": str(settings.get("hotkey_dictate") or "alt+shift+d"),
@@ -725,48 +728,55 @@ async def get_dictate_status() -> dict[str, Any]:
     }
 
 
-def _toggle_dictate_sync(core: Any, mode: str, auto_paste: bool) -> dict[str, Any]:
-    eng = core.get_dictate_engine()
-    if mode not in core.DICTATE_MODES:
-        raise ValueError(f"Unsupported dictate mode '{mode}'. Valid: {sorted(core.DICTATE_MODES)}")
-    core._DICTATE_MODE = mode
-    if not eng.recorder.is_recording:
-        try:
-            eng.recorder.start()
-        except Exception as exc:
-            return {"ok": False, "recording": False, "mode": mode, "error": str(exc)}
-        core.PROGRESS_BUS.emit("dictate", "recording", f"Dictate started ({mode})", status="working")
-        return {"ok": True, "recording": True, "mode": mode}
+_DICTATE_LOCK = threading.Lock()
 
-    wav_path: Optional[Path] = None
-    try:
-        wav_path, dur_ms = eng.recorder.stop()
-        active_win = ""
-        try:
-            active_win = core._tools().active_window({}).get("title", "")
-        except Exception:
-            pass
-        entry = eng.dictate_from_wav(
-            wav_path, mode=mode, active_window=active_win, auto_paste=auto_paste, duration_ms=dur_ms
-        )
-        core.PROGRESS_BUS.emit("dictate", "done", entry.get("final_text", "")[:120], pct=100, status="done")
-        return {"ok": True, "recording": False, "mode": mode, "entry": entry, "text": entry.get("final_text", "")}
-    except Exception as exc:
-        core.PROGRESS_BUS.emit("dictate", "error", str(exc)[:120], status="error")
-        return {"ok": False, "recording": False, "mode": mode, "error": str(exc)}
-    finally:
-        if wav_path is not None:
+
+def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> dict[str, Any]:
+    with _DICTATE_LOCK:
+        eng = core.get_dictate_engine()
+        settings = core.load_settings()
+        resolved = str(mode or core._DICTATE_MODE or settings.get("dictate_default_mode") or "smart").strip().lower()
+        if resolved not in core.DICTATE_MODES:
+            raise ValueError(f"Unsupported dictate mode '{resolved}'. Valid: {sorted(core.DICTATE_MODES)}")
+        core._DICTATE_MODE = resolved
+        if not eng.recorder.is_recording:
             try:
-                wav_path.unlink(missing_ok=True)
-            except OSError:
+                eng.recorder.start()
+            except Exception as exc:
+                return {"ok": False, "recording": False, "mode": resolved, "error": str(exc)}
+            core.PROGRESS_BUS.emit("dictate", "recording", f"Dictate started ({resolved})", status="working")
+            return {"ok": True, "recording": True, "mode": resolved}
+
+        wav_path: Optional[Path] = None
+        try:
+            wav_path, dur_ms = eng.recorder.stop()
+            active_win = ""
+            try:
+                active_win = core._tools().active_window({}).get("title", "")
+            except Exception:
                 pass
+            entry = eng.dictate_from_wav(
+                wav_path, mode=resolved, active_window=active_win, auto_paste=auto_paste, duration_ms=dur_ms
+            )
+            core.PROGRESS_BUS.emit("dictate", "done", entry.get("final_text", "")[:120], pct=100, status="done")
+            return {"ok": True, "recording": False, "mode": resolved, "entry": entry, "text": entry.get("final_text", "")}
+        except Exception as exc:
+            core.PROGRESS_BUS.emit("dictate", "error", str(exc)[:120], status="error")
+            return {"ok": False, "recording": False, "mode": resolved, "error": str(exc)}
+        finally:
+            if wav_path is not None:
+                try:
+                    wav_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 @router.post("/dictate/toggle")
 async def post_dictate_toggle(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     body = body if isinstance(body, dict) else {}
     core = _core()
-    mode = str(body.get("mode") or core._DICTATE_MODE or "smart").strip().lower()
+    raw_mode = body.get("mode")
+    mode = str(raw_mode).strip().lower() if raw_mode is not None and str(raw_mode).strip() else None
     auto_paste = bool(body.get("auto_paste", False))
     try:
         return await asyncio.to_thread(_toggle_dictate_sync, core, mode, auto_paste)

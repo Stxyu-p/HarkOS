@@ -20,6 +20,7 @@ export function bootApp(deps = {}) {
   const $ = id => document.getElementById(id)
 
   const el = {
+    appShell: $('appShell'), modeSwitch: $('modeSwitch'),
     favicon: $('favicon'), brandCore: $('brandCore'),
     railSub: $('railSub'), railDot: $('railDot'), railMode: $('railMode'), railPool: $('railPool'),
     poolPill: $('poolPill'), themeBtn: $('themeBtn'), themeLabel: $('themeLabel'),
@@ -138,7 +139,46 @@ export function bootApp(deps = {}) {
     }
   }
 
+  function ensureLiveMicMutedForDictate() {
+    const snap = engine.snapshot()
+    if (snap.phase === 'live' && !snap.muted) {
+      engine.toggleMute()
+      toast('Live mic muted so Dictate does not collide')
+    }
+  }
+
+  function setAppMode(rawMode, { persist = true, silent = false } = {}) {
+    const mode = rawMode === 'dictate' ? 'dictate' : 'assistant'
+    state.appMode = mode
+    if (el.appShell) el.appShell.classList.toggle('app--dictate-mode', mode === 'dictate')
+    if (el.modeSwitch) {
+      el.modeSwitch.querySelectorAll('[data-app-mode]').forEach(btn => {
+        const on = btn.dataset.appMode === mode
+        btn.classList.toggle('mode-switch__btn--active', on)
+        btn.setAttribute('aria-pressed', String(on))
+      })
+    }
+    if (mode === 'dictate') {
+      ensureLiveMicMutedForDictate()
+      switchView('dictate')
+      if (!silent) toast('Dictate Mode (STT-only)')
+    } else {
+      if (state.dictate.recording) {
+        dictate.toggleRecord(state.dictate.mode).catch(() => {})
+      }
+      if (state.activeView === 'dictate') switchView('studio')
+      if (!silent) toast('Assistant Mode (Live + Tools)')
+    }
+    if (persist) {
+      api.saveSettings({ app_mode: mode }).catch(() => {})
+    }
+  }
+
   function startCall() {
+    if (state.appMode === 'dictate') setAppMode('assistant', { persist: true, silent: true })
+    if (state.dictate.recording) {
+      dictate.toggleRecord(state.dictate.mode).catch(() => {})
+    }
     const s = (state.status && state.status.settings) || {}
     engine.start({
       model: studio.el.modelSelect.value || s.model || 'gemini-4-live',
@@ -195,6 +235,10 @@ export function bootApp(deps = {}) {
     if (Array.isArray(st.active_missions)) state.missions = st.active_missions
     if (st.trinity) state.trinity = st.trinity.plugins || st.trinity
     if (st.dictate && typeof st.dictate.recording === 'boolean') state.dictate.recording = st.dictate.recording
+    if (st.dictate && st.dictate.mode) state.dictate.mode = st.dictate.mode
+    if (!urlMode && st.settings && st.settings.app_mode && st.settings.app_mode !== state.appMode) {
+      setAppMode(st.settings.app_mode, { persist: false, silent: true })
+    }
 
     el.railSub.textContent = st.version ? `Voice Secretary · v${st.version}` : 'Voice Secretary'
     el.railMode.textContent = st.host_mode === 'standalone' ? 'Standalone' : 'Hermes Bridge'
@@ -272,7 +316,11 @@ export function bootApp(deps = {}) {
     pulseGesture, toggleFloatingOrb, runPointAsk, openObsOverlay, activateMika,
     refreshAmbient: () => stream.refreshNow(),
     refreshMissions: () => activity.refresh(),
-    toggleDictate: mode => dictate.toggleRecord(mode)
+    toggleDictate: mode => {
+      ensureLiveMicMutedForDictate()
+      return dictate.toggleRecord(mode)
+    },
+    setAppMode
   }
 
   const studio = createStudioView(ctx)
@@ -289,6 +337,12 @@ export function bootApp(deps = {}) {
       state.latestProgress = ev
       state.progressLog.push(ev)
       if (state.progressLog.length > 60) state.progressLog.shift()
+      if (ev && (ev.kind === 'dictate' || ev.scope === 'dictate')) {
+        if (ev.step === 'recording') state.dictate.recording = true
+        else if (ev.step === 'done' || ev.step === 'error') state.dictate.recording = false
+        dictate.refresh()
+        renderGlobalChrome()
+      }
       if (ev && (ev.status === 'done' || ev.status === 'ok')) pulseGesture('pass', 950)
       else if (ev && (ev.status === 'error' || ev.status === 'failed')) pulseGesture('fail', 600)
       studio.renderProgressPill()
@@ -312,8 +366,16 @@ export function bootApp(deps = {}) {
       else if (action === 'start_call' && (snap.phase === 'idle' || snap.phase === 'error')) startCall()
       else if (action === 'stop_call' && snap.phase !== 'idle') engine.stop()
       else if (action === 'toggle_mute' && snap.phase === 'live') engine.toggleMute()
-      else if (action === 'toggle_dictate' || action === 'dictate_toggle') dictate.toggleRecord('smart')
-      else if (action === 'toggle_translate' || action === 'translate_toggle') dictate.toggleRecord('translate_en')
+      else if (action === 'toggle_dictate' || action === 'dictate_toggle') {
+        ensureLiveMicMutedForDictate()
+        if (cmd && cmd.source === 'hotkey') dictate.refresh()
+        else dictate.toggleRecord(state.dictate.mode || 'smart')
+      }
+      else if (action === 'toggle_translate' || action === 'translate_toggle') {
+        ensureLiveMicMutedForDictate()
+        if (cmd && cmd.source === 'hotkey') dictate.refresh()
+        else dictate.toggleRecord('translate_en')
+      }
       else if (action === 'toggle_orb') toggleFloatingOrb()
       else if (action === 'point_ask') runPointAsk()
     }
@@ -321,6 +383,12 @@ export function bootApp(deps = {}) {
 
   // Navigation & Tier 4 banner clicks (always explicit ui_click)
   document.querySelectorAll('.nav-item[data-view]').forEach(b => b.addEventListener('click', () => switchView(b.dataset.view)))
+  if (el.modeSwitch) {
+    el.modeSwitch.addEventListener('click', e => {
+      const btn = e.target.closest('[data-app-mode]')
+      if (btn) setAppMode(btn.dataset.appMode)
+    })
+  }
   el.poolPill.addEventListener('click', () => switchView('tools'))
   el.themeBtn.addEventListener('click', toggleTheme)
   if (el.mobileThemeBtn) el.mobileThemeBtn.addEventListener('click', toggleTheme)
@@ -333,12 +401,20 @@ export function bootApp(deps = {}) {
   el.tier4ApproveBtn.addEventListener('click', () => handleTier4(true))
   el.tier4DenyBtn.addEventListener('click', () => handleTier4(false))
 
+  const urlMode = (() => {
+    try { return new URLSearchParams(window.location.search).get('mode') } catch { return null }
+  })()
+
   try {
     applyTheme(localStorage.getItem(THEME_KEY) || 'dark')
     const narrow = window.innerWidth <= 1120
     applyFocusMode(narrow ? true : localStorage.getItem(FOCUS_KEY) === '1', false)
     state.orbSkin = localStorage.getItem(SKIN_KEY) || 'obsidian-mist'
   } catch { applyTheme('dark') }
+
+  if (urlMode === 'dictate' || urlMode === 'assistant') {
+    setAppMode(urlMode, { persist: false, silent: true })
+  }
 
   engine.subscribe(renderAll)
   renderAll(engine.snapshot())

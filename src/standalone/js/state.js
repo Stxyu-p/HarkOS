@@ -100,6 +100,7 @@ export const state = {
   status: null,
   models: [],
   activeView: 'studio',
+  appMode: 'assistant',
   activeSettingsTab: 'identity',
   activeActivityTab: 'missions',
   activeDictateTab: 'history',

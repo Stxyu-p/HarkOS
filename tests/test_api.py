@@ -226,3 +226,70 @@ def test_privacy_export_fails_closed_when_legacy_log_cannot_be_sanitized(home, m
     response = _client().get("/api/plugins/hark/privacy/export")
     assert response.status_code == 503
     assert b"private" not in response.content
+
+
+def test_app_mode_persists_and_dictate_status_exposes_isolated_mode(home):
+    client = _client()
+    r_save = client.post("/api/plugins/hark/settings", json={"app_mode": "dictate", "dictate_default_mode": "verbatim"})
+    assert r_save.status_code == 200
+
+    st = client.get("/api/plugins/hark/dictate/status")
+    assert st.status_code == 200
+    data = st.json()
+    assert data["app_mode"] == "dictate"
+    assert data["default_mode"] == "verbatim"
+
+    bad = client.post("/api/plugins/hark/settings", json={"app_mode": "invalid"})
+    assert bad.status_code == 400
+
+
+def test_dictate_toggle_preserves_selected_mode_when_omitted(home, monkeypatch):
+    spec = importlib.util.spec_from_file_location("hark_plugin_api_dictate_test", ROOT / "dashboard" / "plugin_api.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    app = FastAPI()
+    app.include_router(module.router, prefix="/api/plugins/hark")
+    client = TestClient(app)
+
+    class FakeRecorder:
+        def __init__(self):
+            self.is_recording = False
+
+        def start(self):
+            self.is_recording = True
+
+    core_mod = module._core()
+    eng = core_mod.get_dictate_engine()
+    monkeypatch.setattr(eng, "recorder", FakeRecorder())
+    monkeypatch.setattr(core_mod, "_DICTATE_MODE", "verbatim")
+
+    res = client.post("/api/plugins/hark/dictate/toggle", json={})
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["recording"] is True
+    assert payload["mode"] == "verbatim"
+
+
+def test_hotkey_dictate_uses_server_mode_without_forcing_smart(home, core, monkeypatch):
+    import hark_serve
+
+    seen = {}
+    monkeypatch.setattr(core, "_DICTATE_MODE", "verbatim")
+
+    class FakeApi:
+        def _core(self):
+            return core
+
+        def _toggle_dictate_sync(self, c, mode, auto_paste):
+            seen["mode"] = mode
+            seen["auto_paste"] = auto_paste
+            return {"ok": True}
+
+    hark_serve._handle_hotkey_action("toggle_dictate", FakeApi())
+    for _ in range(40):
+        if "auto_paste" in seen:
+            break
+        import time
+        time.sleep(0.02)
+    assert seen == {"mode": None, "auto_paste": True}
