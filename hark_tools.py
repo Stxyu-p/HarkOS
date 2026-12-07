@@ -2314,6 +2314,7 @@ def _register_builtin_desktop_tools() -> None:
             "arguments": {**_S, "description": "Tool arguments as a JSON object string."},
         },
         required=("action",),
+        tier=_local_mcp_tier,
         handler=local_mcp,
     ))
     REGISTRY.register(ToolSpec(
