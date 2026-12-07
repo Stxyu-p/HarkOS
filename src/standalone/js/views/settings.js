@@ -118,6 +118,9 @@ export function createSettingsView(ctx) {
 
   let brainTestResult = null
   let recordingHotkey = null
+  let memoryInventory = null
+  let memoryInventoryLoading = false
+  let memoryInventoryError = ''
 
   function cancelRecording() {
     if (!recordingHotkey) return
@@ -419,6 +422,48 @@ export function createSettingsView(ctx) {
     )
   }
 
+  function renderMemoryInventoryPanel() {
+    if (memoryInventoryLoading) return '<div class="setting-row"><span class="setting-row__hint">Scanning memory stores…</span></div>'
+    if (memoryInventoryError) return '<div class="setting-row"><span class="setting-row__hint">' + esc(memoryInventoryError) + '</span></div>'
+    if (!memoryInventory) return '<div class="setting-row"><span class="setting-row__hint">Inventory has not been loaded yet.</span></div>'
+    const rows = (memoryInventory.stores || []).map(store => {
+      const status = String(store.status || 'unknown').replace(/_/g, ' ')
+      const caps = Object.entries(store.hark_capabilities || {})
+        .filter(([, value]) => value === true || value === 'delegated')
+        .map(([key, value]) => key + (value === 'delegated' ? ' (via Hermes)' : ''))
+      const providerCaps = Array.isArray(store.provider_capabilities)
+        ? store.provider_capabilities.join(', ')
+        : String(store.provider_capabilities || 'not inspected')
+      const artifacts = (store.artifacts || []).map(item =>
+        esc(item.name) + ' · ' + (item.present ? Number(item.size_bytes || 0).toLocaleString() + ' bytes' : item.blocked_symlink ? 'blocked symlink' : item.unreadable ? 'unreadable' : 'not present')
+      ).join(' · ')
+      return '<div class="setting-row setting-row--stack"><div class="setting-row__info">' +
+        '<span class="setting-row__label">' + esc(store.name) + ' <span class="badge mono">' + esc(status) + '</span></span>' +
+        '<span class="setting-row__hint">Owner: ' + esc(store.owner || 'unknown') + ' · Storage: ' + esc(store.storage || 'provider-managed') + '</span>' +
+        (store.notes ? '<span class="setting-row__hint">' + esc(store.notes) + '</span>' : '') +
+        (artifacts ? '<span class="setting-row__hint mono">' + artifacts + '</span>' : '') +
+        '<span class="setting-row__hint">HARK access: ' + esc(caps.join(', ') || 'none exposed') + ' · Provider operations: ' + esc(providerCaps) + '</span>' +
+        '</div></div>'
+    }).join('')
+    return rows || '<div class="setting-row"><span class="setting-row__hint">No stores reported.</span></div>'
+  }
+
+  async function refreshMemoryInventory() {
+    memoryInventoryLoading = true
+    memoryInventoryError = ''
+    const target = $('memoryInventoryBody')
+    if (target) target.innerHTML = renderMemoryInventoryPanel()
+    try {
+      memoryInventory = await api.memoryInventory()
+    } catch (err) {
+      memoryInventoryError = err.message || 'Could not load memory inventory'
+    } finally {
+      memoryInventoryLoading = false
+      const body = $('memoryInventoryBody')
+      if (body) body.innerHTML = renderMemoryInventoryPanel()
+    }
+  }
+
   function renderMemory(s) {
     const mem = (state.status && state.status.memory) || {}
     const opts = (mem.options || ['auto', 'memcore', 'builtin', 'none']).map(id => ({
@@ -433,6 +478,10 @@ export function createSettingsView(ctx) {
       textRow('journal_project', 'Journal Namespace', 'Kept separate from durable long-term facts.', s.journal_project || 'hark', 'hark') +
       `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Continuity Window (Minutes)</span></div>` +
       `<input type="number" class="field-input field-input--num mono" data-setting="journal_window_minutes" min="1" max="120" value="${esc(Number(s.journal_window_minutes) || 10)}" /></div>` +
+      `</div>` +
+      `<div class="setting-card">` +
+      `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Memory Ownership Inventory</span><span class="setting-row__hint">Read-only scan of data owners, storage locations, retention, and verified HARK/provider capabilities. No memory content is loaded.</span></div><button type="button" class="btn btn--sm" id="refreshMemoryInventoryBtn">Refresh</button></div>` +
+      `<div id="memoryInventoryBody">${renderMemoryInventoryPanel()}</div>` +
       `</div>` +
       `<div class="setting-card">` +
       `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Your Activity Data</span><span class="setting-row__hint">Export or clear HARK-owned local event metadata and Call Continuity files. This does not remove MemCore journal copies or Hermes conversation history.</span></div>` +
@@ -471,6 +520,7 @@ export function createSettingsView(ctx) {
     else if (validTab === 'voice') el.body.innerHTML = renderVoice(s)
     else if (validTab === 'safety') el.body.innerHTML = renderSafety(s)
     else el.body.innerHTML = renderMemory(s)
+    if (validTab === 'memory' && !memoryInventory && !memoryInventoryLoading && !memoryInventoryError) refreshMemoryInventory()
   }
 
   // Events
@@ -553,6 +603,8 @@ export function createSettingsView(ctx) {
   })
 
   el.body.addEventListener('click', async e => {
+    if (e.target.id === 'refreshMemoryInventoryBtn') return refreshMemoryInventory()
+
     const skinBtn = e.target.closest('[data-skin-pick]')
     if (skinBtn) return ctx.setOrbSkin(skinBtn.dataset.skinPick)
 
