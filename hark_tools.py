@@ -1754,6 +1754,11 @@ def _resolve_youtube_video_id(query: str) -> Optional[str]:
     return None
 
 
+def _local_mcp_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
+    """MCP calls can perform arbitrary actions; only listing is safe unattended."""
+    return 0 if str(args.get("action") or "list").strip().lower() == "list" else 4
+
+
 def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Standalone local MCP client: list configured stdio MCP servers/tools or call one."""
     core = _core()
