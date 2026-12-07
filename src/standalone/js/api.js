@@ -67,6 +67,7 @@ export const api = {
   saveLiveKey: api_key => rest('/setup/credentials', { method: 'POST', body: { api_key } }),
   deleteLiveKey: () => rest('/setup/credentials', { method: 'DELETE' }),
   privacyData: () => rest('/privacy/data'),
+  memoryInventory: () => rest('/memory/inventory'),
   exportActivity: async () => {
     const response = await fetch(API_BASE + '/privacy/export')
     if (!response.ok) {
