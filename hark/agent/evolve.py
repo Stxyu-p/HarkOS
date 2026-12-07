@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import datetime as _dt
 import difflib
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import subprocess
+import tempfile
 import threading
 from typing import Any, Callable, Optional, Sequence
 import uuid
@@ -171,15 +174,37 @@ class EvolutionEngine:
             merged.update(r)
         return merged
 
+    @staticmethod
+    def _sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
     def _run_test_cmd(self, test_cmd: str | Sequence[str], cwd: Path, timeout: int) -> tuple[bool, str]:
+        """Run pytest only, without a shell, inside the isolated verification workspace."""
         try:
+            argv = shlex.split(test_cmd) if isinstance(test_cmd, str) else [str(x) for x in test_cmd]
+            if not argv:
+                return False, "Empty test command."
+            executable = Path(argv[0]).name.casefold()
+            is_pytest = executable in {"pytest", "pytest.exe"}
+            is_python_pytest = (
+                len(argv) >= 3
+                and Path(argv[0]).resolve() == Path(os.sys.executable).resolve()
+                and argv[1:3] == ["-m", "pytest"]
+            )
+            if not (is_pytest or is_python_pytest):
+                return False, "Test command rejected: only pytest or the current Python interpreter with -m pytest is allowed."
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
             proc = subprocess.run(
-                test_cmd, cwd=str(cwd), shell=isinstance(test_cmd, str), capture_output=True,
-                text=True, timeout=timeout, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=env,
+                argv, cwd=str(cwd), shell=False, capture_output=True, text=True,
+                timeout=timeout, stdin=subprocess.DEVNULL, encoding="utf-8",
+                errors="replace", env=env,
             )
             return proc.returncode == 0, ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-4000:]
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
             return False, str(exc)
 
     def propose_code_patch(
@@ -188,77 +213,93 @@ class EvolutionEngine:
         cwd: Optional[Path | str] = None, timeout: int = 60,
         test_runner: Optional[Callable[[Path], tuple[bool, str]]] = None,
     ) -> dict[str, Any]:
-        """Verify patch via backup + test run; submit Tier 4 click-only approval ONLY if tests pass."""
+        """Verify a proposed patch in a disposable project copy; never mutate the live target."""
         target = Path(target_file).resolve()
         if not target.is_file():
             raise FileNotFoundError(f"Target file not found: {target}")
-        orig_text = target.read_text(encoding="utf-8")
-        if not old_text or old_text not in orig_text:
+        project_root = Path(cwd).resolve() if cwd else target.parent
+        try:
+            relative_target = target.relative_to(project_root)
+        except ValueError as exc:
+            raise ValueError("target_file must be inside the verification project root") from exc
+        if not old_text or old_text not in target.read_text(encoding="utf-8"):
             raise ValueError("old_text not found in target_file")
+
+        orig_bytes = target.read_bytes()
+        orig_text = orig_bytes.decode("utf-8")
+        baseline_sha = hashlib.sha256(orig_bytes).hexdigest()
         patched_text = orig_text.replace(old_text, new_text, 1)
+        patched_bytes = patched_text.encode("utf-8")
+        patch_sha = hashlib.sha256(patched_bytes).hexdigest()
         diff_str = "".join(difflib.unified_diff(
             orig_text.splitlines(keepends=True), patched_text.splitlines(keepends=True),
-            fromfile=f"a/{target.name}", tofile=f"b/{target.name}",
+            fromfile=f"a/{relative_target.as_posix()}", tofile=f"b/{relative_target.as_posix()}",
         ))
         entry_id = f"evo-{uuid.uuid4().hex[:10]}"
         snap_dir = self.snapshots_dir / entry_id
         snap_dir.mkdir(parents=True, exist_ok=True)
         snap_path, patch_path = snap_dir / f"{target.name}.orig.bak", snap_dir / f"{target.name}.patched"
+        shutil.copy2(target, snap_path)
+        patch_path.write_bytes(patched_bytes)
+        argv = shlex.split(test_cmd) if isinstance(test_cmd, str) else [str(x) for x in test_cmd]
+        _append_jsonl(self.ledger_path, {
+            "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
+            "status": "proposed", "target_file": str(target), "project_root": str(project_root),
+            "relative_target": relative_target.as_posix(), "diff": diff_str,
+            "snapshot_path": str(snap_path), "patch_path": str(patch_path),
+            "baseline_sha256": baseline_sha, "patch_sha256": patch_sha, "test_cmd": argv,
+        })
 
-        with self._lock:
-            shutil.copy2(target, snap_path)
-            patch_path.write_text(patched_text, encoding="utf-8")
-            _append_jsonl(self.ledger_path, {
-                "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
-                "status": "proposed", "target_file": str(target), "diff": diff_str,
-                "snapshot_path": str(snap_path), "patch_path": str(patch_path),
-                "test_cmd": test_cmd if isinstance(test_cmd, str) else list(test_cmd),
-            })
-
-            orig_bytes = snap_path.read_bytes()
-            tmp_v = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:6]}.verify")
-            try:
-                tmp_v.write_text(patched_text, encoding="utf-8")
-                os.replace(tmp_v, target)
-                passed, output = test_runner(target) if test_runner else self._run_test_cmd(
-                    test_cmd, Path(cwd).resolve() if cwd else target.parent, timeout
+        passed, output = False, ""
+        try:
+            with tempfile.TemporaryDirectory(prefix="hark-evo-verify-") as tmp:
+                work_root = Path(tmp) / "project"
+                shutil.copytree(
+                    project_root, work_root, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules"),
                 )
-            finally:
-                tmp_r = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:6]}.restore")
-                tmp_r.write_bytes(orig_bytes)
-                os.replace(tmp_r, target)
-                tmp_v.unlink(missing_ok=True)
-
-            if not passed:
-                rec = {
-                    "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
-                    "status": "rejected", "target_file": str(target), "diff": diff_str, "test_passed": False,
-                    "test_output": output, "snapshot_path": str(snap_path), "approval_id": None,
-                }
-                _append_jsonl(self.ledger_path, rec)
-                return rec
-
-            approval_id: Optional[str] = None
-            if approval_queue is not None:
-                item = approval_queue.propose(
-                    action="dev_evolution_patch", summary=f"Apply verified evolution patch to {target.name}",
-                    detail=diff_str, tier=4,
-                    payload={"entry_id": entry_id, "incident_id": str(incident_id or ""), "target_file": str(target),
-                             "diff": diff_str, "test_output": output[:1200], "click_only": True},
+                work_target = work_root / relative_target
+                work_target.parent.mkdir(parents=True, exist_ok=True)
+                work_target.write_bytes(patched_bytes)
+                passed, output = test_runner(work_target) if test_runner else self._run_test_cmd(
+                    argv, work_root, timeout
                 )
-                approval_id = str(item.get("id") if isinstance(item, dict) else getattr(item, "id", ""))
+        except Exception as exc:
+            passed, output = False, f"Isolated verification failed: {exc}"
 
+        if not passed:
             rec = {
                 "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
-                "status": "verified", "target_file": str(target), "diff": diff_str, "test_passed": True,
-                "test_output": output, "snapshot_path": str(snap_path), "patch_path": str(patch_path),
-                "tier": 4, "click_only": True, "approval_id": approval_id,
+                "status": "rejected", "target_file": str(target), "diff": diff_str, "test_passed": False,
+                "test_output": output, "snapshot_path": str(snap_path), "approval_id": None,
+                "baseline_sha256": baseline_sha, "patch_sha256": patch_sha,
             }
             _append_jsonl(self.ledger_path, rec)
             return rec
 
+        approval_id: Optional[str] = None
+        if approval_queue is not None:
+            item = approval_queue.propose(
+                action="dev_evolution_patch", summary=f"Apply verified evolution patch to {target.name}",
+                detail=diff_str, tier=4,
+                payload={"entry_id": entry_id, "incident_id": str(incident_id or ""), "target_file": str(target),
+                         "diff": diff_str, "test_output": output[:1200], "click_only": True},
+            )
+            approval_id = str(item.get("id") if isinstance(item, dict) else getattr(item, "id", ""))
+
+        rec = {
+            "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
+            "status": "verified", "target_file": str(target), "diff": diff_str, "test_passed": True,
+            "test_output": output, "snapshot_path": str(snap_path), "patch_path": str(patch_path),
+            "project_root": str(project_root), "relative_target": relative_target.as_posix(),
+            "baseline_sha256": baseline_sha, "patch_sha256": patch_sha,
+            "tier": 4, "click_only": True, "approval_id": approval_id,
+        }
+        _append_jsonl(self.ledger_path, rec)
+        return rec
+
     def apply_evolution(self, entry_id: str, *, approved_source: str = "ui_click") -> dict[str, Any]:
-        """Apply a verified code patch after explicit Tier 4 UI click approval."""
+        """Apply a verified patch only if the live file still matches the tested baseline."""
         if approved_source != "ui_click":
             raise PermissionError("Tier 4 dev evolution patches require explicit UI click approval.")
         entry = self.get_entry(entry_id)
@@ -266,33 +307,58 @@ class EvolutionEngine:
             raise KeyError(f"Unknown evolution entry '{entry_id}'")
         if entry.get("status") != "verified":
             raise ValueError(f"Entry '{entry_id}' is '{entry.get('status')}', expected 'verified'")
-        target, patch_path, snap_path = Path(entry["target_file"]), Path(entry["patch_path"]), Path(entry["snapshot_path"])
+        target = Path(entry["target_file"]).resolve()
+        project_root = Path(entry.get("project_root") or target.parent).resolve()
+        try:
+            target.relative_to(project_root)
+        except ValueError as exc:
+            raise ValueError("Evolution target escaped its recorded project root") from exc
+        patch_path, snap_path = Path(entry["patch_path"]), Path(entry["snapshot_path"])
+        if not target.is_file() or not patch_path.is_file() or not snap_path.is_file():
+            raise FileNotFoundError("Target, verified patch, or original snapshot is missing")
         with self._lock:
-            shutil.copy2(target, snap_path)
-            tmp = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:6]}.apply")
+            current_sha = self._sha256(target)
+            if current_sha != entry.get("baseline_sha256"):
+                raise RuntimeError("Apply refused: target changed after verification; create a fresh proposal.")
+            if self._sha256(patch_path) != entry.get("patch_sha256"):
+                raise RuntimeError("Apply refused: verified patch content has changed.")
+            tmp = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:8]}.apply")
             shutil.copy2(patch_path, tmp)
             os.replace(tmp, target)
             rec = {
                 "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "status": "applied",
-                "target_file": str(target), "snapshot_path": str(snap_path), "approved_source": approved_source,
+                "target_file": str(target), "snapshot_path": str(snap_path),
+                "baseline_sha256": entry.get("baseline_sha256"), "patch_sha256": entry.get("patch_sha256"),
+                "approved_source": approved_source,
             }
             _append_jsonl(self.ledger_path, rec)
         return rec
 
     def rollback_evolution(self, entry_id: str) -> dict[str, Any]:
-        """Atomically revert an applied evolution patch back to its pre-patch snapshot."""
+        """Rollback only while the live file still equals the exact patch HARK applied."""
         entry = self.get_entry(entry_id)
         if not entry:
             return {"ok": False, "error": f"Unknown evolution entry '{entry_id}'"}
-        snap, target = Path(str(entry.get("snapshot_path") or "")), Path(str(entry.get("target_file") or ""))
-        if not snap.is_file() or not target.parent.exists():
-            return {"ok": False, "error": f"Snapshot missing for '{entry_id}'"}
+        if entry.get("status") != "applied":
+            return {"ok": False, "error": f"Rollback requires an applied entry; current status is '{entry.get('status')}'"}
+        snap = Path(str(entry.get("snapshot_path") or ""))
+        target = Path(str(entry.get("target_file") or "")).resolve()
+        project_root = Path(entry.get("project_root") or target.parent).resolve()
+        try:
+            target.relative_to(project_root)
+        except ValueError:
+            return {"ok": False, "error": "Rollback refused: target escaped its recorded project root"}
+        if not snap.is_file() or not target.is_file():
+            return {"ok": False, "error": f"Snapshot or target missing for '{entry_id}'"}
         with self._lock:
-            tmp = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:6]}.undo")
+            if self._sha256(target) != entry.get("patch_sha256"):
+                return {"ok": False, "error": "Rollback refused: target changed after HARK applied the patch; manual reconciliation required."}
+            tmp = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:8]}.undo")
             shutil.copy2(snap, tmp)
             os.replace(tmp, target)
             _append_jsonl(self.ledger_path, {
                 "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch",
                 "status": "rolled_back", "target_file": str(target), "snapshot_path": str(snap),
+                "baseline_sha256": entry.get("baseline_sha256"), "patch_sha256": entry.get("patch_sha256"),
             })
         return {"ok": True, "entry_id": entry_id, "restored": str(target), "status": "rolled_back"}
