@@ -262,15 +262,14 @@ def memory_inventory() -> dict[str, Any]:
             "name": "MemCore",
             "provider": "memcore",
             "owner": "MemCore store and project membership",
-            "status": "available" if memcore_available else "unavailable",
+            "status": "cli_available" if memcore_available else "cli_missing",
             "storage": "MemCore-managed database",
             "namespaces": {
                 "memory_project": str(settings.get("memory_project") or "default"),
                 "journal_project": str(settings.get("journal_project") or "hark"),
             },
-            "provider_capabilities": [
-                "search", "remember", "supersede", "reject", "disable", "restore", "maintenance_gc"
-            ],
+            "provider_capabilities": ["search", "remember", "supersede", "reject"],
+            "engine_capabilities": ["disable", "restore", "maintenance_gc"],
             "hark_capabilities": {
                 "search": memcore_available,
                 "remember": memcore_available and provider == "memcore",
