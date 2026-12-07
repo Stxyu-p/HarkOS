@@ -501,8 +501,11 @@ class MissionRunner:
             "step": int(step_idx),
             "call_index": int(call_idx),
         }
+        safe_args = {
+            "__argument_keys": sorted(str(key)[:80] for key in (args or {}).keys())[:40],
+        }
         try:
-            self._incident_callback(tool_name, error, args, context)
+            self._incident_callback(tool_name, error, safe_args, context)
         except Exception:
             pass
 
