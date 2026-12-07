@@ -249,6 +249,7 @@ python scripts/deploy.py                 # Link & verify live Hermes plugin
 - [`docs/MAC_SETUP.md`](docs/MAC_SETUP.md) — macOS Hermes Desktop installation & checklist
 - [`docs/UNINSTALL.md`](docs/UNINSTALL.md) — Clean uninstall guide
 - [`docs/USER_DATA_PATHS.md`](docs/USER_DATA_PATHS.md) — OS-native user data locations, overrides, and legacy compatibility
+- [`docs/PRIVACY_DATA.md`](docs/PRIVACY_DATA.md) — local activity data, export, deletion, and data boundaries
 - [`docs/FIRST_RUN_SETUP.md`](docs/FIRST_RUN_SETUP.md) — first-run setup and OS credential-store behavior
 - [`docs/TEARDOWN-voice-agents-2026-12-05.md`](docs/TEARDOWN-voice-agents-2026-12-05.md) — Open-source voice agent architecture teardown
 

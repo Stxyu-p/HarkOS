@@ -362,6 +362,13 @@ def journal_state(limit: int = 6) -> dict[str, Any]:
     if not settings.get("call_journal", True):
         return {"window_minutes": 0, "running": [], "finished": []}
     path = core._home() / "hark" / "events.jsonl"
+    if path.is_symlink():
+        return {"window_minutes": window, "running": [], "finished": []}
+    from hark_privacy import sanitize_event_log
+    try:
+        sanitize_event_log(path)
+    except OSError:
+        pass
     if not path.exists():
         return {"window_minutes": window, "running": [], "finished": []}
     jobs: dict[str, dict[str, Any]] = {}
@@ -374,12 +381,12 @@ def journal_state(limit: int = 6) -> dict[str, Any]:
         if not job or event not in ("job.start", "job.end"):
             continue
         if event == "job.start":
-            try:
-                args = json.loads(row.get("args") or "{}")
-            except ValueError:
-                args = {}
-            jobs[job] = {"job": job, "session": str(row.get("session") or ""),
-                         "request": str(args.get("request") or "")[:240], "started": str(row.get("ts") or "")}
+            jobs[job] = {
+                "job": job,
+                "session": str(row.get("session") or ""),
+                "request": "Task details are not stored in the activity log",
+                "started": str(row.get("ts") or ""),
+            }
         elif job in jobs:
             jobs[job]["status"] = str(row.get("status") or "complete")
     now = _dt.datetime.now().astimezone()

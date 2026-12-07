@@ -226,13 +226,49 @@ def _event_ms(value: Any) -> Optional[int]:
         return None
 
 
+def _privacy_activity_files(core):
+    home = Path(core._home())
+    continuity_path = Path(core._memory()._continuity_store_path())
+    return [("events.jsonl", home / "hark" / "events.jsonl"), ("sessions.jsonl", continuity_path)]
+
+@router.get("/privacy/data")
+async def get_privacy_data() -> dict[str, Any]:
+    from hark_privacy import activity_manifest, sanitize_event_log
+    files = _privacy_activity_files(_core())
+    try:
+        await asyncio.to_thread(sanitize_event_log, files[0][1])
+    except OSError:
+        raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
+    manifest = await asyncio.to_thread(activity_manifest, files)
+    return {"ok": True, "files": manifest, "notice": "MemCore journal copies and Hermes conversation history are managed separately."}
+
+@router.get("/privacy/export")
+async def get_privacy_export() -> StreamingResponse:
+    from hark_privacy import export_activity, sanitize_event_log
+    files = _privacy_activity_files(_core())
+    try:
+        await asyncio.to_thread(sanitize_event_log, files[0][1])
+    except OSError:
+        raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
+    try:
+        payload = await asyncio.to_thread(export_activity, files)
+    except ValueError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from None
+    return StreamingResponse(io.BytesIO(payload), media_type="application/zip", headers={"Content-Disposition": "attachment; filename=hark-activity-export.zip"})
+
+@router.delete("/privacy/activity")
+async def delete_privacy_activity() -> dict[str, Any]:
+    from hark_privacy import delete_activity
+    deleted, bytes_removed = await asyncio.to_thread(delete_activity, _privacy_activity_files(_core()))
+    return {"ok": True, "deleted": deleted, "bytes_removed": bytes_removed, "notice": "MemCore journal copies and Hermes conversation history are not deleted."}
+
 @router.post("/log")
 async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
     """Record events from a real call, so a call can be measured after the fact.
 
-    ``body`` is either one event ``{event, tool, args, status, ms, job, session}`` (the old shape,
-    ``name``/``args`` still accepted) or a batch ``{"events": [...]}``, which the engine sends every
-    couple of seconds. Everything lands in ``<profile>/hark/events.jsonl``, one JSON object per line.
+    ``body`` is one event or a batch ``{"events": [...]}``. Legacy ``args`` and ``detail``
+    fields are accepted for compatibility but deliberately discarded; only operational metadata
+    lands in ``<profile>/hark/events.jsonl``, one JSON object per line.
     """
     core = _core()
     body = body if isinstance(body, dict) else {}
@@ -242,14 +278,11 @@ async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
     for row in rows[:200]:
         row = row if isinstance(row, dict) else {}
         name = str(row.get("tool") or row.get("name") or "")[:60]
-        args = row.get("args") or {}
         events.append({
             "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
             "event": str(row.get("event") or ("tool.call" if name else "log"))[:40],
             "tool": name,
-            "args": json.dumps(args, ensure_ascii=False, default=str)[:4000] if args else "",
             "status": str(row.get("status") or "")[:40],
-            "detail": str(row.get("detail") or "")[:200],
             "ms": _event_ms(row.get("ms")),
             "first_audio_ms": _event_ms(row.get("first_audio_ms")),
             "tool_wait_ms": _event_ms(row.get("tool_wait_ms")),
@@ -259,7 +292,7 @@ async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
     await asyncio.to_thread(_append_events, core, events)
     for event in events[:20]:
         if event["tool"]:
-            core.logger.info("%s: tool call %s %s", core.PLUGIN_ID, event["tool"], event["args"][:300])
+            core.logger.info("%s: tool call %s", core.PLUGIN_ID, event["tool"])
     return {"ok": True, "count": len(events)}
 
 
@@ -267,12 +300,21 @@ def _append_events(core, events: list[dict[str, Any]]) -> None:
     if not events:
         return
     try:
+        from hark_privacy import sanitize_event_log
+
         path = Path(core._home()) / "hark" / "events.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():
+            return
+        sanitize_event_log(path)
         with path.open("a", encoding="utf-8") as handle:
             for event in events:
                 handle.write(json.dumps({k: v for k, v in event.items() if v not in ("", None)},
                                         ensure_ascii=False) + "\n")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
         core.trim_event_log(path)
     except OSError as exc:
         core.logger.debug("hark: event log unwritable (%s)", exc)

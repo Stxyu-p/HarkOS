@@ -429,10 +429,14 @@ export function createSettingsView(ctx) {
       `<div class="setting-card">` +
       selectRow('memory_provider', 'Memory Provider', 'Active durable cross-session memory backend.', mem.choice || s.memory_provider || 'auto', opts) +
       textRow('memory_project', 'Memory Project', 'Project namespace for recalled memories.', s.memory_project || 'default', 'default') +
-      toggleRow('call_journal', 'Call Continuity Journal', 'Inject recent call digests into new sessions.', s.call_journal !== false) +
+      toggleRow('call_journal', 'Call Continuity Journal', 'Store local call summaries, inject recent digests, and write notes to the MemCore journal project when available. Disable to stop future journal writes.', s.call_journal !== false) +
       textRow('journal_project', 'Journal Namespace', 'Kept separate from durable long-term facts.', s.journal_project || 'hark', 'hark') +
       `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Continuity Window (Minutes)</span></div>` +
       `<input type="number" class="field-input field-input--num mono" data-setting="journal_window_minutes" min="1" max="120" value="${esc(Number(s.journal_window_minutes) || 10)}" /></div>` +
+      `</div>` +
+      `<div class="setting-card">` +
+      `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Your Activity Data</span><span class="setting-row__hint">Export or clear HARK-owned local event metadata and Call Continuity files. This does not remove MemCore journal copies or Hermes conversation history.</span></div>` +
+      `<div class="inline-badges"><button type="button" class="btn btn--sm" id="exportActivityBtn">Export Activity</button><button type="button" class="btn btn--sm btn--ghost" id="clearActivityBtn">Clear Local Activity</button></div></div>` +
       `</div>` +
       `<div class="setting-card">` +
       `<div class="setting-row">` +
@@ -590,6 +594,35 @@ export function createSettingsView(ctx) {
       return
     }
 
+    if (e.target.id === 'exportActivityBtn') {
+      try {
+        const blob = await api.exportActivity()
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = 'hark-activity-export.zip'
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        URL.revokeObjectURL(url)
+        toast('Exported HARK activity data')
+      } catch (err) {
+        toast(err.message || 'Activity export failed')
+      }
+      return
+    }
+
+    if (e.target.id === 'clearActivityBtn') {
+      const confirmed = window.confirm('Clear HARK local event metadata and Call Continuity files? This will not delete MemCore journal copies or Hermes conversation history.')
+      if (!confirmed) return
+      try {
+        const result = await api.clearActivity()
+        toast('Cleared ' + ((result.deleted || []).join(', ') || 'no local activity files'))
+      } catch (err) {
+        toast(err.message || 'Could not clear activity data')
+      }
+      return
+    }
     if (e.target.id === 'exportSettingsBtn') {
       try {
         const res = await api.exportSettings()
