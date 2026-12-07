@@ -324,10 +324,10 @@ class ToolPipeline:
         # 8. ProgressBus Emit (done/error) + Incident Callback on errors and failed postconditions.
         verification = result.get("verification")
         verification_failed = isinstance(verification, dict) and verification.get("ok") is False
-        if result.get("error") or verification_failed:
+        if result.get("error") or result.get("ok") is False or verification_failed:
             err_msg = str(result.get("error") or (
                 verification.get("error") if verification_failed else ""
-            ) or "postcondition verification failed")
+            ) or "tool returned ok=False")
             _emit(self.progress_bus, "tool", step, err_msg[:200], status="error",
                   meta={"tool": spec.name, "tier": tier, "elapsed_ms": elapsed_ms})
             self._notify_incident(spec.name, err_msg, call_args, call_ctx)
