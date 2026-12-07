@@ -2357,6 +2357,7 @@ def _register_builtin_desktop_tools() -> None:
             "depth": {"type": "INTEGER", "description": "Directory depth for list."},
         },
         required=("action",),
+        tier=_files_tier,
         verify=_verify_written,
         handler=v3_files,
     ))
