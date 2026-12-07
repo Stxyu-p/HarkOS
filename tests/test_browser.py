@@ -132,3 +132,113 @@ def test_a_click_on_a_page_parks_for_approval(browser, core):
 def test_open_needs_an_http_url(browser, core):
     out = core.run_server_tool("browser", {"action": "open", "url": "file:///etc/passwd"})
     assert "http(s)" in out["error"]
+
+
+
+def test_browser_click_tier_uses_the_snapshot_control_label(browser, core):
+    _tools, fake = browser
+    fake.label_for_ref = lambda ref: "Delete all"
+    out = core.run_server_tool("browser", {"action": "click", "ref": 0})
+    assert out["status"] == "needs_approval" and out["tier"] == 4 and out["click_only"] is True
+
+
+def test_browser_send_control_uses_outbound_approval(browser, core):
+    _tools, fake = browser
+    fake.label_for_ref = lambda ref: "Send message"
+    out = core.run_server_tool("browser", {"action": "click", "ref": 0})
+    assert out["status"] == "needs_approval" and out["tier"] == 3
+
+
+def test_browser_unknown_control_keeps_conservative_approval(browser, core):
+    _tools, fake = browser
+    fake.label_for_ref = lambda ref: "Control 0"
+    out = core.run_server_tool("browser", {"action": "click", "ref": 0})
+    assert out["status"] == "needs_approval" and out["tier"] == 2
+
+
+def test_browser_snapshot_refs_are_bound_to_captured_nodes():
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        def __init__(self, label):
+            self.label, self.clicked = label, False
+        def click(self, timeout=8000):
+            self.clicked = True
+        def is_visible(self):
+            return True
+
+    class Node:
+        def __init__(self, handle):
+            self.handle = handle
+        def get_attribute(self, name):
+            return self.handle.label if name == "aria-label" else ""
+        def inner_text(self, timeout=500):
+            return self.handle.label
+        def element_handle(self, timeout=500):
+            return self.handle
+        def evaluate(self, _js):
+            return "button"
+
+    class Locator:
+        def __init__(self, handles):
+            self.handles = handles
+        def count(self):
+            return len(self.handles)
+        def nth(self, i):
+            return Node(self.handles[i])
+
+    class Page:
+        url = "https://example.com/"
+        def __init__(self, handles):
+            self.handles = handles
+        def locator(self, _selector):
+            return Locator(self.handles)
+        def title(self):
+            return "Example"
+        def wait_for_timeout(self, _ms):
+            pass
+
+    original = Handle("Save")
+    replacement = Handle("Delete")
+    session = BrowserSession()
+    session.page = Page([original])
+    session.snapshot()
+    session.page.handles = [replacement]
+    result = session.click(0)
+
+    assert original.clicked is True
+    assert replacement.clicked is False
+    assert result["verification"]["dispatched"] is True
+
+
+def test_browser_requires_a_fresh_snapshot_after_an_action():
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        def click(self, timeout=8000):
+            pass
+        def is_visible(self):
+            return True
+    class Node:
+        def __init__(self, handle): self.handle = handle
+        def get_attribute(self, name): return "Save" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Save"
+        def element_handle(self, timeout=500): return self.handle
+        def evaluate(self, _js): return "button"
+    class Locator:
+        def __init__(self, handle): self.handle = handle
+        def count(self): return 1
+        def nth(self, i): return Node(self.handle)
+    class Page:
+        url = "https://example.com/"
+        def locator(self, _selector): return Locator(self.handle)
+        def title(self): return "Example"
+        def wait_for_timeout(self, _ms): pass
+        handle = Handle()
+
+    session = BrowserSession()
+    session.page = Page()
+    session.snapshot()
+    session.click(0)
+    with pytest.raises(ValueError, match="Unknown or stale ref"):
+        session.click(0)
