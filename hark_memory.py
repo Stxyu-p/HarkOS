@@ -213,6 +213,7 @@ def memory_inventory() -> dict[str, Any]:
     continuity_path = _continuity_store_path()
     continuity_artifacts = [_inventory_artifact(continuity_path, "sessions.jsonl")]
     continuity_status = _inventory_status(continuity_artifacts)
+    continuity_safe = continuity_status not in {"blocked_symlink", "unreadable"}
     stores.append({
         "id": "hark-continuity",
         "name": "HARK Call Continuity",
@@ -228,9 +229,9 @@ def memory_inventory() -> dict[str, Any]:
         },
         "hark_capabilities": {
             "read": continuity_status == "present",
-            "write": call_journal,
-            "export": True,
-            "delete": True,
+            "write": call_journal and continuity_safe,
+            "export": continuity_safe,
+            "delete": continuity_safe,
         },
         "notes": "Count-bounded to 200 digests; no age-based expiration. Clearing local activity does not remove MemCore journal copies.",
     })
@@ -238,6 +239,7 @@ def memory_inventory() -> dict[str, Any]:
     events_path = home / "hark" / "events.jsonl"
     event_artifacts = [_inventory_artifact(events_path, "hark/events.jsonl")]
     event_status = _inventory_status(event_artifacts)
+    events_safe = event_status not in {"blocked_symlink", "unreadable"}
     stores.append({
         "id": "hark-events",
         "name": "HARK Activity Metadata",
@@ -248,9 +250,9 @@ def memory_inventory() -> dict[str, Any]:
         "artifacts": event_artifacts,
         "hark_capabilities": {
             "read": event_status == "present",
-            "write": True,
-            "export": True,
-            "delete": True,
+            "write": events_safe,
+            "export": events_safe,
+            "delete": events_safe,
         },
         "notes": "Operational metadata only; event payloads and tool arguments are discarded.",
     })
