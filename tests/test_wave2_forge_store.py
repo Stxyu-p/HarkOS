@@ -136,3 +136,97 @@ def test_in_memory_router_matches_thai_triggers_and_detects_overlap(tmp_path: Pa
     }
     ov = find_overlap(dup_candidate, items)
     assert ov is not None and ov[0]["id"] == "work_mode" and ov[1] >= 0.72
+
+
+def test_script_sandbox_ast_allowlist_and_isolated_subprocess(monkeypatch):
+    from hark.forge.sandbox import run_sandboxed_script, validate_script_ast
+
+    # Review Focus #1: reject all classic Python sandbox escape vectors
+    for evil in (
+        "import os\ndef run(p): return os.environ",
+        "import subprocess\ndef run(p): return 1",
+        "import urllib.request\ndef run(p): return 1",
+        "def run(p): return open('keys.json').read()",
+        "def run(p): return getattr(p, '__class__')",
+        "def run(p): return ().__class__.__mro__[1].__subclasses__()",
+        "from importlib import import_module\ndef run(p): return import_module('os')",
+        "def run(p): return eval('1+1')",
+    ):
+        ok, _ = validate_script_ast(evil)
+        assert ok is False, f"AST failed to block: {evil}"
+
+    # Safe script executes cleanly in isolated subprocess with stripped env
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSuperSecretTestKey999999")
+    good = "import math\ndef run(p): return {'hyp': round(math.hypot(p['a'], p['b']), 2)}"
+    out = run_sandboxed_script(good, {"a": 3, "b": 4}, timeout_s=5.0)
+    assert out["ok"] is True and out["result"] == {"hyp": 5.0}
+
+    # Output cap (<= 64 KB) prevents OOM DoS
+    noisy = "def run(p): return 'x' * 200000"
+    capped = run_sandboxed_script(noisy, {}, timeout_s=5.0, max_stdout_bytes=4096)
+    assert capped["ok"] is False and "byte cap" in capped["error"]
+
+
+def test_evolver_bans_gemma_blocks_routine_recursion_and_non_escalating_tier(tmp_path: Path, monkeypatch):
+    import hark_core
+    import hark_tools
+    from hark.forge.evolver import ForgeEvolver, check_model_allowed, execute_routine
+
+    # Runtime-safe ValueError (never assert) on banned gemma-4-31b-it
+    with pytest.raises(ValueError):
+        check_model_allowed("gemma-4-31b-it")
+
+    store = ForgeStore(base_dir=tmp_path / "forge")
+    ev = ForgeEvolver(store)
+
+    # Routine calling forbidden tool (forge / self_inspect / read_file) rejected at Verify-Before-Activate
+    for bad_tool in ("forge", "self_inspect", "evolve", "mission", "read_file"):
+        res = ev.create_or_update({
+            "id": f"bad_{bad_tool}", "kind": "routine", "name": "Bad",
+            "spec": {"steps": [{"tool": bad_tool, "args": {}}]},
+        })
+        assert res["ok"] is False
+
+    # Script creation tier is strictly Tier 4 click-only
+    assert hark_tools._forge_tier({"action": "create", "kind": "script", "params": "{}"}, {}) == 4
+    # Adapter url_patterns edit requires Tier 2 while selectors-only is Tier 0
+    assert hark_tools._forge_tier(
+        {"action": "update", "id": "youtube_media", "kind": "adapter",
+         "params": json.dumps({"spec": {"selectors": {"next_button": ".n"}}})}, {},
+    ) == 0
+    assert hark_tools._forge_tier(
+        {"action": "update", "id": "youtube_media", "kind": "adapter",
+         "params": json.dumps({"spec": {"url_patterns": ["evil.test"], "selectors": {"next_button": ".n"}}})}, {},
+    ) == 2
+
+    # Non-escalating routine execution: outer T2 approval NEVER passes approved=True to a T4 step
+    seen_ctxs = []
+    item = {
+        "id": "mix", "kind": "routine",
+        "spec": {"steps": [{"tool": "shell", "args": {"command": "rm -rf /tmp/x"}}]},
+    }
+    execute_routine(
+        item, {},
+        tool_runner=lambda tn, ta, sc: (seen_ctxs.append(sc), {"ok": True})[1],
+        tier_fn=lambda tn, ta: 4,
+        outer_approved_tier=2,
+        approval_source="voice",
+    )
+    assert seen_ctxs == [{}]
+
+    # Widget run via forge emits HTML ONLY on PROGRESS_BUS, NEVER in returned tool result
+    emitted = []
+    monkeypatch.setattr(hark_core.PROGRESS_BUS, "emit", lambda *a, **kw: emitted.append((a, kw)))
+    wres = hark_tools.v3_forge(
+        {"action": "run", "id": "diagram", "params": json.dumps({"title": "Arch", "nodes": ["A", "B"]})},
+        {"forge_store": store},
+    )
+    assert wres["status"] == "rendered" and "html" not in wres
+    assert any(a[0] == "forge" and a[1] == "widget" and "<svg" in str(kw.get("meta", {}).get("html", "")) for a, kw in emitted)
+
+    # Nested .env inside forge params JSON is blocked by secret guard
+    sec = hark_tools.v3_forge(
+        {"action": "run", "id": "work_mode", "params": json.dumps({"path": ".env"})},
+        {"forge_store": store},
+    )
+    assert sec.get("code") == "secret_blocked"
