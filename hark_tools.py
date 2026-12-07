@@ -30,6 +30,8 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
+from hark_paths import resolve_user_paths
+
 
 _S = {"type": "STRING"}
 
@@ -1041,7 +1043,12 @@ def active_window(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
 _TIMER_LOCK = threading.Lock()
 _TIMERS: dict[str, dict[str, Any]] = {}
 _TIMERS_RESTORED = False
-_TIMER_FILE = Path.home() / ".hark" / "timers.json"
+def _default_timer_path() -> Path:
+    """Keep persisted reminders alongside the active HARK user profile."""
+    return resolve_user_paths().root / "timers.json"
+
+
+_TIMER_FILE = _default_timer_path()
 
 
 def _save_timers_locked() -> None:
@@ -2292,7 +2299,7 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         description=(
-            "Use local stdio MCP servers configured in ~/.hark/mcp.json when running standalone. "
+            "Use local stdio MCP servers configured in HARK's per-user data directory (mcp.json) when running standalone. "
             "action='list' (no server) lists servers; action='list' with server lists its tools; "
             "action='call' runs one tool with JSON arguments; action='add' registers a server "
             "(name + command + optional args); action='remove' deletes one."

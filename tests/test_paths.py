@@ -92,3 +92,27 @@ def test_new_keys_file_takes_precedence_over_legacy(tmp_path):
     current.parent.mkdir(parents=True)
     current.write_text('{"keys": []}', encoding="utf-8")
     assert default_api_keys_path({}, tmp_path, "linux") == current
+
+ 
+def test_auxiliary_runtime_stores_share_the_resolved_user_root(tmp_path, monkeypatch):
+    root = tmp_path / "hark-user-data"
+    monkeypatch.setenv("HARK_HOME", str(root))
+
+    from hark.agent.evolve import _default_base_dir
+    from hark.agent.runner import _default_snapshot_root
+    from hark_tools import _default_timer_path
+
+    assert _default_base_dir() == root
+    assert _default_snapshot_root() == root / "snapshots"
+    assert _default_timer_path() == root / "timers.json"
+
+
+def test_timer_only_legacy_profile_is_preserved(tmp_path):
+    legacy = tmp_path / ".hark"
+    legacy.mkdir()
+    (legacy / "timers.json").write_text("[]", encoding="utf-8")
+
+    paths = resolve_user_paths({}, tmp_path, "linux")
+
+    assert paths.root == legacy
+    assert paths.legacy is True
