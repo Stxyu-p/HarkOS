@@ -241,7 +241,7 @@ export function bootApp(deps = {}) {
     }
 
     el.railSub.textContent = st.version ? `Voice Secretary · v${st.version}` : 'Voice Secretary'
-    el.railMode.textContent = st.host_mode === 'standalone' ? 'Standalone' : 'Hermes Bridge'
+    el.railMode.textContent = st.host_mode === 'standalone' ? 'Standalone' : String(st.host_mode || 'Standalone')
     const pool = st.pool || {}
     const total = Number(pool.keys || 0)
     const avail = Number(pool.available != null ? pool.available : total)

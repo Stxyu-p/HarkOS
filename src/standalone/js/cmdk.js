@@ -55,7 +55,7 @@ export function createCmdk(ctx) {
       { label: `Vision: ${s.screen_look ? 'Turn OFF' : 'Turn ON'}`, hint: 'Capability', run: () => ctx.saveSettings({ screen_look: !s.screen_look }, `Vision ${!s.screen_look ? 'ON' : 'OFF'}`) },
       { label: `Desktop & Media: ${s.desktop_tools !== false ? 'Turn OFF' : 'Turn ON'}`, hint: 'Capability', run: () => ctx.saveSettings({ desktop_tools: s.desktop_tools === false }, `Desktop ${s.desktop_tools === false ? 'ON' : 'OFF'}`) },
       { label: `Voice Approval (T2-3): ${s.voice_approval !== false ? 'Turn OFF' : 'Turn ON'}`, hint: 'Safety', run: () => ctx.saveSettings({ voice_approval: s.voice_approval === false }, `Voice approval ${s.voice_approval === false ? 'ON' : 'OFF'}`) },
-      { label: 'Brain: Hermes Auto', hint: 'Brain', run: () => ctx.saveSettings({ brain_mode: 'auto' }, 'Brain · Hermes Auto') },
+      { label: 'Brain: Auto (Gemini Pool)', hint: 'Brain', run: () => ctx.saveSettings({ brain_mode: 'auto' }, 'Brain · Auto') },
       { label: 'Brain: 9router / OpenAI-Compat', hint: 'Brain', run: () => ctx.saveSettings({ brain_mode: 'openai_compat' }, 'Brain · OpenAI-Compat') },
       { label: 'Brain: Gemini Free Pool', hint: 'Brain', run: () => ctx.saveSettings({ brain_mode: 'gemini' }, 'Brain · Gemini Pool') }
     )

@@ -219,6 +219,12 @@ class DictateHUD:
             patch["level"] = max(0.0, min(1.0, float(level)))
         self._update(patch)
 
+    def set_model(self, model: str) -> None:
+        """Update the displayed model badge during live rotation/fallback."""
+        mid = str(model or "").strip()
+        if mid:
+            self._update({"model": mid})
+
     def show_transcribing(self, mode: str = "smart", *, duration_ms: int = 0) -> None:
         _cue_beep(660, 45)
         self._update({

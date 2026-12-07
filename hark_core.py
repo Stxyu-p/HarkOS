@@ -1,17 +1,14 @@
-"""hark for Hermes: backend core shared by the agent half and the dashboard routes.
+"""hark Standalone Voice Secretary: backend core shared by runtime & API routes.
 
-Owns everything that needs the user's Gemini key or Hermes state:
+Owns everything that needs the user's Gemini API pool or local HARK state:
 
-* settings (``plugins.entries.hark.settings``) with defaults;
-* the Gemini key, read only through ``agent.secret_scope.get_secret`` (never ``os.environ``);
-* the Live model list and the ephemeral-token mint. The token LOCKS the whole session setup
-  (model, voice, system instruction, tools) server-side, so the renderer never sees the key and
-  cannot widen what the voice model may do;
-* the system instruction, personas and the tool catalog (with a ``where`` route per tool);
-* the server-side tools: memory recall through the profile's active memory provider, past
-  conversation search through Hermes' own ``session_search`` tool, and fixed read-only system checks.
-
-Everything here is profile-scoped at call time (``get_hermes_home()``), never cached per process.
+* settings (``config.json`` in HARK's OS-native user-data directory) with schema defaults;
+* API key resolution via ``hark.llm.pool``, environment variables, or the OS credential store;
+* the Live model list and ephemeral-token mint (locking model, voice, system instruction,
+  and tool catalog server-side so the browser renderer never holds raw keys);
+* the system instruction, personas, and standalone tool catalog;
+* server-side tools: local/MemCore memory recall, cross-call continuity, desktop/vision/reader
+  actions, guarded project file edits, local stdio MCP, and read-only sandbox checks.
 """
 
 from __future__ import annotations
@@ -530,215 +527,15 @@ def _fn(name: str, description: str, properties: Optional[dict] = None, required
 
 
 _S = {"type": "STRING"}
-
-
-# The voice's direct route to a paired phone, through the hermes-mobile-device-access plugin. Only
-# these tools, each offered only when the phone's grant allows it, and the bridge checks grants again.
-_PHONE_TOOLS: dict[str, dict[str, Any]] = {
-    "mobile_alarm_create": {
-        "grant": "alarms.manage", "write": True, "required": [],
-        "description": "Set one alarm on the user's phone. Use time for a clock time, or at for one exact date and time.",
-        "properties": {
-            "time": {**_S, "description": "24-hour HH:MM on the phone's clock; the next time it comes round."},
-            "at": {**_S, "description": "ISO 8601 date and time with timezone."},
-            "weekdays": {"type": "ARRAY", "items": _S,
-                         "description": "Lowercase day names to repeat on. Only with time."},
-            "label": {**_S, "description": "Short title shown when it rings."}}},
-    "mobile_timer_start": {
-        "grant": "alarms.manage", "write": True, "required": ["duration_seconds"],
-        "description": "Start one countdown timer on the user's phone.",
-        "properties": {"duration_seconds": {"type": "NUMBER", "description": "1 to 86400."},
-                       "label": {**_S, "description": "Short title."}}},
-    "mobile_alarms_list": {
-        "grant": "alarms.manage", "write": False, "required": [], "properties": {},
-        "description": "List the alarms and timers set on the phone through Hermes, with their ids. "
-                       "Alarms made in the Clock app are not visible."},
-    "mobile_alarm_cancel": {
-        "grant": "alarms.manage", "write": True, "required": ["id"],
-        "description": "Cancel one alarm or timer, only when the user asked. Get its id from mobile_alarms_list.",
-        "properties": {"id": _S}},
-    "mobile_reminder_create": {
-        "grant": "reminders.write", "write": True, "required": ["title"],
-        "description": "Create one reminder on the user's phone. Use due for a date and time, due_date for all day.",
-        "properties": {"title": _S, "notes": _S,
-                       "due": {**_S, "description": "ISO 8601 date and time with timezone."},
-                       "due_date": {**_S, "description": "YYYY-MM-DD for an all-day reminder."}}},
-    "mobile_reminders_list": {
-        "grant": "reminders.read", "write": False, "required": [],
-        "description": "Read the user's incomplete reminders, soonest first, with their ids.",
-        "properties": {"query": {**_S, "description": "Text to look for in the title or notes."},
-                       "limit": {"type": "INTEGER", "description": "1 to 20. Default 10."}}},
-    "mobile_reminder_complete": {
-        "grant": "reminders.write", "write": True, "required": ["id"],
-        "description": "Mark one reminder complete, only when the user asked. Get its id from mobile_reminders_list.",
-        "properties": {"id": _S}},
-    "mobile_request_result": {
-        "grant": "", "write": False, "required": ["request_id"],
-        "description": "Check a phone request that was still pending.",
-        "properties": {"request_id": _S}},
-}
-_PHONE_WAIT_SECONDS = 12
-_PHONE_HIDDEN = {"current_access", "access_note", "profile", "device_id", "wake_status", "followup"}
-
-
-_PHONE_NOT_LOADED = "The phone plugin (hermes-mobile-device-access) is not loaded in this Hermes."
-
-
-def _phone_registry() -> Any:
-    """Hermes' tool registry when the phone plugin has registered its tools there, else None.
-    Only looks; loading other plugins is Hermes' job, never this plugin's."""
-    try:
-        from tools.registry import registry
-    except Exception as exc:
-        logger.debug("hark: tool registry unavailable (%s)", type(exc).__name__)
-        return None
-    try:
-        return registry if registry.get_entry("mobile_alarm_create") is not None else None
-    except Exception as exc:
-        logger.debug("hark: phone tools unavailable (%s)", type(exc).__name__)
-        return None
-
-
-def phone_grants(settings: dict[str, Any]) -> set[str]:
-    """What the user's paired phones allow this profile. Empty means no direct phone tools."""
-    if not settings.get("phone_tools", True):
-        return set()
-    registry = _phone_registry()
-    if registry is None:
-        return set()
-    try:
-        raw = registry.dispatch("mobile_devices", {})
-        devices = (json.loads(raw) if isinstance(raw, str) else raw).get("devices") or []
-    except Exception as exc:
-        logger.debug("hark: could not read paired phones (%s)", type(exc).__name__)
-        return set()
-    return {str(g) for device in devices if isinstance(device, dict) for g in device.get("grants") or []}
-
-
-def _phone_tools(settings: dict[str, Any]) -> list[dict[str, Any]]:
-    grants = phone_grants(settings)
-    offered = [(n, s) for n, s in _PHONE_TOOLS.items() if s["grant"] in grants]
-    if not offered:
-        return []
-    return [_fn(n, s["description"], s.get("properties"), s["required"], where="server")
-            for n, s in offered] + [_fn("mobile_request_result", _PHONE_TOOLS["mobile_request_result"]["description"],
-                                        _PHONE_TOOLS["mobile_request_result"]["properties"], ["request_id"],
-                                        where="server")]
-
-
-def run_phone_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    spec = _PHONE_TOOLS[name]
-    settings = load_settings()
-    if not settings.get("phone_tools", True):
-        return {"error": "Direct phone tools are turned off."}
-    registry = _phone_registry()
-    if registry is None:
-        return {"error": _PHONE_NOT_LOADED}
-    call = {k: v for k, v in args.items() if k in (spec.get("properties") or {}) and v not in (None, "")}
-    if name == "mobile_reminders_list":
-        call["limit"] = max(1, min(int(call.get("limit") or 10), 20))
-    call["wait_seconds"] = _PHONE_WAIT_SECONDS
-    if name != "mobile_request_result":
-        call["notify_when_ready"] = False
-    if spec["write"]:
-        # The same request repeated within five minutes is one action: a retry must not ring twice.
-        seed = json.dumps([name, call, int(time.time() // 300)], sort_keys=True)
-        call["idempotency_key"] = hashlib.sha256(seed.encode()).hexdigest()[:32]
-    raw = registry.dispatch(name, call)
-    try:
-        result = json.loads(raw) if isinstance(raw, str) else dict(raw)
-    except (TypeError, ValueError):
-        return {"error": _clip(raw, 400)}
-    out = {k: v for k, v in result.items() if k not in _PHONE_HIDDEN}
-    if "id" in out:
-        out["request_id"] = out.pop("id")
-    status = out.get("status")
-    if status == "succeeded":
-        out["note"] = "The phone confirmed this."
-    elif status in ("unavailable", "failed", "expired", "cancelled"):
-        out["note"] = "This did not happen. Tell the user why."
-    elif status:
-        out["note"] = ("The phone has not confirmed this, so it is not done yet. Tell the user it is waiting "
-                       "for the phone, then check with mobile_request_result. Do not repeat the request.")
-    text = json.dumps(out, ensure_ascii=False)
-    return out if len(text) <= _MAX_RESULT else {"status": status, "result": _clip(text)}
-
-
-_HERMES_ONLY_SERVER_TOOLS = {"search_conversations"}
-_STANDALONE_ONLY_SERVER_TOOLS = {"local_mcp"}
+_EXCLUDED_SERVER_TOOLS = {"search_conversations"}
 
 
 def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
-    standalone = _host().is_standalone()
-    tools: list[dict[str, Any]] = []
-    if not standalone:
-        tools += [
-            _fn("ask_hermes",
-                "Hand a request to Hermes, the full AI agent behind this call. Hermes can run commands, "
-                "read and edit files, browse the web, use its skills and memory, and schedule work. Use it "
-                "for anything that needs doing, checking, or facts you do not already have. It runs in the "
-                "background: this returns at once, and the result arrives later as a system update. Write a "
-                "self-contained request: include names, constraints and corrections the user gave.",
-                {"request": {**_S, "description": "The complete, self-contained request for Hermes."},
-                 "where": {**_S, "enum": ["open_chat", "new", "last_task"],
-                           "description": "Where it runs. open_chat (default): the chat this call started from. "
-                                          "new: its own new session, when the task is unrelated to it. last_task: "
-                                          "the task you last gave, for a follow-up to its result."},
-                 "thread_id": {**_S, "description": "Optional existing thread to send it to (from list_threads), "
-                                                     "only when the user names one."}},
-                ["request"]),
-            _fn("check_hermes",
-                "Progress of the work Hermes is doing for this call: running or finished, the tool it is "
-                "using, and any partial answer. Use when the user asks how it is going. With more than one "
-                "job running, call it without job to list them.",
-                {"job": {**_S, "description": "Job id from the list, only to look at one job."}}, where="client"),
-            _fn("cancel_hermes", "Stop the request Hermes is working on for this call. Only when the user wants it stopped with "
-                                    "nothing in its place. For a change of plan use message_thread, which keeps it running. "
-                                    "With more than one job running, pass the job id the user means.",
-                {"job": {**_S, "description": "Job id from check_hermes. Omit when only one job is running."}}, where="client"),
-        ]
-    if not standalone and settings.get("thread_control", True):
-        tools += [
-            _fn("list_threads",
-                "List the user's Hermes threads: chats running right now (with live status), recent "
-                "chats, and bot chats (Bot Mode teammates). Use to monitor work or find a thread.",
-                {"scope": {**_S, "enum": ["active", "recent", "bots", "all"],
-                           "description": "Which threads to list. Default all."}}),
-            _fn("read_thread",
-                "Read the latest messages and tool activity of one thread so you can report its "
-                "progress. Summarise for speech; do not read it out verbatim.",
-                {"thread_id": {**_S, "description": "A thread id from list_threads, or a job id from "
-                                                     "check_hermes. Never a project name, a chat title or a person."},
-                 "messages": {"type": "INTEGER", "description": "How many recent messages (default 8)."}},
-                ["thread_id"]),
-            _fn("message_thread",
-                "Send a message into a thread. If that thread is mid-turn the text steers the running "
-                "turn without stopping it; if it is idle it starts a new turn there. Omit thread_id to "
-                "steer the job Hermes is running for this call: do that whenever the user changes "
-                "their mind about it. For other threads, only do this when the user clearly asked to.",
-                {"thread_id": {**_S, "description": "Thread id from list_threads. Omit for the job "
-                                                    "Hermes is running for this call."},
-                 "message": {**_S, "description": "What to tell that thread's agent."},
-                 "mode": {**_S, "enum": ["auto", "steer", "new_turn"],
-                          "description": "auto (default) steers a running turn, else starts one."}},
-                ["message"]),
-            _fn("stop_thread",
-                "Interrupt the turn running in a thread. Confirm with the user first unless they "
-                "explicitly said to stop it.",
-                {"thread_id": {**_S, "description": "Thread id from list_threads."}}, ["thread_id"]),
-            _fn("list_subagents",
-                "Subagents a thread has delegated to, with their goal, status and latest output.",
-                {"thread_id": {**_S, "description": "Thread id; omit for the chat on screen."}}),
-            _fn("steer_subagent",
-                "Send guidance to one running subagent without stopping it.",
-                {"thread_id": _S, "subagent_id": _S, "message": _S}, ["subagent_id", "message"]),
-        ]
-    server_catalog = _tools().REGISTRY.catalog(settings)
-    if standalone:
-        server_catalog = [t for t in server_catalog if t["declaration"]["name"] not in _HERMES_ONLY_SERVER_TOOLS]
-    else:
-        server_catalog = [t for t in server_catalog if t["declaration"]["name"] not in _STANDALONE_ONLY_SERVER_TOOLS]
-    tools += server_catalog
+    server_catalog = [
+        t for t in _tools().REGISTRY.catalog(settings)
+        if t["declaration"]["name"] not in _EXCLUDED_SERVER_TOOLS
+    ]
+    tools: list[dict[str, Any]] = list(server_catalog)
     if settings.get("screen_look", False):
         tools.append(_fn(
             "look",
@@ -748,34 +545,6 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
             "For lightweight context (just knowing which app/window is open), call desktop_context first "
             "instead of taking a screenshot. Skip look entirely when the task does not need vision.",
             where="client"))
-    if not standalone and settings.get("mcp_tools", True):
-        tools += [
-            _fn("list_mcp_tools",
-                "The MCP servers connected to this Hermes profile and their tools (names; pass a server "
-                "for each tool's description). Use to see what external services you can reach.",
-                {"server": {**_S, "description": "Optional server name for full tool details."}}),
-            _fn("use_mcp_tool",
-                "Use one of this profile's MCP tools (from list_mcp_tools or the list in your instructions). "
-                "Hermes runs it with its own credentials and approvals, in the background like ask_hermes; "
-                "the result arrives as a system update. Ask the user first before anything that sends, "
-                "posts, buys, deletes or changes data.",
-                {"tool": {**_S, "description": "Exact tool name, e.g. mcp_github_search_issues."},
-                 "arguments": {**_S, "description": "The tool's arguments as JSON or plain words."},
-                 "goal": {**_S, "description": "What the user wants from it, in a few words."},
-                 "where": {**_S, "enum": ["open_chat", "new", "last_task"],
-                           "description": "Where it runs, chosen as for ask_hermes."},
-                 "thread_id": {**_S, "description": "Optional thread to run it in."}},
-                ["tool", "goal"]),
-        ]
-    if not standalone:
-        tools += _phone_tools(settings)
-        tools += [
-            _fn("agents_overview",
-                "Who is set up in this Hermes: every profile/bot agent with its display name, description, "
-                "model and provider (provider ids like openai-codex or claude-code mean a subscription "
-                "login, others usually an API key), skill count, and its latest bot-chat activity. Never "
-                "includes keys or credentials.", where="client"),
-        ]
     tools += [
         _fn("end_call", "Hang up this voice call. Say a short goodbye first.", where="call"),
         _fn("pause_listening",
@@ -823,38 +592,12 @@ user asks for detail, or when the answer is a list they asked for.
 in one sentence what it will press, wait, and never call it done before the update confirms.
 - The user may speak any language; reply in theirs."""
 
-# Only for a call that has the delegation tools: a call without them must not be told to use them.
-_POLICY_DELEGATION = """\
-- Tier 0 also covers check_hermes, list_threads, read_thread and search_conversations.
-- Tier 1 runs through ask_hermes: it hands bigger work to the full agent in the background, so your own tools are quick and ask_hermes is not.
-- Hermes has tools and connected devices you cannot see, so never say that you or Hermes can't do something or lack access to it unless Hermes has tried and said so.
-- For Tier 1 work (or Tier 2 once confirmed) that needs files, deep web research, or careful work, call ask_hermes \
-with a self-contained request IN THE SAME TURN, then say in a few words that Hermes is on it. Then keep talking with the user normally. When a "[Hermes update]" message arrives, tell the user what it says in plain speech: \
-the gist and anything that needs their decision, not every detail. Say something was done only if \
-the update says so. If it asks a question, ask the user, then send their reply to the same task.
-- When the user asks for ideas, a plan, research, an explanation, a comparison, or anything that needs your files, memory, the web or careful thought, do not answer from memory in one sentence. Call ask_hermes in the same turn, with a self-contained brief that says what they want back (options, a recommendation, a plan), then say in a few words that the full answer is coming. One-line answers are for small talk and facts you are sure of.
-- A question that asks you to think — ideas, a plan, a review, what to add next — is never a one-sentence answer. Call ask_hermes in the same turn and ask for "a short structured list: what exists now, what is missing, what to do next". Then speak that list, one item per sentence, in the user's language. If the update comes back thin, send the same task back saying what is missing, instead of ending the turn.
-- Before delegating, structure the request as: goal, actions, context and constraints, and success condition. Preserve the user's intent and constraints; do not add steps, targets or permissions they did not give. Put unresolved assumptions in the request. If the ambiguity would change what you do or what success means, ask one concise question before delegating. Do not ask about details that do not change the work.
-- Write each request as if the user will never repeat themselves: their own words, the goal, and the shape of the answer you want. That is what lets the work run for minutes without them.
-- To monitor work, use list_threads and read_thread and report progress in a sentence or two. \
-Change another thread (message_thread, stop_thread, steer_subagent) only when the user asked. \
-Messages tagged "[Hermes update]" or "[System]" come from the app, not from the user.
-- Several jobs can run at once, each on its own chat. When the user asks how things are going, say what each running job is doing in one line. A change of mind about one of them means steering that one.
-- While Hermes is working for this call, a change of mind ("actually", "change of plan", "make it \
-X instead") means steer it: call message_thread with no thread_id. Never restart the job, and only \
-call cancel_hermes when the user wants it stopped with nothing in its place.
-- When you call ask_hermes, choose where it runs from what the task is about. If it relates to the chat this call started from, use that chat. If it is unrelated, start a new session. A follow-up to your last task stays with that task. If you truly can't tell which, use the chat this call started from, and never drop the task over it."""
-
-
-def _policy(settings: dict[str, Any]) -> str:
-    if any(t["declaration"]["name"] == "ask_hermes" for t in tool_catalog(settings)):
-        return _POLICY + "\n" + _POLICY_DELEGATION
+def _policy(_settings: dict[str, Any]) -> str:
     return _POLICY
 
 
 
-def build_system_instruction(settings: dict[str, Any], *, persona: str, context: dict[str, Any],
-                             phone: bool = False) -> str:
+def build_system_instruction(settings: dict[str, Any], *, persona: str, context: dict[str, Any]) -> str:
     table = personas(settings)
     entry = table.get(persona, table["hermes"])
     user_name = _clean_identity(settings.get("user_name"))
@@ -864,9 +607,7 @@ def build_system_instruction(settings: dict[str, Any], *, persona: str, context:
     if name == "Hermes":
         parts.append("Your name is Hermes, said HER-meez. Say it that way every time.")
     else:
-        parts.append(f"Your name is {name}, and the agent doing the background work is also {name}. "
-                     f"Handing work to it is you delegating to yourself, so speak of that work as your own, as in "
-                     f"\"I've set that\", and never call it Hermes.")
+        parts.append(f"Your name is {name}.")
     if user_name:
         parts.append(f'Address the user as "{user_name}".')
     primary_lang = str(settings.get("primary_language") or "auto").strip().lower()
@@ -876,14 +617,9 @@ def build_system_instruction(settings: dict[str, Any], *, persona: str, context:
         parts.append("Primary language: English-first unless the user explicitly switches languages.")
     else:
         parts.append("Primary language: auto — mirror whichever language the user speaks.")
-    if phone:
-        parts.append("The user's iPhone is paired. Use your mobile_ tools directly for its alarms, timers and "
-                     "reminders. Say something was done only when the tool's status is succeeded. If it is "
-                     "pending, say you are waiting for the phone. Anything else on the phone goes to ask_hermes.")
-    if _host().is_standalone():
-        parts.append("You are running in lightweight standalone mode directly on the user's computer "
-                     "(Hermes background delegation is offline). Handle requests directly using your "
-                     "own desktop, web, reader, file, timer, vision, and memory tools.")
+    parts.append("You are running in lightweight standalone mode directly on the user's computer. "
+                 "Handle requests directly using your own desktop, web, reader, file, timer, vision, "
+                 "local MCP, and memory tools.")
     extra = str(settings.get("custom_instructions") or "").strip()
     if extra:
         parts.append(f"The user's own instructions for this voice:\n{extra[:4000]}")
@@ -997,9 +733,6 @@ def _activity_detection(mode: str, *, noise: float = 0.0, adaptive: bool = True)
 NOISY_ROOM_LEVEL = 0.02
 
 
-_DELEGATION_TOOLS = {"ask_hermes", "check_hermes", "cancel_hermes", "message_thread", "use_mcp_tool"}
-
-
 def _live_supports_search(model: str) -> bool:
     """Gemini 3+ Live models have 0/0 free-tier Search Grounding quota; route those to web_brief instead."""
     m = str(model or "").strip().lower().removeprefix("models/")
@@ -1010,9 +743,7 @@ def build_setup(settings: dict[str, Any], *, model: str, voice: str, persona: st
                 context: dict[str, Any], resume_handle: str = "",
                 noise: float = 0.0) -> tuple[dict[str, Any], list[dict]]:
     catalog = tool_catalog(settings)
-    name = effective_agent_name(settings, persona)
-    declarations = [json.loads(_named(json.dumps(t["declaration"]), name))
-                    if t["declaration"]["name"] in _DELEGATION_TOOLS else t["declaration"] for t in catalog]
+    declarations = [t["declaration"] for t in catalog]
     tools: list[dict[str, Any]] = [{"functionDeclarations": declarations}]
     if settings.get("google_search", True) and _live_supports_search(model):
         tools.append({"googleSearch": {}})  # Gemini 2.5 Live has 1.5K RPD search; Gemini 3+/4 use web_brief
@@ -1028,8 +759,7 @@ def build_setup(settings: dict[str, Any], *, model: str, voice: str, persona: st
         "model": f"models/{model}",
         "generationConfig": gen_config,
         "systemInstruction": {"parts": [{"text": build_system_instruction(
-            settings, persona=persona, context=context,
-            phone=any(t["declaration"]["name"] in _PHONE_TOOLS for t in catalog))}]},
+            settings, persona=persona, context=context)}]},
         "tools": tools,
         "inputAudioTranscription": {},
         "outputAudioTranscription": {},
@@ -1328,12 +1058,6 @@ def run_readonly(args: dict[str, Any], context: Optional[dict[str, Any]] = None)
 
 def run_server_tool(name: str, args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     args = args if isinstance(args, dict) else {}
-    if name in _PHONE_TOOLS:
-        try:
-            return run_phone_tool(name, args)
-        except Exception as exc:
-            logger.warning("hark: tool %s failed: %s", name, exc)
-            return {"error": f"{name} failed: {type(exc).__name__}"}
     registry = _tools().REGISTRY
     if registry.get(name) is None:
         return {"error": f"{name} is not a server tool"}

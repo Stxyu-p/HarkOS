@@ -131,6 +131,14 @@ class KeyPool:
             ready.sort(key=lambda k: 0 if _fingerprint(k) == sticky_fp else 1)
         return ready
 
+    def candidate_keys(self, model: str, *, fallback_key: str = "", scope: str = "") -> list[str]:
+        """Return pool keys ordered with sticky winner first, cooling keys omitted (unless all cooling)."""
+        keys = self._get_keys(fallback_key=fallback_key)
+        if not keys:
+            return []
+        ready = self._ordered_keys(keys, model, self._now(), scope)
+        return ready if ready else keys
+
     def mark_cooldown(self, key: str, model: str, seconds: float, scope: str = "") -> None:
         fp = _fingerprint(key)
         with self._lock:

@@ -14,7 +14,7 @@ const TABS = [
 ]
 
 const BRAIN_MODES = [
-  { id: 'auto', label: 'Hermes Auto (Detect)' },
+  { id: 'auto', label: 'Auto (Gemini Pool)' },
   { id: 'openai_compat', label: '9router / OpenAI-Compat' },
   { id: 'direct', label: 'Direct API Key' },
   { id: 'gemini', label: 'Gemini Free Pool' }
@@ -679,7 +679,7 @@ export function createSettingsView(ctx) {
     }
 
     if (e.target.id === 'clearActivityBtn') {
-      const confirmed = window.confirm('Clear HARK local event metadata and Call Continuity files? This will not delete MemCore journal copies or Hermes conversation history.')
+      const confirmed = window.confirm('Clear HARK local event metadata and Call Continuity files? This will not delete MemCore journal copies.')
       if (!confirmed) return
       try {
         const result = await api.clearActivity()

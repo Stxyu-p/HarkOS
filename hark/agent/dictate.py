@@ -345,7 +345,8 @@ class DictateEngine:
         raise RuntimeError(f"Transcription failed across {ladder}: {last_err}")
 
     def process_text(self, raw_text: str, *, mode: str = "smart", active_window: str = "",
-                     auto_paste: bool = False, delay_ms: int = 120, duration_ms: int = 0) -> dict[str, Any]:
+                     auto_paste: bool = False, delay_ms: int = 120, duration_ms: int = 0,
+                     already_translated: bool = False, source_text: str = "") -> dict[str, Any]:
         mode = str(mode or "smart").strip().lower()
         if mode not in VALID_MODES:
             raise ValueError(f"Unsupported dictate mode '{mode}'. Valid: {sorted(VALID_MODES)}")
@@ -356,13 +357,17 @@ class DictateEngine:
             cleaned = clean_smart_text(norm, active_window=active_window)
             final_text = self.dictionary.apply(self._llm_fn(f"Clean dictation for '{active_window}'.", cleaned)).strip() if self._llm_fn else cleaned
         elif mode == "translate_en":
-            final_text = str(self._llm_fn("Translate naturally to clean English.", norm)).strip() if self._llm_fn else norm.strip()
+            if already_translated:
+                final_text = norm.strip()
+            else:
+                final_text = str(self._llm_fn("Translate naturally to clean English.", norm)).strip() if self._llm_fn else norm.strip()
         else:
             selection = read_selection(clipboard=self._clipboard, sender=self._sender)
             final_text = str(self._llm_fn("Rewrite selection per instruction.", f"Selection:\n{selection}\n\nInstruction:\n{norm}")).strip() if self._llm_fn else (f"{selection} ({norm})".strip() if selection else norm.strip())
         paste_info = paste_at_cursor(final_text, active_window, delay_ms=delay_ms, clipboard=self._clipboard, sender=self._sender) if (auto_paste and final_text) else None
+        recorded_raw = str(source_text or raw_text or "")
         entry: dict[str, Any] = {
-            "id": f"dic-{uuid.uuid4().hex[:10]}", "ts": _now_iso(), "mode": mode, "raw_text": str(raw_text or ""),
+            "id": f"dic-{uuid.uuid4().hex[:10]}", "ts": _now_iso(), "mode": mode, "raw_text": recorded_raw,
             "final_text": final_text, "active_window": active_window, "duration_ms": int(duration_ms),
             "pasted": bool(paste_info and paste_info.get("pasted")),
         }

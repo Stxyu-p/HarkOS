@@ -355,9 +355,7 @@ def recall_memory(query: str) -> dict[str, Any]:
             out["provider"] = name
         if "memcore" not in out:
             out["provider"] = name
-            out["note"] = (f"This profile also uses {name} memory. If the notes here do not answer it, call "
-                           "ask_hermes with: Search your memory for this and reply in one or two sentences: "
-                           f"{query}")
+            out["note"] = f"No matching notes found in local or {name} memory."
     elif not out["builtin"]:
         out["note"] = "No matching memories."
     return out
