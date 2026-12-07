@@ -279,7 +279,8 @@ def _capture_evolution_incident(
     core = _core()
     callback = getattr(core, "capture_evolution_incident", None) if core is not None else None
     if callable(callback):
-        callback(tool, error, args, ctx)
+        safe_args = {"__argument_keys": sorted(str(key)[:80] for key in (args or {}).keys())[:40]}
+        callback(tool, error, safe_args, ctx)
 
 
 class _SpecView:
