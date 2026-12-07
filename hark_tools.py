@@ -1448,6 +1448,13 @@ def desktop_click(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
                     res["note"] = ("The window looks unchanged after the click. Check with "
                                    "desktop_context what='ui' or look before clicking again.")
                 return res
+            # A worker timeout/error is ambiguous: Windows may have received the click
+            # before the response was lost. Replaying through a one-shot process could
+            # submit/pay/delete twice, so fail closed instead of retrying the side effect.
+            return {"error": str(out.get("error") or
+                                 "UI Automation could not confirm the click; it was not retried."),
+                    "code": "desktop_action_not_confirmed", "via": "uia_worker",
+                    "retry_safe": False}
     return _ps_file(_CLICK_PS, payload)
 
 
