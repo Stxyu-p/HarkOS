@@ -116,7 +116,7 @@ class _McpStdioSession:
         proc = self._proc
         if proc is None or proc.poll() is not None or proc.stdin is None:
             raise RuntimeError("MCP server process is not running.")
-        proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\\n")
+        proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
     def _wait_for_id(self, request_id: int, timeout: float) -> dict[str, Any]:
