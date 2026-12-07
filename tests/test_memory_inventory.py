@@ -115,3 +115,5 @@ def test_inventory_marks_symlinked_local_store_as_blocked(tmp_path, monkeypatch)
 
     assert store["status"] == "blocked_symlink"
     assert store["artifacts"][0]["size_bytes"] is None
+    assert store["hark_capabilities"]["delete"] is False
+    assert store["hark_capabilities"]["export"] is False
