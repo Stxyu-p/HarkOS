@@ -22,8 +22,10 @@ def test_existing_legacy_profile_is_kept_in_place(tmp_path):
     assert paths.legacy is True
 
 
-def test_empty_legacy_directory_does_not_override_platform_default(tmp_path):
-    (tmp_path / ".hark").mkdir()
+def test_empty_or_unrelated_legacy_directory_does_not_override_platform_default(tmp_path):
+    legacy = tmp_path / ".hark"
+    legacy.mkdir()
+    (legacy / "notes.txt").write_text("not a HARK profile", encoding="utf-8")
     paths = resolve_user_paths({}, tmp_path, "linux")
     assert paths.root == tmp_path / ".local" / "share" / "hark"
     assert paths.legacy is False

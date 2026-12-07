@@ -45,9 +45,13 @@ def _absolute(path: Path) -> Path:
 
 
 def _legacy_profile_exists(path: Path) -> bool:
-    """Use a non-empty legacy home in place rather than silently abandoning it."""
+    """Recognize known HARK files without claiming an unrelated ~/.hark directory."""
+    markers = (
+        "config.json", "mcp.json", "keys.json", "sessions.jsonl",
+        "dictionary.json", "profile.yaml", "hark",
+    )
     try:
-        return path.is_dir() and next(path.iterdir(), None) is not None
+        return path.is_dir() and any((path / marker).exists() for marker in markers)
     except OSError:
         return False
 

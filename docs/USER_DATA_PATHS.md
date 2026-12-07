@@ -17,7 +17,7 @@ The root currently contains the Standalone config, local MCP definitions, API ke
 - `HARK_HOME` overrides the entire root. This preserves the existing unified-root behavior for users and scripts that already set it.
 - `HARK_KEYS_PATH` overrides the API key-pool file.
 - `HARK_MCP_CONFIG` overrides the MCP config file.
-- If `HARK_HOME` is not set and the user's legacy `~/.hark` directory is non-empty, HARK continues using that directory in place. It does not copy, migrate, or delete any files.
+- If `HARK_HOME` is not set and the user's legacy `~/.hark` directory contains a recognized HARK file or data folder, HARK continues using that directory in place. It does not copy, migrate, or delete any files.
 - If the new `keys.json` is absent but the legacy `~/.config/gemini-api/keys.json` exists, the pool continues reading the legacy file. A new file at the resolved HARK root takes precedence.
 
 These rules are intentionally conservative: changing the default location must not make an existing profile look empty or cause an automatic move of credentials.
@@ -35,7 +35,7 @@ This PR centralizes HARK-owned per-user storage. It does not make every capabili
 
 ## Privacy items deliberately not claimed as solved here
 
-- The Brain API key setting is currently persisted in the local configuration file as a plain value. It is excluded from settings export, but this PR does not add OS credential-store encryption.
+- The Brain API key setting, API key-pool file, and MCP server environment values can currently be persisted locally as plain values. The Brain API key is excluded from settings export, but this PR does not add OS credential-store encryption.
 - The event journal can include serialized tool arguments. Keeping the journal on the user's machine does not make every recorded value safe to retain. A later privacy-focused change must minimize, redact, and let users control journal retention.
 - A local data directory is not an access-control boundary against other processes running as the same OS user.
 
