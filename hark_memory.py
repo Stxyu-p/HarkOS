@@ -186,49 +186,6 @@ def recall_memory(query: str) -> dict[str, Any]:
     return out
 
 
-def remember(text: str, kind: str = "") -> dict[str, Any]:
-    """Save one durable fact through the profile's own memory provider (memcore here)."""
-    core = _core()
-    text = re.sub(r"\s+", " ", str(text or "")).strip()[:2000]
-    if not text:
-        return {"error": "text is required"}
-    name = core.effective_memory_provider()
-    if name != "memcore":
-        return {"error": f"Memory is set to {name}; switch it to memcore to save memories."}
-    args = ["remember", text, "--project", str(core.load_settings().get("memory_project") or "default")]
-    kind = str(kind or "").strip().lower()
-    if kind in ("fact", "decision", "preference", "note", "lesson"):
-        args += ["--type", kind]
-    ensure_project(args[args.index("--project") + 1])
-    done = core._memcore_cli(*args)
-    failed = memcore_error(done)
-    if failed:
-        return {"error": core._clip(failed, 300)}
-    found = re.search(r"mem-[0-9a-f]{12}", done.stdout or "")
-    return {"status": "saved", "id": found.group(0) if found else "", "provider": "memcore"}
-
-
-def memcore_cli(*args: str) -> Optional[subprocess.CompletedProcess]:
-    exe = shutil.which("memcore")
-    if not exe:
-        return None
-    try:
-        return subprocess.run([exe, *args], capture_output=True, text=True, timeout=8,
-                              stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def memcore_error(done: Optional[subprocess.CompletedProcess]) -> str:
-    """memcore reports ``error: …`` on stdout and still exits 0, so the exit code alone lies."""
-    if done is None:
-        return "The memcore command is not available on this machine."
-    text = ((done.stdout or "") + (done.stderr or "")).strip()
-    if done.returncode != 0 or text.startswith("error:"):
-        return text[:300] or "memcore refused it."
-    return ""
-
-
 def _memcore_plugin_settings() -> dict[str, Any]:
     """Read Hermes MemCore binding only when HARK is hosted by Hermes."""
     try:
@@ -461,7 +418,6 @@ def journal_note(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         pass
     project = str(settings.get("journal_project") or "hark")
-    ensure_project(project)
     if not ensure_project(project):
         return {"status": "refused", "detail": "MemCore project or agent membership could not be provisioned."}
     done = _memcore_cli("remember", text, "--project", project, "--agent", memcore_agent_name(), "--type", "note")
