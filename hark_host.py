@@ -106,4 +106,12 @@ def resolve_api_key(env_names: Sequence[str], pool_module: Any = None) -> tuple[
         val = os.environ.get(name, "").strip()
         if val:
             return val, f"env:{name}"
+    # Secure OS credential storage is Standalone-only. Never fall back to a plaintext file.
+    try:
+        from hark_credentials import get_gemini_live_api_key
+        val = get_gemini_live_api_key()
+        if val:
+            return val, "keyring"
+    except Exception as exc:
+        logger.debug("hark_host: OS credential store unavailable (%s)", type(exc).__name__)
     return None, None

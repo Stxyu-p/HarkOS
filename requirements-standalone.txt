@@ -1,0 +1,2 @@
+# Optional: enable OS-native credential storage in the Standalone first-run wizard.
+keyring>=25.6

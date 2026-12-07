@@ -9,6 +9,7 @@ gets a single-use ephemeral token whose constraints lock the whole voice session
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import base64
 import datetime as _dt
 import importlib.util
@@ -25,6 +26,12 @@ import zipfile
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from hark_credentials import (
+    CredentialStoreUnavailable,
+    credential_store_status,
+    delete_gemini_live_api_key,
+    set_gemini_live_api_key,
+)
 
 _CORE_PATH = Path(__file__).resolve().parent.parent / "hark_core.py"
 _CORE_NAME = "hermes_hark_core"
@@ -73,6 +80,85 @@ def _raise(exc: Exception) -> NoReturn:
 @router.get("/status")
 async def get_status() -> dict[str, Any]:
     return await asyncio.to_thread(_core().status)
+
+
+def _require_loopback_credential_write(request: Request) -> None:
+    """Secret writes are accepted only from a local browser on the same machine."""
+    client_host = request.client.host if request.client else ""
+    try:
+        address = ipaddress.ip_address(client_host)
+        is_loopback = address.is_loopback or bool(address.ipv4_mapped and address.ipv4_mapped.is_loopback)
+    except ValueError:
+        is_loopback = False
+    if not is_loopback:
+        raise HTTPException(status_code=403, detail="Credential changes are only allowed from this device.")
+
+    origin = request.headers.get("origin", "")
+    if origin:
+        from urllib.parse import urlsplit
+        origin_host = (urlsplit(origin).hostname or "").lower()
+        if origin_host not in {"localhost", "127.0.0.1", "::1"}:
+            raise HTTPException(status_code=403, detail="Credential changes require a localhost origin.")
+
+
+@router.get("/setup/status")
+async def get_setup_status() -> dict[str, Any]:
+    """Return setup readiness and credential-store capability without exposing any secret."""
+    core = _core()
+    key, source = await asyncio.to_thread(core.resolve_api_key)
+    standalone = bool(core._host().is_standalone())
+    store = await asyncio.to_thread(credential_store_status) if standalone else {
+        "available": False,
+        "backend": "Hermes Secret Scope",
+        "reason": "Credentials are managed by the active Hermes profile.",
+    }
+    return {
+        "ok": True,
+        "host_mode": "standalone" if standalone else "hermes",
+        "configured": bool(key),
+        "key_source": source or "",
+        "credential_store": store,
+    }
+
+
+@router.post("/setup/credentials")
+async def post_setup_credentials(body: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Store a Gemini Live key in the OS credential manager; never echo or persist it in config."""
+    _require_loopback_credential_write(request)
+    core = _core()
+    if not core._host().is_standalone():
+        raise HTTPException(status_code=409, detail="Use the active Hermes profile's secret settings.")
+    payload = body if isinstance(body, dict) else {}
+    value = payload.get("api_key")
+    try:
+        await asyncio.to_thread(set_gemini_live_api_key, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except CredentialStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    key, source = await asyncio.to_thread(core.resolve_api_key)
+    return {
+        "ok": True,
+        "stored": True,
+        "configured": bool(key),
+        "key_source": source or "",
+        "credential_store": await asyncio.to_thread(credential_store_status),
+    }
+
+
+@router.delete("/setup/credentials")
+async def delete_setup_credentials(request: Request) -> dict[str, Any]:
+    """Remove only the HARK-managed OS credential; environment and key-pool sources are untouched."""
+    _require_loopback_credential_write(request)
+    core = _core()
+    if not core._host().is_standalone():
+        raise HTTPException(status_code=409, detail="Use the active Hermes profile's secret settings.")
+    try:
+        removed = await asyncio.to_thread(delete_gemini_live_api_key)
+    except CredentialStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    key, source = await asyncio.to_thread(core.resolve_api_key)
+    return {"ok": True, "removed": bool(removed), "configured": bool(key), "key_source": source or ""}
 
 
 @router.get("/journal")
