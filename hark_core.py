@@ -1390,7 +1390,7 @@ def _persona_slider_guidance(warmth: str, pushback: str, verbosity: str, playful
 
 # ── v3 shared runtime singletons & helpers ──────────────────────────────────────────────────────
 
-MISSION_RUNNER = MissionRunner()
+MISSION_RUNNER = MissionRunner(restore_on_init=False)
 EVOLUTION_ENGINE = EvolutionEngine()
 DICTATE_ENGINE = DictateEngine()
 TRINITY: dict[str, Any] = {

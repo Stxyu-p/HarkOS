@@ -40,14 +40,9 @@ _PATH_KEYS = ("path", "file_path", "target_file", "filename", "filepath")
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
-def _default_snapshot_root() -> Path:
-    """Keep mission rollback snapshots inside the active HARK user-data root."""
-    return resolve_user_paths().root / "snapshots"
-
-
 def _default_hark_home() -> Path:
-    raw = os.environ.get("HARK_HOME", "").strip()
-    return Path(raw).expanduser() if raw else Path.home() / ".hark"
+    """Keep mission journals and snapshots inside the active HARK user-data root."""
+    return resolve_user_paths().root
 
 
 def _default_snapshot_root() -> Path:
@@ -102,8 +97,10 @@ class MissionSnapshot:
             pass
         self._lock = threading.Lock()
         self._entries: dict[str, dict[str, Any]] = {}
+        self._committed: set[str] = set()
         self.load_error = ""
         self._load_manifest()
+        self._committed = set(self._entries.keys())
 
     def _load_manifest(self) -> None:
         if not self.manifest_path.is_file():
@@ -210,15 +207,17 @@ class MissionSnapshot:
         changed = (bool(pre_state["existed"]) != now_exists) or (
             now_exists and _sha256(p.read_bytes()) != str(pre_state.get("sha256") or "")
         )
+        key = str(p.resolve())
         if changed:
             # The write-ahead entry should already exist. This also keeps direct callers safe.
             self.prepare_pre_state(pre_state)
-        else:
-            # A successful no-op must not leave a deletion/restoration claim behind:
-            # otherwise rollback could affect a file created later by unrelated work.
-            key = str(p.resolve())
             with self._lock:
-                if key in self._entries:
+                self._committed.add(key)
+        else:
+            # A successful no-op must not leave an uncommitted deletion/restoration claim behind,
+            # while never erasing rollback coverage committed by an earlier step.
+            with self._lock:
+                if key in self._entries and key not in self._committed:
                     candidate = dict(self._entries)
                     candidate.pop(key, None)
                     self._write_manifest_locked(candidate)
@@ -446,6 +445,7 @@ class MissionRunner:
         snapshot_root: Optional[Path] = None,
         strike_limit: int = 3,
         journal_path: Optional[Path] = None,
+        restore_on_init: bool = True,
     ) -> None:
         self._snapshot_root = Path(snapshot_root) if snapshot_root is not None else None
         self._strike_limit = max(2, int(strike_limit))
@@ -454,7 +454,8 @@ class MissionRunner:
             journal_base = self._snapshot_root.parent if self._snapshot_root is not None else _default_hark_home()
             journal_path = journal_base / "missions.sqlite3"
         self._journal = MissionJournal(Path(journal_path))
-        self._restore_missions()
+        if restore_on_init:
+            self._restore_missions()
 
     def _persist(self, rec: MissionRecord) -> None:
         self._journal.save(rec)
@@ -749,12 +750,15 @@ class MissionRunner:
                             rec.snapshot.commit_if_changed(ps)
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during tool execution")
                     if isinstance(out, dict) and (out.get("needs_approval") or out.get("status") == "needs_approval"):
-                        out, err_msg, pre = self._handle_approval(rec, t_name, t_args, out, approval_queue, bus, pct, tool_executor)
+                        out, err_msg, approved_pre = self._handle_approval(rec, t_name, t_args, out, approval_queue, bus, pct, tool_executor)
+                        pre = approved_pre or pre
                         if rec._cancel_flag:
                             for ps in pre:
                                 rec.snapshot.commit_if_changed(ps)
                             return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during approval")
                         if isinstance(out, dict) and out.get("approval_expired"):
+                            for ps in pre:
+                                rec.snapshot.commit_if_changed(ps)
                             rec.error = str(out.get("error") or f"Approval expired for {t_name}")
                             return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
                     for ps in pre:

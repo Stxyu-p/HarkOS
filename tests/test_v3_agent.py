@@ -639,6 +639,8 @@ def test_mission_snapshot_is_durable_before_tool_side_effect(tmp_path: Path):
     checked = threading.Event()
 
     def brain(messages, system=""):
+        if checked.is_set():
+            return {"text": "done", "tool_calls": []}
         return {"text": "mutate", "tool_calls": [{"name": "mutate", "args": {"path": str(target)}}]}
 
     def tool(name, args):
