@@ -286,6 +286,14 @@ class MissionRunner:
                     if status == "expired":
                         rec._resume_decision = {"approved": False, "expired": True}
                         break
+                    if status in ("approved", "rejected", "denied"):
+                        rec._resume_decision = {
+                            "approved": status == "approved",
+                            "source": (item.get("decision_source") if isinstance(item, dict)
+                                       else getattr(item, "decision_source", None)),
+                            "note": "Approval was rejected" if status != "approved" else "",
+                        }
+                        break
         rec.pending_approval = None
         if rec._cancel_flag:
             return {"cancelled": True}, "", []
