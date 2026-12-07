@@ -256,7 +256,7 @@ def memory_inventory() -> dict[str, Any]:
     })
 
     memcore_available = bool(shutil.which("memcore"))
-    if provider == "memcore" or memcore_available:
+    if provider == "memcore" or memcore_available or call_journal:
         stores.append({
             "id": "memcore",
             "name": "MemCore",
@@ -273,6 +273,7 @@ def memory_inventory() -> dict[str, Any]:
             "hark_capabilities": {
                 "search": memcore_available,
                 "remember": memcore_available and provider == "memcore",
+                "journal_write": memcore_available and call_journal,
                 "export": False,
                 "delete": False,
                 "lifecycle_management": False,
