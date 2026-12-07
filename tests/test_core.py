@@ -539,13 +539,14 @@ def test_a_missing_journal_project_is_created_before_the_note(home, core, monkey
     monkeypatch.setattr(core, "_memcore_cli", fake)
     core.journal_note({"asked": ["note it"]})
     assert seen[0][:3] == ("project", "add", "hark")
-    assert seen[1][:3] == ("member", "add", "hark")
-    assert seen[2][0] == "remember"
+    assert seen[1][:2] == ("agent", "add")
+    assert seen[2][:3] == ("member", "add", "hark")
+    assert seen[3][0] == "remember"
 
 
 def test_an_error_line_on_stdout_is_not_a_saved_note(home, core, monkeypatch):
     memory = core._memory()
-    monkeypatch.setattr(memory, "_READY_PROJECTS", {"hark"})
+    monkeypatch.setattr(memory, "ensure_project", lambda *a, **kw: True)
     monkeypatch.setattr(core, "_memcore_cli", lambda *a: type(
         "Done", (), {"returncode": 0, "stdout": "error: missing_project:hark\n", "stderr": ""})())
     out = core.journal_note({"asked": ["note it"]})
