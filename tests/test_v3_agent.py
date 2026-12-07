@@ -565,6 +565,7 @@ def test_mission_cancel_during_tool_waits_before_rollback(tmp_path: Path):
     rec = runner.wait(mid, timeout=2.0)
     assert rec is not None and rec.state == MissionState.CANCELLED
     assert target.read_text(encoding="utf-8") == "changed"
+    assert rec.tool_invocations[0]["state"] == "succeeded"
     rolled_back = runner.rollback(mid)
     assert rolled_back["ok"] is True
     assert target.read_text(encoding="utf-8") == "original"
@@ -797,7 +798,7 @@ def test_mission_tool_invocation_ledger_is_compact_and_verified(tmp_path: Path):
     assert invocation["attempt_count"] == 1
     assert invocation["argument_keys"] == ["api_key", "query"]
     assert len(invocation["args_digest"]) == 64
-    assert len(invocation["idempotency_key"]) == 64
+    assert len(invocation["correlation_key"]) == 64
     assert len(invocation["result_digest"]) == 64
     assert "private-token-value" not in json.dumps(invocation, ensure_ascii=False)
 
@@ -807,3 +808,22 @@ def test_mission_tool_invocation_ledger_is_compact_and_verified(tmp_path: Path):
     assert persisted is not None
     assert persisted.tool_invocations[0]["state"] == "succeeded"
     assert persisted.tool_invocations[0]["args_digest"] == invocation["args_digest"]
+
+
+
+def test_mission_tool_exception_is_unknown_not_definite_failure(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {"text": "submit action", "tool_calls": [{"name": "external_write", "args": {"target": "remote"}}]}
+        return {"text": "Action outcome requires review", "tool_calls": []}
+
+    def tool(name, args):
+        raise TimeoutError("connection dropped after request dispatch")
+
+    mid = runner.start_mission("Perform remote write", brain, tool)
+    rec = runner.wait(mid, timeout=3.0)
+    assert rec is not None
+    assert rec.tool_invocations[0]["state"] == "unknown"
+    assert "connection dropped" in rec.steps[0]["error"]
