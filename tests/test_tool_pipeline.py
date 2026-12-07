@@ -52,6 +52,24 @@ def test_pipeline_auto_captures_redacted_and_deduplicated_errors(home, core, mon
     assert "ordinary.txt" not in str(rows[0]["context"])
 
 
+def test_mission_tool_failures_are_not_captured_twice_by_the_pipeline(home, core, monkeypatch):
+    from hark.agent.evolve import EvolutionEngine
+
+    evo = EvolutionEngine(base_dir=home.path / ".hark-evolution-mission")
+    monkeypatch.setattr(core, "get_evolution_engine", lambda: evo)
+    monkeypatch.setattr(core, "load_settings", lambda: {
+        **core.DEFAULT_SETTINGS, "evolution_auto_capture": True,
+    })
+
+    result = core.capture_evolution_incident(
+        "shell", "command failed", {"__argument_keys": ["command"]},
+        {"mission": True, "source": "tool_pipeline"},
+    )
+
+    assert result is None
+    assert evo.list_incidents() == []
+
+
 def test_pipeline_auto_capture_respects_the_user_setting(home, core, monkeypatch):
     from dataclasses import replace
 
