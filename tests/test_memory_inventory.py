@@ -42,7 +42,7 @@ def _inventory(tmp_path, monkeypatch, provider="native", memcore="/usr/bin/memco
     home = tmp_path / "profile"
     (home / "memories").mkdir(parents=True)
     (home / "hark").mkdir()
-    hark_memory.bind_core(_Core(home, provider=provider))
+    monkeypatch.setattr(hark_memory, "_CORE_REF", _Core(home, provider=provider))
     monkeypatch.setattr(hark_memory.shutil, "which", lambda name: memcore if name == "memcore" else None)
     return home, hark_memory.memory_inventory()
 
