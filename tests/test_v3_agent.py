@@ -518,6 +518,7 @@ def test_mission_cancel_waits_for_inflight_brain_to_finish(tmp_path: Path):
     mid = runner.start_mission("Cancel during planning", brain, lambda name, args: {"ok": True})
     assert brain_entered.wait(2.0)
     assert runner.cancel(mid) is True
+    assert runner.get_mission(mid).to_dict()["cancel_requested"] is True
 
     rec = runner.wait(mid, timeout=0.05)
     assert rec is not None
