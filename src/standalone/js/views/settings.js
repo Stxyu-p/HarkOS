@@ -437,11 +437,19 @@ export function createSettingsView(ctx) {
       const artifacts = (store.artifacts || []).map(item =>
         esc(item.name) + ' · ' + (item.present ? Number(item.size_bytes || 0).toLocaleString() + ' bytes' : item.blocked_symlink ? 'blocked symlink' : item.unreadable ? 'unreadable' : 'not present')
       ).join(' · ')
+      const retention = store.retention
+        ? 'Retention: ' + (store.retention.max_items == null ? 'provider-defined' : 'max ' + store.retention.max_items + ' items') + (store.retention.expires_after_days == null ? ' · no age expiry' : ' · ' + store.retention.expires_after_days + ' day expiry')
+        : ''
+      const namespaces = store.namespaces
+        ? 'Namespaces: memory=' + String(store.namespaces.memory_project || '') + ' · journal=' + String(store.namespaces.journal_project || '')
+        : ''
       return '<div class="setting-row setting-row--stack"><div class="setting-row__info">' +
         '<span class="setting-row__label">' + esc(store.name) + ' <span class="badge mono">' + esc(status) + '</span></span>' +
         '<span class="setting-row__hint">Owner: ' + esc(store.owner || 'unknown') + ' · Storage: ' + esc(store.storage || 'provider-managed') + '</span>' +
         (store.notes ? '<span class="setting-row__hint">' + esc(store.notes) + '</span>' : '') +
         (artifacts ? '<span class="setting-row__hint mono">' + artifacts + '</span>' : '') +
+        (namespaces ? '<span class="setting-row__hint">' + esc(namespaces) + '</span>' : '') +
+        (retention ? '<span class="setting-row__hint">' + esc(retention) + '</span>' : '') +
         '<span class="setting-row__hint">HARK access: ' + esc(caps.join(', ') || 'none exposed') + ' · Provider operations: ' + esc(providerCaps) + '</span>' +
         '</div></div>'
     }).join('')
