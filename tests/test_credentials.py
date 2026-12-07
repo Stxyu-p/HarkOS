@@ -57,7 +57,8 @@ def test_host_resolves_os_keyring_after_existing_sources(monkeypatch):
 
     _fake_keyring(monkeypatch)
     hark_credentials.set_gemini_live_api_key("keyring-secret")
-    monkeypatch.delenv("GEMINI_LIVE_API_KEY", raising=False)
+    for name in ("GEMINI_LIVE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     pool = types.SimpleNamespace(load_pool_keys=lambda: [])
     assert hark_host.resolve_api_key(("GEMINI_LIVE_API_KEY",), pool) == ("keyring-secret", "keyring")
 
