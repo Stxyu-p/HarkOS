@@ -118,12 +118,14 @@ class MissionRecord:
     _resume_decision: dict[str, Any] = field(default_factory=dict, repr=False)
     _cancel_flag: bool = field(default=False, repr=False)
     _approval_queue: Any = field(default=None, repr=False)
+    _state_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "state": self.state.value, "steps": list(self.steps),
                 "result": self.result, "error": self.error, "playbook_loaded": bool(self.playbook),
                 "pending_approval": self.pending_approval, "files_touched": self.snapshot.files_touched,
-                "steering_notes": list(self.steering_notes), "created_at": self.created_at, "updated_at": self.updated_at}
+                "steering_notes": list(self.steering_notes), "cancel_requested": self._cancel_flag,
+                "created_at": self.created_at, "updated_at": self.updated_at}
 
 def _emit(bus: Any, kind: str, step: str, detail: str, pct: Optional[int] = None, status: str = "working", meta: Optional[dict[str, Any]] = None) -> None:
     if bus is not None:
@@ -201,10 +203,17 @@ class MissionRunner:
 
     def pause_human(self, mission_id: str, reason: str = "Paused for human input") -> bool:
         rec = self.get_mission(mission_id)
-        if rec is None or rec.state in TERMINAL_STATES:
+        if rec is None:
             return False
-        rec._resume_ev.clear()
-        rec.state, rec.pending_approval, rec.updated_at = MissionState.PAUSED_HUMAN, {"reason": reason, "tier": 0, "click_only": False}, time.time()
+        with rec._state_lock:
+            if rec._done_ev.is_set() or rec.state in TERMINAL_STATES or rec._cancel_flag:
+                return False
+            rec._resume_ev.clear()
+            rec.state, rec.pending_approval, rec.updated_at = (
+                MissionState.PAUSED_HUMAN,
+                {"reason": reason, "tier": 0, "click_only": False},
+                time.time(),
+            )
         return True
 
     def resume(self, mission_id: str, approved: bool = True, source: str = "ui_click", note: str = "") -> bool:
@@ -222,20 +231,36 @@ class MissionRunner:
         return True
 
     def cancel(self, mission_id: str) -> bool:
+        """Request cooperative cancellation; completion is reported by the worker."""
         rec = self.get_mission(mission_id)
-        if rec is None or rec.state in TERMINAL_STATES:
+        if rec is None:
             return False
-        rec._cancel_flag, rec._resume_decision, rec.state, rec.updated_at = True, {"approved": False, "cancelled": True}, MissionState.CANCELLED, time.time()
+        with rec._state_lock:
+            if rec._done_ev.is_set() or rec.state in TERMINAL_STATES:
+                return False
+            rec._cancel_flag = True
+            rec._resume_decision = {"approved": False, "cancelled": True}
+            rec.updated_at = time.time()
+        # Wake approval/pause waits. Never signal _done_ev here: an in-flight
+        # brain/tool call may still be mutating external state.
         rec._resume_ev.set()
-        rec._done_ev.set()
         return True
 
     def rollback(self, mission_id: str) -> dict[str, Any]:
         rec = self.get_mission(mission_id)
-        return rec.snapshot.rollback() if rec else {"ok": False, "error": f"Unknown mission '{mission_id}'"}
+        if rec is None:
+            return {"ok": False, "error": f"Unknown mission '{mission_id}'"}
+        if not rec._done_ev.is_set():
+            return {"ok": False, "error": "Mission is still running; wait for worker completion before rollback"}
+        return rec.snapshot.rollback()
 
     def _set_state(self, rec: MissionRecord, state: MissionState, bus: Any, detail: str = "", pct: Optional[int] = None) -> None:
-        rec.state, rec.updated_at = state, time.time()
+        with rec._state_lock:
+            # Resolve the cancel-vs-completion race atomically: whichever
+            # transition acquires the lock first determines the terminal state.
+            if rec._cancel_flag and state in TERMINAL_STATES and state != MissionState.CANCELLED:
+                state, detail = MissionState.CANCELLED, "Cancelled"
+            rec.state, rec.updated_at = state, time.time()
         st = "done" if state == MissionState.DONE else ("error" if state == MissionState.FAILED else "working")
         _emit(bus, "mission", state.value, detail or rec.goal, pct=pct, status=st, meta={"mission_id": rec.id})
 
@@ -254,12 +279,35 @@ class MissionRunner:
         rec.pending_approval = {"approval_id": aid, "tool": t_name, "args": t_args, "tier": tier, "click_only": click_only}
         rec._resume_ev.clear()
         self._set_state(rec, MissionState.WAITING_APPROVAL, bus, f"Waiting Tier {tier} approval for {t_name}", pct=pct)
-        rec._resume_ev.wait()
+        # Wake on explicit answer/cancel, but also observe queue TTL expiry.
+        # ApprovalQueue.get() lazily expires stale items and returns their status.
+        while not rec._resume_ev.wait(timeout=0.1):
+            if rec._cancel_flag:
+                break
+            if approval_queue is not None and aid:
+                getter = getattr(approval_queue, "get", None)
+                if callable(getter):
+                    item = getter(aid)
+                    status = (item.get("status") if isinstance(item, dict)
+                              else getattr(item, "status", None))
+                    if status == "expired":
+                        rec._resume_decision = {"approved": False, "expired": True}
+                        break
+                    if status in ("approved", "rejected", "denied"):
+                        rec._resume_decision = {
+                            "approved": status == "approved",
+                            "source": (item.get("decision_source") if isinstance(item, dict)
+                                       else getattr(item, "decision_source", None)),
+                            "note": "Approval was rejected" if status != "approved" else "",
+                        }
+                        break
         rec.pending_approval = None
         if rec._cancel_flag:
             return {"cancelled": True}, "", []
         dec = rec._resume_decision
         self._set_state(rec, MissionState.EXECUTING, bus, f"Resumed ({dec.get('approved')})", pct=pct)
+        if dec.get("expired"):
+            return {"error": f"Approval expired for {t_name}", "approval_expired": True}, f"Approval expired for {t_name}", []
         if not dec.get("approved"):
             return {"rejected": True, "note": dec.get("note") or "User denied approval"}, "", []
         pre = [rec.snapshot.capture_pre_state(p) for p in _candidate_paths(t_args)]
@@ -272,6 +320,8 @@ class MissionRunner:
                   skill_loader: Optional[Callable[[str], Any]], bus: Any, approval_queue: Any,
                   max_steps: int, verifier: Optional[Callable[[MissionRecord], tuple[bool, str]]]) -> None:
         try:
+            if rec._cancel_flag:
+                return
             self._set_state(rec, MissionState.PLANNING, bus, f"Planning: {rec.goal}", pct=5)
             sys_prompt = "You are hark MissionRunner executing a multi-step autonomous mission."
             if skill_loader is not None:
@@ -300,14 +350,20 @@ class MissionRunner:
                     messages.append({"role": "user", "content": f"[USER STEERING] {note}"})
                     _emit(bus, "mission", "steer", note, meta={"mission_id": rec.id})
                 reply = _call_brain(brain, messages, sys_prompt)
+                if rec._cancel_flag:
+                    return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                 text, tool_calls = str(reply.get("text") or "").strip(), list(reply.get("tool_calls") or [])
                 if not tool_calls:
                     self._set_state(rec, MissionState.VERIFYING, bus, "Verifying result", pct=90)
                     if verifier is not None:
                         ok, note = verifier(rec)
+                        if rec._cancel_flag:
+                            return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                         if not ok:
                             rec.error = note or "Verification failed"
                             return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
+                    if rec._cancel_flag:
+                        return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                     rec.result = text
                     return self._set_state(rec, MissionState.DONE, bus, text[:160] or "Mission complete", pct=100)
                 messages.append({"role": "assistant", "content": text, "tool_calls": tool_calls})
@@ -323,10 +379,19 @@ class MissionRunner:
                         out = _call_tool(tool_executor, t_name, t_args, approved=False)
                     except Exception as exc:
                         out, err_msg = {"error": str(exc)}, str(exc)
+                    if rec._cancel_flag:
+                        for ps in pre:
+                            rec.snapshot.commit_if_changed(ps)
+                        return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during tool execution")
                     if isinstance(out, dict) and (out.get("needs_approval") or out.get("status") == "needs_approval"):
                         out, err_msg, pre = self._handle_approval(rec, t_name, t_args, out, approval_queue, bus, pct, tool_executor)
                         if rec._cancel_flag:
+                            for ps in pre:
+                                rec.snapshot.commit_if_changed(ps)
                             return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during approval")
+                        if isinstance(out, dict) and out.get("approval_expired"):
+                            rec.error = str(out.get("error") or f"Approval expired for {t_name}")
+                            return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
                     for ps in pre:
                         rec.snapshot.commit_if_changed(ps)
                     if isinstance(out, dict) and (out.get("error") or out.get("ok") is False):
@@ -344,4 +409,8 @@ class MissionRunner:
             rec.error = str(exc)
             self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
         finally:
+            # The worker is the sole authority that publishes terminal
+            # cancellation and signals completion after all in-flight work ends.
+            if rec._cancel_flag and rec.state not in TERMINAL_STATES:
+                self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
             rec._done_ev.set()

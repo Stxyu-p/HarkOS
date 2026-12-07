@@ -21,6 +21,7 @@ from hark.agent import (
     paste_at_cursor,
 )
 from hark.agent.dictate import VK_C, VK_CONTROL, VK_SHIFT, VK_V
+from hark.core.approvals import ApprovalQueue
 
 
 # --- Lightweight duck-typed test doubles ---
@@ -503,3 +504,92 @@ def test_dictate_engine_modes_dictionary_rewrite_and_history(tmp_path: Path):
     assert all(h["mode"] != "verbatim" for h in hist_thai)
     hist_en = engine.search_history("MemCore")
     assert len(hist_en) == 3
+
+
+def test_mission_cancel_waits_for_inflight_brain_to_finish(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    brain_entered, release_brain = threading.Event(), threading.Event()
+
+    def brain(messages, system=""):
+        brain_entered.set()
+        assert release_brain.wait(3.0)
+        return {"text": "late response", "tool_calls": []}
+
+    mid = runner.start_mission("Cancel during planning", brain, lambda name, args: {"ok": True})
+    assert brain_entered.wait(2.0)
+    assert runner.cancel(mid) is True
+    assert runner.get_mission(mid).to_dict()["cancel_requested"] is True
+
+    rec = runner.wait(mid, timeout=0.05)
+    assert rec is not None
+    assert not rec._done_ev.is_set()
+    assert runner.rollback(mid)["ok"] is False
+
+    release_brain.set()
+    rec = runner.wait(mid, timeout=2.0)
+    assert rec is not None and rec.state == MissionState.CANCELLED
+    assert rec._done_ev.is_set()
+
+
+def test_mission_cancel_during_tool_waits_before_rollback(tmp_path: Path):
+    target = tmp_path / "target.txt"
+    target.write_text("original", encoding="utf-8")
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    tool_entered, release_tool = threading.Event(), threading.Event()
+
+    def brain(messages, system=""):
+        return {"text": "write file", "tool_calls": [{"name": "write", "args": {"path": str(target)}}]}
+
+    def tool(name, args):
+        tool_entered.set()
+        assert release_tool.wait(3.0)
+        target.write_text("changed", encoding="utf-8")
+        return {"ok": True}
+
+    mid = runner.start_mission("Cancel during write", brain, tool)
+    assert tool_entered.wait(2.0)
+    assert runner.cancel(mid) is True
+    assert runner.wait(mid, timeout=0.05) is not None
+    assert not runner.get_mission(mid)._done_ev.is_set()
+    blocked = runner.rollback(mid)
+    assert blocked["ok"] is False and "still running" in blocked["error"]
+    assert target.read_text(encoding="utf-8") == "original"
+
+    release_tool.set()
+    rec = runner.wait(mid, timeout=2.0)
+    assert rec is not None and rec.state == MissionState.CANCELLED
+    assert target.read_text(encoding="utf-8") == "changed"
+    rolled_back = runner.rollback(mid)
+    assert rolled_back["ok"] is True
+    assert target.read_text(encoding="utf-8") == "original"
+
+
+def test_mission_approval_ttl_expiry_fails_instead_of_waiting_forever(tmp_path: Path):
+    class ShortTTLApprovalQueue(ApprovalQueue):
+        def propose(self, *args, **kwargs):
+            kwargs["ttl"] = 0.05
+            return super().propose(*args, **kwargs)
+
+    aq = ShortTTLApprovalQueue()
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages, system=""):
+        return {"text": "request approval", "tool_calls": [{"name": "deploy", "args": {}}]}
+
+    def tool(name, args, approved=False):
+        if not approved:
+            return {"needs_approval": True, "tier": 2, "summary": "Deploy"}
+        return {"ok": True}
+
+    mid = runner.start_mission("Approval expiry", brain, tool, approval_queue=aq)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        rec = runner.get_mission(mid)
+        if rec and rec.state == MissionState.WAITING_APPROVAL:
+            break
+        time.sleep(0.005)
+
+    rec = runner.wait(mid, timeout=2.0)
+    assert rec is not None and rec.state == MissionState.FAILED
+    assert "Approval expired" in rec.error
+    assert aq.list_all()[0].status == "expired"

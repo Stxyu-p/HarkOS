@@ -600,7 +600,7 @@ async def post_mission_cancel(mission_id: str) -> dict[str, Any]:
     if rec is None:
         raise HTTPException(status_code=404, detail=f"Unknown mission '{mission_id}'")
     cancelled = runner.cancel(mission_id)
-    return {"ok": True, "cancelled": cancelled, "mission": rec.to_dict()}
+    return {"ok": True, "cancelled": cancelled, "cancel_requested": cancelled, "mission": rec.to_dict()}
 
 
 @router.post("/missions/{mission_id}/rollback")
@@ -609,6 +609,8 @@ async def post_mission_rollback(mission_id: str) -> dict[str, Any]:
     if runner.get_mission(mission_id) is None:
         raise HTTPException(status_code=404, detail=f"Unknown mission '{mission_id}'")
     res = await asyncio.to_thread(runner.rollback, mission_id)
+    if not res.get("ok") and "still running" in str(res.get("error") or "").lower():
+        raise HTTPException(status_code=409, detail=res["error"])
     return {"ok": bool(res.get("ok")), **res}
 
 
