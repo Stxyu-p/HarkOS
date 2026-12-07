@@ -115,7 +115,7 @@ def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
         except OSError:
             return
         for ch in kids:
-            if len(entries) >= cap or (not include_hidden and ch.name.startswith(".")) or is_secret_path(ch):
+            if len(entries) >= cap or ch.is_symlink() or (not include_hidden and ch.name.startswith(".")) or is_secret_path(ch):
                 continue
             if ch.is_dir() and ch.name in _SKIP_DIRS:
                 continue
@@ -145,10 +145,10 @@ def fs_find(pattern: str, root: str = "", limit: int = 40,
     max_hits, is_glob, pat_low, matches = _clamp(limit, 40, 1, 200), any(c in pat for c in "*?[]"), pat.lower(), []
     for dp, dirs, files in os.walk(base):
         cur = Path(dp)
-        dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_DIRS and not is_secret_path(cur / d)]
+        dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_DIRS and not (cur / d).is_symlink() and not is_secret_path(cur / d)]
         for fn in sorted(files):
             fp = cur / fn
-            if is_secret_path(fp):
+            if fp.is_symlink() or is_secret_path(fp):
                 continue
             if fnmatch.fnmatch(fn.lower(), pat_low) if is_glob else (pat_low in fn.lower()):
                 matches.append({"path": str(fp), "rel": fp.relative_to(base).as_posix(), "name": fn})
@@ -245,7 +245,7 @@ def fs_grep(pattern: str, root: str = "", glob: str = "*", ignore_case: bool = T
         for dp, dirs, fns in os.walk(base):
             cur = Path(dp)
             dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_DIRS and not is_secret_path(cur / d)]
-            files.extend(cur / fn for fn in sorted(fns) if not is_secret_path(cur / fn) and fnmatch.fnmatch(fn, glob))
+            files.extend(cur / fn for fn in sorted(fns) if not (cur / fn).is_symlink() and not is_secret_path(cur / fn) and fnmatch.fnmatch(fn, glob))
     for fp in files:
         try:
             if fp.stat().st_size > _FILE_MAX_BYTES or b"\x00" in (raw := fp.read_bytes())[:2048]:
