@@ -287,6 +287,9 @@ def ensure_project(name: str) -> bool:
     created = _memcore_cli("project", "add", name)
     if memcore_error(created):
         return False
+    registered = _memcore_cli("agent", "add", agent)
+    if memcore_error(registered):
+        return False
     member = _memcore_cli("member", "add", name, agent)
     if memcore_error(member):
         return False
