@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -593,3 +594,163 @@ def test_mission_approval_ttl_expiry_fails_instead_of_waiting_forever(tmp_path: 
     assert rec is not None and rec.state == MissionState.FAILED
     assert "Approval expired" in rec.error
     assert aq.list_all()[0].status == "expired"
+
+
+def test_mission_journal_restores_completed_history_and_snapshot(tmp_path: Path):
+    journal_path = tmp_path / "missions.sqlite3"
+    snapshot_root = tmp_path / "snapshots"
+    target = tmp_path / "report.txt"
+    target.write_text("original", encoding="utf-8")
+    runner = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {"text": "write report", "tool_calls": [{"name": "write", "args": {"path": str(target)}}]}
+        return {"text": "report updated", "tool_calls": []}
+
+    def tool(name, args):
+        target.write_text("updated", encoding="utf-8")
+        return {"ok": True}
+
+    mid = runner.start_mission("Update report", brain, tool)
+    finished = runner.wait(mid, timeout=3.0)
+    assert finished is not None and finished.state == MissionState.DONE
+    assert target.read_text(encoding="utf-8") == "updated"
+
+    recovered = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+    restored = recovered.get_mission(mid)
+    assert restored is not None
+    assert restored.state == MissionState.DONE
+    assert restored.goal == "Update report"
+    assert restored.result == "report updated"
+    assert str(target.resolve()) in restored.snapshot.files_touched
+
+    rollback = recovered.rollback(mid)
+    assert rollback["ok"] is True
+    assert target.read_text(encoding="utf-8") == "original"
+
+
+def test_mission_snapshot_is_durable_before_tool_side_effect(tmp_path: Path):
+    journal_path = tmp_path / "missions.sqlite3"
+    snapshot_root = tmp_path / "snapshots"
+    target = tmp_path / "protected.txt"
+    target.write_text("before", encoding="utf-8")
+    runner = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+    checked = threading.Event()
+
+    def brain(messages, system=""):
+        if checked.is_set():
+            return {"text": "done", "tool_calls": []}
+        return {"text": "mutate", "tool_calls": [{"name": "mutate", "args": {"path": str(target)}}]}
+
+    def tool(name, args):
+        recs = runner.list_missions()
+        mid = recs[0]["id"]
+        manifest_path = snapshot_root / mid / "manifest.json"
+        assert manifest_path.is_file(), "write-ahead manifest must exist before the tool starts"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entry = next(row for row in manifest["entries"] if row["path"] == str(target.resolve()))
+        backup = snapshot_root / mid / entry["backup_path"]
+        assert backup.read_text(encoding="utf-8") == "before"
+        assert target.read_text(encoding="utf-8") == "before"
+        checked.set()
+        target.write_text("after", encoding="utf-8")
+        return {"ok": True}
+
+    mid = runner.start_mission("Protect file before mutation", brain, tool)
+    finished = runner.wait(mid, timeout=3.0)
+    assert checked.is_set()
+    assert finished is not None and finished.state == MissionState.DONE
+    assert target.read_text(encoding="utf-8") == "after"
+
+
+def test_restart_marks_active_mission_interrupted_and_recovers_snapshot(tmp_path: Path):
+    journal_path = tmp_path / "missions.sqlite3"
+    snapshot_root = tmp_path / "snapshots"
+    target = tmp_path / "inflight.txt"
+    target.write_text("stable", encoding="utf-8")
+    runner = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+    tool_started, release_tool = threading.Event(), threading.Event()
+    brain_calls = {"count": 0}
+
+    def brain(messages, system=""):
+        brain_calls["count"] += 1
+        if brain_calls["count"] == 1:
+            return {"text": "edit in flight", "tool_calls": [{"name": "edit", "args": {"path": str(target)}}]}
+        return {"text": "finished", "tool_calls": []}
+
+    def tool(name, args):
+        target.write_text("partial", encoding="utf-8")
+        tool_started.set()
+        assert release_tool.wait(3.0)
+        return {"ok": True}
+
+    mid = runner.start_mission("Interrupted file edit", brain, tool)
+    assert tool_started.wait(2.0)
+
+    restarted = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+    recovered = restarted.get_mission(mid)
+    assert recovered is not None
+    assert recovered.state == MissionState.INTERRUPTED
+    assert recovered._done_ev.is_set()
+    assert "automatic resume is disabled" in recovered.error
+    assert brain_calls["count"] == 1, "recovery must never replay the mission"
+
+    rollback = restarted.rollback(mid)
+    assert rollback["ok"] is True
+    assert target.read_text(encoding="utf-8") == "stable"
+    release_tool.set()
+    runner.wait(mid, timeout=2.0)
+
+
+def test_snapshot_rollback_fails_closed_on_missing_or_corrupt_backup(tmp_path: Path):
+    journal_path = tmp_path / "missions.sqlite3"
+    snapshot_root = tmp_path / "snapshots"
+    target = tmp_path / "keep.txt"
+    target.write_text("original", encoding="utf-8")
+    runner = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {"text": "write", "tool_calls": [{"name": "write", "args": {"path": str(target)}}]}
+        return {"text": "done", "tool_calls": []}
+
+    def tool(name, args):
+        target.write_text("changed", encoding="utf-8")
+        return {"ok": True}
+
+    mid = runner.start_mission("Corrupt backup test", brain, tool)
+    assert runner.wait(mid, timeout=3.0).state == MissionState.DONE
+    manifest_path = snapshot_root / mid / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    backup = snapshot_root / mid / manifest["entries"][0]["backup_path"]
+    backup.write_text("tampered", encoding="utf-8")
+
+    restarted = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+    result = restarted.rollback(mid)
+    assert result["ok"] is False
+    assert "checksum mismatch" in " ".join(result["errors"])
+    assert target.read_text(encoding="utf-8") == "changed"
+
+
+def test_noop_tool_does_not_leave_stale_snapshot_entry(tmp_path: Path):
+    journal_path = tmp_path / "missions.sqlite3"
+    snapshot_root = tmp_path / "snapshots"
+    target = tmp_path / "later.txt"
+    runner = MissionRunner(snapshot_root=snapshot_root, journal_path=journal_path)
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {"text": "inspect only", "tool_calls": [{"name": "inspect", "args": {"path": str(target)}}]}
+        return {"text": "inspection complete", "tool_calls": []}
+
+    mid = runner.start_mission("No-op inspection", brain, lambda name, args: {"ok": True})
+    finished = runner.wait(mid, timeout=3.0)
+    assert finished is not None and finished.state == MissionState.DONE
+    assert finished.snapshot.files_touched == []
+
+    # A later unrelated file at the same path must not be removed by this mission's rollback.
+    target.write_text("created later", encoding="utf-8")
+    rollback = runner.rollback(mid)
+    assert rollback["ok"] is True
+    assert target.read_text(encoding="utf-8") == "created later"
