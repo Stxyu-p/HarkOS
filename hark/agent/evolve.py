@@ -38,6 +38,63 @@ def _norm_key(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "").strip()).casefold()
 
 
+_SECRET_FIELD_RE = re.compile(
+    r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization)?|"
+    r"password|passwd|secret|credential|cookie|session[_-]?id|private[_-]?key)",
+    re.IGNORECASE,
+)
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|passwd|secret|credential|cookie|session[_-]?id|private[_-]?key)\b(\s*[:=]\s*)(["'])(.*?)\3"""
+)
+_SECRET_BARE_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|passwd|secret|credential|cookie|session[_-]?id|private[_-]?key)\b(\s*[:=]\s*)[^\s,;&]+"
+)
+
+
+def _redact_text(value: Any, limit: int = 1000) -> str:
+    """Remove common credential forms and home-directory usernames from persisted text."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = re.sub(
+        r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----",
+        "[REDACTED PRIVATE KEY]", text, flags=re.IGNORECASE | re.DOTALL,
+    )
+    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", text)
+    text = re.sub(
+        r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)=)[^&\s]+",
+        r"\1[REDACTED]", text,
+    )
+    text = _SECRET_ASSIGNMENT_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
+    text = _SECRET_BARE_ASSIGNMENT_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
+    text = re.sub(r"\bAIza[0-9A-Za-z_-]{20,}\b", "[REDACTED API KEY]", text)
+    text = re.sub(r"\bsk-[A-Za-z0-9_-]{16,}\b", "[REDACTED API KEY]", text)
+    text = re.sub(r"(?i)([A-Z]:\\Users\\)[^\\\s]+", r"\1<user>", text)
+    text = re.sub(r"(?i)(/home/)[^/\s]+", r"\1<user>", text)
+    return text[:max(1, int(limit))]
+
+
+def _sanitize_context(value: Any, key: str = "", depth: int = 0) -> Any:
+    """Bound context size and redact credential-like fields recursively."""
+    if _SECRET_FIELD_RE.search(str(key or "")):
+        return "[REDACTED]"
+    if depth >= 4:
+        return "[TRUNCATED]"
+    if isinstance(value, dict):
+        clean: dict[str, Any] = {}
+        for raw_key, item in list(value.items())[:30]:
+            safe_key = _redact_text(raw_key, 80)
+            clean[safe_key] = _sanitize_context(item, safe_key, depth + 1)
+        return clean
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_context(item, key, depth + 1) for item in list(value)[:20]]
+    if isinstance(value, str):
+        return _redact_text(value, 500)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _redact_text(type(value).__name__, 80)
+
+
 def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
@@ -81,9 +138,11 @@ class EvolutionEngine:
         self._lock = threading.Lock()
 
     def log_incident(self, tool: str, error: str, context: Any = "", *, kind: str = "tool_error") -> dict[str, Any]:
-        """Append a structured incident with occurrence count to incidents.jsonl."""
-        tool_s, err_s = str(tool or "").strip() or "unknown", str(error or "").strip()[:1000]
+        """Append a structured incident, redacting credential-like content before persistence."""
+        tool_s = _redact_text(tool or "unknown", 120) or "unknown"
+        err_s = _redact_text(error, 1000)
         sig = (_norm_key(tool_s), _norm_key(err_s))
+        safe_context = _sanitize_context(context)
         with self._lock:
             prev = max(
                 (int(r.get("count") or 1) for r in _read_jsonl(self.incidents_path)
@@ -92,19 +151,77 @@ class EvolutionEngine:
             )
             entry = {
                 "id": f"inc-{uuid.uuid4().hex[:10]}", "ts": _now_iso(), "tool": tool_s, "error": err_s,
-                "context": context if isinstance(context, (dict, list, str, int, float, bool)) else str(context),
-                "count": prev + 1, "kind": str(kind or "tool_error"),
+                "context": safe_context, "count": prev + 1, "kind": str(kind or "tool_error"),
             }
             _append_jsonl(self.incidents_path, entry)
         return entry
 
-    def list_incidents(self, limit: int = 50, tool: Optional[str] = None) -> list[dict[str, Any]]:
+    def capture_incident(
+        self, tool: str, error: str, context: Any = "", *, kind: str = "auto_tool_error",
+    ) -> dict[str, Any]:
+        """Capture an automatically observed failure, grouping repeats without duplicating payloads."""
+        tool_s = _redact_text(tool or "unknown", 120) or "unknown"
+        err_s = _redact_text(error, 1000) or "Unknown error"
+        safe_context = _sanitize_context(context)
+        fingerprint = hashlib.sha256(
+            f"{_norm_key(tool_s)}\0{_norm_key(err_s)}".encode("utf-8", "replace")
+        ).hexdigest()
+        now = _now_iso()
         with self._lock:
             rows = _read_jsonl(self.incidents_path)
+            first = next((row for row in reversed(rows)
+                          if row.get("fingerprint") == fingerprint and row.get("kind") != "occurrence"), None)
+            if first is None:
+                entry = {
+                    "id": f"inc-{uuid.uuid4().hex[:10]}", "ts": now, "last_seen": now,
+                    "tool": tool_s, "error": err_s, "context": safe_context,
+                    "count": 1, "kind": str(kind or "auto_tool_error"), "fingerprint": fingerprint,
+                }
+                _append_jsonl(self.incidents_path, entry)
+                return dict(entry, deduplicated=False)
+
+            count = max(
+                (int(row.get("count") or 1) for row in rows if row.get("fingerprint") == fingerprint),
+                default=int(first.get("count") or 1),
+            ) + 1
+            _append_jsonl(self.incidents_path, {
+                "id": first.get("id"), "ts": now, "fingerprint": fingerprint,
+                "kind": "occurrence", "count": count,
+            })
+            return {
+                **first, "count": count, "last_seen": now, "deduplicated": True,
+            }
+
+    def list_incidents(self, limit: int = 50, tool: Optional[str] = None) -> list[dict[str, Any]]:
+        """Return legacy incidents plus automatically captured incidents grouped by fingerprint."""
+        with self._lock:
+            rows = _read_jsonl(self.incidents_path)
+        legacy: list[dict[str, Any]] = []
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            fingerprint = str(row.get("fingerprint") or "")
+            if not fingerprint:
+                legacy.append(row)
+                continue
+            if row.get("kind") == "occurrence":
+                current = grouped.get(fingerprint)
+                if current is not None:
+                    current["count"] = max(int(current.get("count") or 1), int(row.get("count") or 1))
+                    current["last_seen"] = str(row.get("ts") or current.get("last_seen") or current.get("ts") or "")
+                continue
+            current = grouped.get(fingerprint)
+            if current is None:
+                grouped[fingerprint] = dict(row)
+            else:
+                current["count"] = max(int(current.get("count") or 1), int(row.get("count") or 1))
+                current["last_seen"] = str(row.get("ts") or current.get("last_seen") or "")
+        combined = legacy + list(grouped.values())
         if tool:
             want = _norm_key(tool)
-            rows = [r for r in rows if _norm_key(r.get("tool", "")) == want]
-        return list(reversed(rows[-max(1, int(limit)) :]))
+            combined = [row for row in combined if _norm_key(row.get("tool", "")) == want]
+        combined.sort(key=lambda row: str(row.get("last_seen") or row.get("ts") or ""))
+        return list(reversed(combined[-max(1, int(limit)):]))
+
 
     def _load_json(self, path: Path, default: dict[str, Any]) -> dict[str, Any]:
         merged = json.loads(json.dumps(default))
