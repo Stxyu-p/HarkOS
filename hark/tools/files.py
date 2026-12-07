@@ -332,7 +332,8 @@ def fs_undo(path: str, ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         target = resolve_scoped_path(path, ctx, for_write=True)
     except PermissionError as exc:
         return {"error": str(exc)}
-    backups = [b for b in sorted(target.parent.glob(f"{target.name}.bak-*")) if not b.name.endswith(".used")]
+    backups = [b for b in sorted(target.parent.glob(f"{target.name}.bak-*"))
+               if not b.name.endswith(".used") and b.is_file() and not b.is_symlink()]
     if not backups:
         return {"error": f"No backup found for {path}."}
     newest = backups[-1]
