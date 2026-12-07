@@ -929,6 +929,27 @@ class MissionRunner:
                             for ps in pre:
                                 rec.snapshot.commit_if_changed(ps)
                             rec.error = str(out.get("error") or f"Approval expired for {t_name}")
+                        # The approved re-dispatch happens inside _handle_approval, after the
+                        # initial needs_approval response. Capture its failure here, once.
+                        approved_verification = out.get("verification") if isinstance(out, dict) else None
+                        approved_verification_failed = (
+                            isinstance(approved_verification, dict)
+                            and approved_verification.get("ok") is False
+                        )
+                        approved_failure = isinstance(out, dict) and (
+                            bool(out.get("error")) or out.get("ok") is False
+                        )
+                        if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected"))):
+                            if approved_failure or approved_verification_failed:
+                                approved_error = (
+                                    err_msg
+                                    or (str(out.get("error")) if isinstance(out, dict) and out.get("error") else "")
+                                    or (str(approved_verification.get("error"))
+                                        if approved_verification_failed and approved_verification.get("error") else "")
+                                    or ("postcondition verification failed" if approved_verification_failed
+                                        else "tool returned ok=False")
+                                )
+                                self._notify_incident(rec, t_name, approved_error, t_args, step_idx, call_idx)
                     if invocation.get("state") == "in_progress":
                         call_failed = (
                             bool(err_msg) or
