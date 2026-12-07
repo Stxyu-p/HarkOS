@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 import urllib.error
 import urllib.request
 
-from hark.llm.pool import FAST_TEXT_LADDER, POOL, KeyPool, PoolError, generate_text
+from hark.llm.pool import API_ROOT, FAST_TEXT_LADDER, POOL, KeyPool, PoolError, generate_text
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +180,7 @@ class BrainClient:
             }
         if self.config.mode == "openai_compat":
             return self._chat_openai_compat(messages, tools=tools, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
-        return self._chat_gemini(messages, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
+        return self._chat_gemini(messages, tools=tools, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
 
     def _chat_openai_compat(
         self,
@@ -232,21 +232,184 @@ class BrainClient:
             "delegate": False,
         }
 
+    @staticmethod
+    def _normalize_gemini_schema(schema: Any) -> Any:
+        if isinstance(schema, list):
+            return [BrainClient._normalize_gemini_schema(x) for x in schema]
+        if not isinstance(schema, dict):
+            return schema
+        out: dict[str, Any] = {}
+        for k, v in schema.items():
+            if k == "type" and isinstance(v, str):
+                out[k] = v.upper()
+            elif k in ("properties", "items", "enum", "required", "description"):
+                out[k] = BrainClient._normalize_gemini_schema(v) if k in ("properties", "items") else v
+        return out
+
+    @classmethod
+    def _openai_tools_to_gemini(cls, tools: Optional[Sequence[Mapping[str, Any]]]) -> list[dict[str, Any]]:
+        decls: list[dict[str, Any]] = []
+        for item in (tools or ()):
+            if not isinstance(item, Mapping):
+                continue
+            fn = item.get("function") if isinstance(item.get("function"), Mapping) else item
+            name = str(fn.get("name") or "").strip()
+            if not name:
+                continue
+            decl: dict[str, Any] = {"name": name, "description": str(fn.get("description") or "")}
+            params = fn.get("parameters")
+            if isinstance(params, Mapping) and params:
+                decl["parameters"] = cls._normalize_gemini_schema(dict(params))
+            decls.append(decl)
+        return [{"functionDeclarations": decls}] if decls else []
+
+    @staticmethod
+    def _messages_to_gemini_contents(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        contents: list[dict[str, Any]] = []
+        for msg in messages:
+            if not isinstance(msg, Mapping):
+                continue
+            role = str(msg.get("role") or "user").strip().lower()
+            content = msg.get("content", "")
+            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str)
+            if role == "tool":
+                tname = str(msg.get("name") or "tool").strip() or "tool"
+                try:
+                    parsed = json.loads(text) if isinstance(text, str) and text.strip().startswith("{") else {"output": text}
+                except ValueError:
+                    parsed = {"output": text}
+                if not isinstance(parsed, dict):
+                    parsed = {"output": parsed}
+                contents.append({"role": "user", "parts": [{"functionResponse": {"name": tname, "response": parsed}}]})
+                continue
+            if role == "assistant":
+                parts: list[dict[str, Any]] = []
+                if text.strip():
+                    parts.append({"text": text})
+                for tc in (msg.get("tool_calls") or ()):
+                    if not isinstance(tc, Mapping):
+                        continue
+                    tname = str(tc.get("name") or "").strip()
+                    targs = tc.get("arguments") or tc.get("args") or {}
+                    if tname:
+                        parts.append({"functionCall": {"name": tname, "args": targs if isinstance(targs, dict) else {}}})
+                if parts:
+                    contents.append({"role": "model", "parts": parts})
+                continue
+            if text.strip():
+                contents.append({"role": "user", "parts": [{"text": text}]})
+        return contents or [{"role": "user", "parts": [{"text": "Hello"}]}]
+
+    @staticmethod
+    def _parse_gemini_response(raw: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+        if not isinstance(raw, Mapping):
+            return "", [], {}
+        candidates = raw.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            return "", [], raw.get("usageMetadata") if isinstance(raw.get("usageMetadata"), dict) else {}
+        first = candidates[0] if isinstance(candidates[0], Mapping) else {}
+        content = first.get("content") if isinstance(first.get("content"), Mapping) else {}
+        parts = content.get("parts") if isinstance(content.get("parts"), list) else []
+        texts: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        for idx, part in enumerate(parts):
+            if not isinstance(part, Mapping):
+                continue
+            if isinstance(part.get("text"), str) and part["text"]:
+                texts.append(part["text"])
+            fc = part.get("functionCall")
+            if isinstance(fc, Mapping) and str(fc.get("name") or "").strip():
+                raw_args = fc.get("args")
+                tool_calls.append({
+                    "id": str(fc.get("id") or f"gcall_{idx + 1}"),
+                    "name": str(fc["name"]).strip(),
+                    "arguments": dict(raw_args) if isinstance(raw_args, Mapping) else {},
+                })
+        usage = raw.get("usageMetadata") if isinstance(raw.get("usageMetadata"), dict) else {}
+        return "\n".join(texts).strip(), tool_calls, usage
+
     def _chat_gemini(
         self,
         messages: Sequence[Mapping[str, Any]],
         *,
+        tools: Optional[Sequence[Mapping[str, Any]]] = None,
         system: str,
         max_tokens: int,
         est_tokens: int,
     ) -> dict[str, Any]:
+        models = tuple(dict.fromkeys((self.config.model, *FAST_TEXT_LADDER))) if self.config.model else FAST_TEXT_LADDER
+        gemini_tools = self._openai_tools_to_gemini(tools)
+        use_direct_fc = bool(gemini_tools or self._requester is not _post_openai_compat)
+
+        if use_direct_fc:
+            payload: dict[str, Any] = {
+                "contents": self._messages_to_gemini_contents(messages),
+                "generationConfig": {"maxOutputTokens": max(16, int(max_tokens))},
+            }
+            if system:
+                payload["systemInstruction"] = {"parts": [{"text": system}]}
+            if gemini_tools:
+                payload["tools"] = gemini_tools
+
+            fallback_key = self.config.resolve_api_key()
+            last_err: Optional[Exception] = None
+            raw_resp: Any = None
+            chosen_model = models[0]
+            for model_id in models:
+                chosen_model = model_id
+                key = fallback_key
+                if not key and self._pool is not None:
+                    try:
+                        picked = self._pool.pick(model_id, scope="generate")
+                        if picked:
+                            key = picked
+                    except Exception:
+                        pass
+                if not key and self._requester is _post_openai_compat:
+                    last_err = BrainError("No Gemini API key available for BrainClient.", status=412, provider="gemini")
+                    break
+                url = f"{API_ROOT}/v1beta/models/{model_id}:generateContent?key={key}"
+                headers = {"Content-Type": "application/json"}
+                try:
+                    raw_resp = self._requester(url, headers, payload, self.config.timeout)
+                    last_err = None
+                    break
+                except BrainError as exc:
+                    last_err = exc
+                    if exc.status in (429, 500, 502, 503, 504):
+                        if self._pool is not None and key:
+                            try:
+                                self._pool.report_error(key, model_id, int(exc.status), scope="generate")
+                            except Exception:
+                                pass
+                        continue
+                    raise
+                except Exception as exc:
+                    last_err = BrainError(f"Gemini request failed: {exc}", status=502, provider="gemini")
+                    continue
+            if last_err is not None and raw_resp is None:
+                raise last_err
+
+            text, tool_calls, raw_usage = self._parse_gemini_response(raw_resp)
+            in_tok = int(raw_usage.get("promptTokenCount") or est_tokens)
+            out_tok = int(raw_usage.get("candidatesTokenCount") or max(0, len(text) // 4))
+            total_tok = int(raw_usage.get("totalTokenCount") or (in_tok + out_tok))
+            return {
+                "text": text,
+                "tool_calls": tool_calls,
+                "model": chosen_model,
+                "provider": "gemini",
+                "usage": {"input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": total_tok},
+                "warnings": self._check_bloat(est_tokens, in_tok),
+                "delegate": False,
+            }
+
         lines = [
             f"{str(m.get('role') or 'user').strip().upper()}: "
             f"{m.get('content', '') if isinstance(m.get('content', ''), str) else json.dumps(m.get('content'), ensure_ascii=False)}"
             for m in messages
         ]
         prompt = "\n".join(lines).strip() or "Hello"
-        models = tuple(dict.fromkeys((self.config.model, *FAST_TEXT_LADDER))) if self.config.model else FAST_TEXT_LADDER
         try:
             res = generate_text(
                 prompt,

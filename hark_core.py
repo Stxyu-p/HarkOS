@@ -1280,6 +1280,22 @@ def start_mission(goal: str, *, max_steps: Optional[int] = None, brain: Any = No
             return sp.select_skill(mission_goal)
         return None
 
+    def _mission_tool_schemas() -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for entry in _tools().REGISTRY.catalog(settings):
+            decl = entry.get("declaration") or {}
+            name = str(decl.get("name") or "").strip()
+            if not name or name in ("mission", "look"):
+                continue
+            fn_obj: dict[str, Any] = {
+                "name": name,
+                "description": str(decl.get("description") or ""),
+            }
+            if decl.get("parameters"):
+                fn_obj["parameters"] = decl["parameters"]
+            out.append({"type": "function", "function": fn_obj})
+        return out
+
     return MISSION_RUNNER.start_mission(
         goal=goal,
         brain=use_brain,
@@ -1289,6 +1305,7 @@ def start_mission(goal: str, *, max_steps: Optional[int] = None, brain: Any = No
         approval_queue=APPROVAL_QUEUE,
         max_steps=steps,
         verifier=_mission_verifier,
+        tools=_mission_tool_schemas(),
     )
 
 

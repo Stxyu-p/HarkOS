@@ -342,8 +342,20 @@ def _candidate_paths(args: dict[str, Any]) -> list[Path]:
         return []
     return [Path(v) for v in ([args.get(k) for k in _PATH_KEYS] + list(args.get("paths") or ())) if isinstance(v, (str, Path)) and str(v).strip()]
 
-def _call_brain(brain: Any, messages: list[dict[str, Any]], system: str) -> dict[str, Any]:
-    resp = brain.chat(messages, system=system) if hasattr(brain, "chat") and callable(brain.chat) else brain(messages, system=system)
+def _call_brain(
+    brain: Any,
+    messages: list[dict[str, Any]],
+    system: str,
+    tools: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    fn = brain.chat if hasattr(brain, "chat") and callable(brain.chat) else brain
+    if tools:
+        try:
+            resp = fn(messages, tools=tools, system=system)
+        except TypeError:
+            resp = fn(messages, system=system)
+    else:
+        resp = fn(messages, system=system)
     return resp if isinstance(resp, dict) else {"text": str(resp or ""), "tool_calls": []}
 
 def _call_tool(executor: Callable[..., Any], name: str, args: dict[str, Any], approved: bool = False) -> Any:
@@ -635,6 +647,7 @@ class MissionRunner:
         skill_loader: Optional[Callable[[str], Any]] = None, progress_bus: Any = None,
         approval_queue: Any = None, max_steps: int = 20,
         verifier: Optional[Callable[[MissionRecord], tuple[bool, str]]] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
     ) -> str:
         """Start mission in background daemon thread; returns mission_id immediately (<300ms)."""
         mid = f"mission-{uuid.uuid4().hex[:10]}"
@@ -651,7 +664,7 @@ class MissionRunner:
         _emit(progress_bus, "mission", "queued", rec.goal, pct=0, meta={"mission_id": mid})
         threading.Thread(
             target=self._run_loop,
-            args=(rec, brain, tool_executor, skill_loader, progress_bus, approval_queue, max(1, int(max_steps)), verifier),
+            args=(rec, brain, tool_executor, skill_loader, progress_bus, approval_queue, max(1, int(max_steps)), verifier, list(tools) if tools else None),
             name=f"hark-{mid}", daemon=True,
         ).start()
         return mid
@@ -818,7 +831,8 @@ class MissionRunner:
 
     def _run_loop(self, rec: MissionRecord, brain: Any, tool_executor: Callable[..., Any],
                   skill_loader: Optional[Callable[[str], Any]], bus: Any, approval_queue: Any,
-                  max_steps: int, verifier: Optional[Callable[[MissionRecord], tuple[bool, str]]]) -> None:
+                  max_steps: int, verifier: Optional[Callable[[MissionRecord], tuple[bool, str]]],
+                  tools: Optional[list[dict[str, Any]]] = None) -> None:
         try:
             if rec._cancel_flag:
                 return
@@ -850,7 +864,7 @@ class MissionRunner:
                     note = rec._steering_q.get_nowait()
                     messages.append({"role": "user", "content": f"[USER STEERING] {note}"})
                     _emit(bus, "mission", "steer", note, meta={"mission_id": rec.id})
-                reply = _call_brain(brain, messages, sys_prompt)
+                reply = _call_brain(brain, messages, sys_prompt, tools=tools)
                 if rec._cancel_flag:
                     return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                 text, tool_calls = str(reply.get("text") or "").strip(), list(reply.get("tool_calls") or [])
