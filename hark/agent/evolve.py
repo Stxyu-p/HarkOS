@@ -182,10 +182,23 @@ class EvolutionEngine:
                 digest.update(chunk)
         return digest.hexdigest()
 
+    @staticmethod
+    def _split_test_cmd(test_cmd: str | Sequence[str]) -> list[str]:
+        if not isinstance(test_cmd, str):
+            return [str(x) for x in test_cmd]
+        parts = shlex.split(test_cmd, posix=(os.name != "nt"))
+        if os.name == "nt":
+            parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ("'", '"') else p for p in parts]
+        return parts
+
+    _DISALLOWED_PYTEST_FLAGS = frozenset({
+        "--version", "-V", "--help", "-h", "--collect-only", "--co", "--fixtures", "--markers",
+    })
+
     def _run_test_cmd(self, test_cmd: str | Sequence[str], cwd: Path, timeout: int) -> tuple[bool, str]:
         """Run pytest only, without a shell, inside the isolated verification workspace."""
         try:
-            argv = shlex.split(test_cmd) if isinstance(test_cmd, str) else [str(x) for x in test_cmd]
+            argv = self._split_test_cmd(test_cmd)
             if not argv:
                 return False, "Empty test command."
             executable = Path(argv[0]).name.casefold()
@@ -197,6 +210,9 @@ class EvolutionEngine:
             )
             if not (is_pytest or is_python_pytest):
                 return False, "Test command rejected: only pytest or the current Python interpreter with -m pytest is allowed."
+            pytest_args = argv[3:] if is_python_pytest else argv[1:]
+            if any(arg in self._DISALLOWED_PYTEST_FLAGS for arg in pytest_args):
+                return False, "Test command rejected: info/collect-only pytest flags cannot verify a patch."
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
             proc = subprocess.run(
                 argv, cwd=str(cwd), shell=False, capture_output=True, text=True,
@@ -246,14 +262,15 @@ class EvolutionEngine:
         snap_path, patch_path = snap_dir / f"{target.name}.orig.bak", snap_dir / f"{target.name}.patched"
         shutil.copy2(target, snap_path)
         patch_path.write_bytes(patched_bytes)
-        argv = shlex.split(test_cmd) if isinstance(test_cmd, str) else [str(x) for x in test_cmd]
-        _append_jsonl(self.ledger_path, {
-            "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
-            "status": "proposed", "target_file": str(target), "project_root": str(project_root),
-            "relative_target": relative_target.as_posix(), "diff": diff_str,
-            "snapshot_path": str(snap_path), "patch_path": str(patch_path),
-            "baseline_sha256": baseline_sha, "patch_sha256": patch_sha, "test_cmd": argv,
-        })
+        argv = self._split_test_cmd(test_cmd)
+        with self._lock:
+            _append_jsonl(self.ledger_path, {
+                "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
+                "status": "proposed", "target_file": str(target), "project_root": str(project_root),
+                "relative_target": relative_target.as_posix(), "diff": diff_str,
+                "snapshot_path": str(snap_path), "patch_path": str(patch_path),
+                "baseline_sha256": baseline_sha, "patch_sha256": patch_sha, "test_cmd": argv,
+            })
 
         passed, output = False, ""
         try:
@@ -279,7 +296,8 @@ class EvolutionEngine:
                 "test_output": output, "snapshot_path": str(snap_path), "approval_id": None,
                 "baseline_sha256": baseline_sha, "patch_sha256": patch_sha,
             }
-            _append_jsonl(self.ledger_path, rec)
+            with self._lock:
+                _append_jsonl(self.ledger_path, rec)
             return rec
 
         approval_id: Optional[str] = None
@@ -300,7 +318,8 @@ class EvolutionEngine:
             "baseline_sha256": baseline_sha, "patch_sha256": patch_sha,
             "tier": 4, "click_only": True, "approval_id": approval_id,
         }
-        _append_jsonl(self.ledger_path, rec)
+        with self._lock:
+            _append_jsonl(self.ledger_path, rec)
         return rec
 
     def apply_evolution(self, entry_id: str, *, approved_source: str = "ui_click") -> dict[str, Any]:
@@ -337,7 +356,7 @@ class EvolutionEngine:
                 "approved_source": approved_source,
             }
             _append_jsonl(self.ledger_path, rec)
-        return rec
+            return rec
 
     def rollback_evolution(self, entry_id: str) -> dict[str, Any]:
         """Rollback only while the live file still equals the exact patch HARK applied."""
