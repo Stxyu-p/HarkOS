@@ -9,7 +9,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-import hashlib, os, queue, shutil, threading, time, uuid
+import hashlib
+import json
+import os
+import queue
+import shutil
+import sqlite3
+import stat
+import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -19,10 +28,12 @@ from hark_paths import resolve_user_paths
 class MissionState(str, Enum):
     QUEUED, PLANNING, EXECUTING = "queued", "planning", "executing"
     WAITING_APPROVAL, PAUSED_HUMAN, VERIFYING = "waiting_approval", "paused_human", "verifying"
-    DONE, FAILED, CANCELLED = "done", "failed", "cancelled"
+    DONE, FAILED, CANCELLED, INTERRUPTED = "done", "failed", "cancelled", "interrupted"
 
 
-TERMINAL_STATES = frozenset({MissionState.DONE, MissionState.FAILED, MissionState.CANCELLED})
+TERMINAL_STATES = frozenset({
+    MissionState.DONE, MissionState.FAILED, MissionState.CANCELLED, MissionState.INTERRUPTED,
+})
 _PATH_KEYS = ("path", "file_path", "target_file", "filename", "filepath")
 
 
@@ -34,13 +45,106 @@ def _default_snapshot_root() -> Path:
     return resolve_user_paths().root / "snapshots"
 
 
+def _default_hark_home() -> Path:
+    raw = os.environ.get("HARK_HOME", "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".hark"
+
+
+def _default_snapshot_root() -> Path:
+    return _default_hark_home() / "snapshots"
+
+
+def _atomic_write(path: Path, payload: bytes) -> None:
+    """Durably replace one file before a side effect is allowed to proceed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:10]}.tmp")
+    try:
+        with tmp.open("wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            fd = os.open(str(path.parent), flags)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            # Directory fsync is not available on every supported platform.
+            pass
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 class MissionSnapshot:
-    """Records pre-edit backups of every file modified or created during a mission."""
+    """Write-ahead, manifest-backed backups for every candidate file a mission may edit."""
+
+    MANIFEST_VERSION = 1
 
     def __init__(self, mission_id: str, snapshot_root: Optional[Path] = None) -> None:
         self.mission_id = mission_id
         self.dir = (Path(snapshot_root) if snapshot_root else _default_snapshot_root()) / mission_id
-        self._lock, self._entries = threading.Lock(), {}
+        self.manifest_path = self.dir / "manifest.json"
+        self._lock = threading.Lock()
+        self._entries: dict[str, dict[str, Any]] = {}
+        self.load_error = ""
+        self._load_manifest()
+
+    def _load_manifest(self) -> None:
+        if not self.manifest_path.is_file():
+            return
+        try:
+            data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("version") != self.MANIFEST_VERSION:
+                raise ValueError("unsupported snapshot manifest version")
+            if data.get("mission_id") != self.mission_id:
+                raise ValueError("snapshot manifest mission ID mismatch")
+            rows = data.get("entries")
+            if not isinstance(rows, list):
+                raise ValueError("snapshot manifest entries must be a list")
+            root = self.dir.resolve()
+            loaded: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError("invalid snapshot entry")
+                key = str(row.get("path") or "")
+                if not key or key in loaded:
+                    raise ValueError("empty or duplicate snapshot path")
+                existed = bool(row.get("existed"))
+                backup_rel = row.get("backup_path")
+                if existed:
+                    if not isinstance(backup_rel, str) or not backup_rel:
+                        raise ValueError(f"missing backup reference for {key}")
+                    backup = (root / backup_rel).resolve()
+                    if root not in backup.parents:
+                        raise ValueError(f"backup path escapes snapshot directory for {key}")
+                elif backup_rel not in (None, ""):
+                    raise ValueError(f"unexpected backup reference for new file {key}")
+                loaded[key] = {
+                    "path": key,
+                    "existed": existed,
+                    "backup_path": backup_rel or None,
+                    "sha256": str(row.get("sha256") or ""),
+                }
+            self._entries = loaded
+        except Exception as exc:
+            self.load_error = f"Snapshot manifest is unreadable: {exc}"
+
+    def _manifest_payload(self, entries: dict[str, dict[str, Any]]) -> bytes:
+        data = {
+            "version": self.MANIFEST_VERSION,
+            "mission_id": self.mission_id,
+            "entries": list(entries.values()),
+        }
+        return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    def _write_manifest_locked(self, entries: dict[str, dict[str, Any]]) -> None:
+        _atomic_write(self.manifest_path, self._manifest_payload(entries))
 
     def capture_pre_state(self, path: Path | str) -> dict[str, Any]:
         p = Path(path).resolve()
@@ -49,26 +153,56 @@ class MissionSnapshot:
             return {"path": str(p), "existed": True, "bytes": raw, "sha256": _sha256(raw)}
         return {"path": str(p), "existed": False, "bytes": None, "sha256": ""}
 
-    def record_file(self, path: Path | str, pre_state: Optional[dict[str, Any]] = None) -> None:
-        p, key = Path(path).resolve(), str(Path(path).resolve())
+    def prepare_pre_state(self, pre_state: dict[str, Any]) -> None:
+        """Persist the original bytes and manifest before invoking a mutating tool."""
+        raw_path = str(pre_state.get("path") or "")
+        if not raw_path:
+            raise ValueError("snapshot pre-state is missing a path")
+        p = Path(raw_path).resolve()
+        key = str(p)
         with self._lock:
+            if self.load_error:
+                raise RuntimeError(self.load_error)
             if key in self._entries:
                 return
-            st = pre_state or self.capture_pre_state(p)
-            bak_path: Optional[str] = None
-            if st["existed"] and st["bytes"] is not None:
-                self.dir.mkdir(parents=True, exist_ok=True)
-                bak = self.dir / f"{len(self._entries):03d}_{p.name}.bak"
-                bak.write_bytes(st["bytes"])
-                bak_path = str(bak)
-            self._entries[key] = {"path": key, "existed": bool(st["existed"]), "backup_path": bak_path, "sha256": st.get("sha256", "")}
+            existed = bool(pre_state.get("existed"))
+            backup_rel: Optional[str] = None
+            digest = str(pre_state.get("sha256") or "")
+            if existed:
+                raw = pre_state.get("bytes")
+                if not isinstance(raw, bytes):
+                    raise ValueError(f"snapshot bytes are missing for {key}")
+                actual_digest = _sha256(raw)
+                if digest and digest != actual_digest:
+                    raise ValueError(f"snapshot checksum mismatch before write for {key}")
+                digest = actual_digest
+                backup_rel = f"{len(self._entries):03d}_{_sha256(key.encode('utf-8'))[:12]}.bak"
+                _atomic_write(self.dir / backup_rel, raw)
+            entry = {
+                "path": key,
+                "existed": existed,
+                "backup_path": backup_rel,
+                "sha256": digest,
+            }
+            candidate = dict(self._entries)
+            candidate[key] = entry
+            # Manifest is the commit record. The tool must not run unless this succeeds.
+            self._write_manifest_locked(candidate)
+            self._entries = candidate
+
+    def record_file(self, path: Path | str, pre_state: Optional[dict[str, Any]] = None) -> None:
+        """Compatibility wrapper; callers that mutate files should prepare before the action."""
+        self.prepare_pre_state(pre_state or self.capture_pre_state(path))
 
     def commit_if_changed(self, pre_state: dict[str, Any]) -> bool:
         p = Path(pre_state["path"])
         now_exists = p.is_file()
-        changed = (pre_state["existed"] != now_exists) or (now_exists and _sha256(p.read_bytes()) != pre_state["sha256"])
+        changed = (bool(pre_state["existed"]) != now_exists) or (
+            now_exists and _sha256(p.read_bytes()) != str(pre_state.get("sha256") or "")
+        )
         if changed:
-            self.record_file(p, pre_state=pre_state)
+            # The write-ahead entry should already exist. This also keeps direct callers safe.
+            self.prepare_pre_state(pre_state)
         return changed
 
     @property
@@ -77,25 +211,50 @@ class MissionSnapshot:
             return list(self._entries.keys())
 
     def rollback(self) -> dict[str, Any]:
-        """Atomically revert every file modified or created during the mission."""
+        """Verify every backup first, then restore all entries or none."""
         reverted, deleted, errors = [], [], []
         with self._lock:
+            if self.load_error:
+                return {"ok": False, "error": self.load_error, "reverted": [], "deleted": [], "errors": [self.load_error]}
             items = list(self._entries.values())
-        for item in reversed(items):
-            target = Path(item["path"])
-            try:
-                if item["existed"] and item["backup_path"]:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:6]}.rollback")
-                    shutil.copy2(item["backup_path"], tmp)
-                    os.replace(tmp, target)
-                    reverted.append(str(target))
-                elif not item["existed"] and target.exists():
-                    target.unlink()
-                    deleted.append(str(target))
-            except OSError as exc:
-                errors.append(f"{target}: {exc}")
-        return {"ok": not errors, "reverted": reverted, "deleted": deleted, "errors": errors}
+            root = self.dir.resolve()
+            # Preflight all backups so a missing/corrupt file cannot cause a partial rollback.
+            for item in items:
+                if not item["existed"]:
+                    continue
+                rel = item.get("backup_path")
+                if not rel:
+                    errors.append(f"{item['path']}: backup reference missing")
+                    continue
+                backup = (root / str(rel)).resolve()
+                if root not in backup.parents or not backup.is_file():
+                    errors.append(f"{item['path']}: backup missing or outside snapshot directory")
+                    continue
+                try:
+                    digest = _sha256(backup.read_bytes())
+                    if digest != item.get("sha256"):
+                        errors.append(f"{item['path']}: backup checksum mismatch")
+                except OSError as exc:
+                    errors.append(f"{item['path']}: cannot read backup: {exc}")
+            if errors:
+                return {"ok": False, "error": "Snapshot integrity check failed", "reverted": [], "deleted": [], "errors": errors}
+
+            for item in reversed(items):
+                target = Path(item["path"])
+                try:
+                    if item["existed"]:
+                        backup = root / str(item["backup_path"])
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        tmp = target.with_suffix(f"{target.suffix}.{uuid.uuid4().hex[:6]}.rollback")
+                        shutil.copy2(backup, tmp)
+                        os.replace(tmp, target)
+                        reverted.append(str(target))
+                    elif target.exists():
+                        target.unlink()
+                        deleted.append(str(target))
+                except OSError as exc:
+                    errors.append(f"{target}: {exc}")
+            return {"ok": not errors, "reverted": reverted, "deleted": deleted, "errors": errors}
 
 
 @dataclass
@@ -152,12 +311,159 @@ def _call_tool(executor: Callable[..., Any], name: str, args: dict[str, Any], ap
         return executor(name, {**args, "_approved": True})
 
 
+class MissionJournal:
+    """SQLite-backed durable store for Mission records (never stores executable callables)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path).expanduser()
+        self._lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            conn = sqlite3.connect(str(self.path), timeout=10.0)
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=FULL")
+                conn.execute("PRAGMA busy_timeout=10000")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS missions ("
+                    "mission_id TEXT PRIMARY KEY, created_at REAL NOT NULL, "
+                    "updated_at REAL NOT NULL, state TEXT NOT NULL, payload TEXT NOT NULL)"
+                )
+                conn.execute("PRAGMA user_version=1")
+                conn.commit()
+            finally:
+                conn.close()
+        try:
+            self.path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _payload(rec: MissionRecord) -> dict[str, Any]:
+        return {
+            "id": rec.id,
+            "goal": rec.goal,
+            "state": rec.state.value,
+            "steps": rec.steps,
+            "result": rec.result,
+            "error": rec.error,
+            "playbook": rec.playbook,
+            "pending_approval": rec.pending_approval,
+            "steering_notes": rec.steering_notes,
+            "created_at": rec.created_at,
+            "updated_at": rec.updated_at,
+            "cancel_requested": rec._cancel_flag,
+        }
+
+    def save(self, rec: MissionRecord) -> None:
+        payload = json.dumps(self._payload(rec), ensure_ascii=False, default=str, separators=(",", ":"))
+        with self._lock:
+            conn = sqlite3.connect(str(self.path), timeout=10.0)
+            try:
+                conn.execute("PRAGMA synchronous=FULL")
+                conn.execute("PRAGMA busy_timeout=10000")
+                with conn:
+                    conn.execute(
+                        "INSERT INTO missions(mission_id, created_at, updated_at, state, payload) "
+                        "VALUES (?, ?, ?, ?, ?) "
+                        "ON CONFLICT(mission_id) DO UPDATE SET "
+                        "created_at=excluded.created_at, updated_at=excluded.updated_at, "
+                        "state=excluded.state, payload=excluded.payload",
+                        (rec.id, rec.created_at, rec.updated_at, rec.state.value, payload),
+                    )
+            finally:
+                conn.close()
+
+    def load_all(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = sqlite3.connect(str(self.path), timeout=10.0)
+            try:
+                rows = conn.execute(
+                    "SELECT mission_id, created_at, updated_at, state, payload "
+                    "FROM missions ORDER BY created_at"
+                ).fetchall()
+            finally:
+                conn.close()
+        records: list[dict[str, Any]] = []
+        for mission_id, created_at, updated_at, state, raw in rows:
+            try:
+                payload = json.loads(raw)
+                if not isinstance(payload, dict):
+                    raise ValueError("payload is not an object")
+            except Exception as exc:
+                payload = {
+                    "id": mission_id,
+                    "goal": "",
+                    "state": MissionState.INTERRUPTED.value,
+                    "error": f"Mission journal record is corrupt: {exc}",
+                    "created_at": created_at,
+                    "updated_at": updated_at,
+                }
+            payload.setdefault("id", mission_id)
+            payload.setdefault("created_at", created_at)
+            payload.setdefault("updated_at", updated_at)
+            payload.setdefault("state", state)
+            records.append(payload)
+        return records
+
+
 class MissionRunner:
     """Thread-safe autonomous mission orchestrator with rollback & approval pause."""
 
-    def __init__(self, snapshot_root: Optional[Path] = None, strike_limit: int = 3) -> None:
-        self._snapshot_root, self._strike_limit = snapshot_root, max(2, int(strike_limit))
+    def __init__(
+        self,
+        snapshot_root: Optional[Path] = None,
+        strike_limit: int = 3,
+        journal_path: Optional[Path] = None,
+    ) -> None:
+        self._snapshot_root = Path(snapshot_root) if snapshot_root is not None else None
+        self._strike_limit = max(2, int(strike_limit))
         self._lock, self._missions = threading.Lock(), {}
+        if journal_path is None:
+            journal_base = self._snapshot_root.parent if self._snapshot_root is not None else _default_hark_home()
+            journal_path = journal_base / "missions.sqlite3"
+        self._journal = MissionJournal(Path(journal_path))
+        self._restore_missions()
+
+    def _persist(self, rec: MissionRecord) -> None:
+        self._journal.save(rec)
+
+    def _restore_missions(self) -> None:
+        """Restore durable history; any non-terminal mission is interrupted, never auto-resumed."""
+        for payload in self._journal.load_all():
+            mission_id = str(payload.get("id") or "")
+            if not mission_id:
+                continue
+            try:
+                state = MissionState(str(payload.get("state") or MissionState.INTERRUPTED.value))
+            except ValueError:
+                state = MissionState.INTERRUPTED
+            rec = MissionRecord(
+                id=mission_id,
+                goal=str(payload.get("goal") or ""),
+                snapshot=MissionSnapshot(mission_id, self._snapshot_root),
+            )
+            rec.state = state
+            rec.steps = list(payload.get("steps") or [])
+            rec.result = str(payload.get("result") or "")
+            rec.error = str(payload.get("error") or "")
+            rec.playbook = str(payload.get("playbook") or "")
+            pending = payload.get("pending_approval")
+            rec.pending_approval = pending if isinstance(pending, dict) else None
+            rec.steering_notes = [str(x) for x in (payload.get("steering_notes") or [])]
+            rec.created_at = float(payload.get("created_at") or time.time())
+            rec.updated_at = float(payload.get("updated_at") or rec.created_at)
+            rec._cancel_flag = bool(payload.get("cancel_requested"))
+            if state not in TERMINAL_STATES:
+                rec.state = MissionState.INTERRUPTED
+                prior = state.value
+                interruption = f"Process restarted while mission was {prior}; automatic resume is disabled."
+                rec.error = f"{rec.error} {interruption}".strip()
+                rec.updated_at = time.time()
+                self._persist(rec)
+            rec._done_ev.set()
+            with self._lock:
+                self._missions[mission_id] = rec
 
     def start_mission(
         self, goal: str, brain: Any, tool_executor: Callable[..., Any],
@@ -170,6 +476,13 @@ class MissionRunner:
         rec = MissionRecord(id=mid, goal=str(goal or "").strip(), snapshot=MissionSnapshot(mid, self._snapshot_root), _approval_queue=approval_queue)
         with self._lock:
             self._missions[mid] = rec
+        try:
+            # The durable record must exist before a worker can perform any action.
+            self._persist(rec)
+        except Exception:
+            with self._lock:
+                self._missions.pop(mid, None)
+            raise
         _emit(progress_bus, "mission", "queued", rec.goal, pct=0, meta={"mission_id": mid})
         threading.Thread(
             target=self._run_loop,
@@ -197,8 +510,13 @@ class MissionRunner:
         if rec is None or not note or rec.state in TERMINAL_STATES:
             return False
         rec.steering_notes.append(note)
-        rec._steering_q.put(note)
         rec.updated_at = time.time()
+        try:
+            self._persist(rec)
+        except Exception:
+            rec.steering_notes.pop()
+            return False
+        rec._steering_q.put(note)
         return True
 
     def pause_human(self, mission_id: str, reason: str = "Paused for human input") -> bool:
@@ -214,6 +532,7 @@ class MissionRunner:
                 {"reason": reason, "tier": 0, "click_only": False},
                 time.time(),
             )
+        self._persist(rec)
         return True
 
     def resume(self, mission_id: str, approved: bool = True, source: str = "ui_click", note: str = "") -> bool:
@@ -227,6 +546,7 @@ class MissionRunner:
         if rec._approval_queue is not None and pending.get("approval_id"):
             rec._approval_queue.answer(pending["approval_id"], approved, source=source)
         rec._resume_decision, rec.updated_at = {"approved": bool(approved), "source": source, "note": note}, time.time()
+        self._persist(rec)
         rec._resume_ev.set()
         return True
 
@@ -243,6 +563,7 @@ class MissionRunner:
             rec.updated_at = time.time()
         # Wake approval/pause waits. Never signal _done_ev here: an in-flight
         # brain/tool call may still be mutating external state.
+        self._persist(rec)
         rec._resume_ev.set()
         return True
 
@@ -252,7 +573,11 @@ class MissionRunner:
             return {"ok": False, "error": f"Unknown mission '{mission_id}'"}
         if not rec._done_ev.is_set():
             return {"ok": False, "error": "Mission is still running; wait for worker completion before rollback"}
-        return rec.snapshot.rollback()
+        result = rec.snapshot.rollback()
+        if result.get("ok"):
+            rec.updated_at = time.time()
+            self._persist(rec)
+        return result
 
     def _set_state(self, rec: MissionRecord, state: MissionState, bus: Any, detail: str = "", pct: Optional[int] = None) -> None:
         with rec._state_lock:
@@ -261,6 +586,7 @@ class MissionRunner:
             if rec._cancel_flag and state in TERMINAL_STATES and state != MissionState.CANCELLED:
                 state, detail = MissionState.CANCELLED, "Cancelled"
             rec.state, rec.updated_at = state, time.time()
+        self._persist(rec)
         st = "done" if state == MissionState.DONE else ("error" if state == MissionState.FAILED else "working")
         _emit(bus, "mission", state.value, detail or rec.goal, pct=pct, status=st, meta={"mission_id": rec.id})
 
@@ -311,6 +637,9 @@ class MissionRunner:
         if not dec.get("approved"):
             return {"rejected": True, "note": dec.get("note") or "User denied approval"}, "", []
         pre = [rec.snapshot.capture_pre_state(p) for p in _candidate_paths(t_args)]
+        for pre_state in pre:
+            rec.snapshot.prepare_pre_state(pre_state)
+        self._persist(rec)
         try:
             return _call_tool(tool_executor, t_name, t_args, approved=True), "", pre
         except Exception as exc:
@@ -330,6 +659,7 @@ class MissionRunner:
                     loaded = loaded.get("content") or loaded.get("playbook") or "" if isinstance(loaded, dict) else loaded
                     if loaded and str(loaded).strip():
                         rec.playbook = str(loaded).strip()
+                        self._persist(rec)
                         sys_prompt += f"\n\n[PLAYBOOK]\n{rec.playbook}"
                 except Exception:
                     pass
@@ -372,6 +702,10 @@ class MissionRunner:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                     t_name, t_args = str(tc.get("name") or tc.get("tool") or "").strip(), dict(tc.get("args") or tc.get("arguments") or {})
                     pre = [rec.snapshot.capture_pre_state(p) for p in _candidate_paths(t_args)]
+                    # Write-ahead: persist all file baselines before a tool can mutate them.
+                    for pre_state in pre:
+                        rec.snapshot.prepare_pre_state(pre_state)
+                    self._persist(rec)
                     pct = min(85, 15 + int(70 * step_idx / max_steps))
                     _emit(bus, "tool", t_name, f"Step {step_idx}: {t_name}", pct=pct, meta={"mission_id": rec.id})
                     err_msg = ""
@@ -399,6 +733,7 @@ class MissionRunner:
                     fail_streak = ((fail_streak + 1) if t_name == last_fail_tool else 1) if err_msg else 0
                     last_fail_tool = t_name if err_msg else ""
                     rec.steps.append({"step": step_idx, "tool": t_name, "args": t_args, "output": out, "error": err_msg})
+                    self._persist(rec)
                     messages.append({"role": "tool", "name": t_name, "content": str(out)})
                     if fail_streak >= self._strike_limit:
                         rec.error = f"3-strike stuck guard triggered on '{t_name}': {err_msg}"
