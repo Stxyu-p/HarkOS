@@ -282,7 +282,17 @@ function harkSettingsSections(status) {
         fields: [
           { key: 'tool_queue', kind: 'toggle', label: 'Queue tool calls', hint: 'One at a time, in order.', value: on('tool_queue') },
           { key: 'tool_queue_depth', kind: 'number', label: 'Queue depth', min: 1, max: 32, value: num('tool_queue_depth', 8) },
-          { key: 'job_history', kind: 'number', label: 'Jobs kept', min: 1, max: 20, value: num('job_history', 5) }
+          { key: 'job_history', kind: 'number', label: 'Jobs kept', min: 1, max: 20, value: num('job_history', 5) },
+          { key: 'deep_think_voice', kind: 'toggle', label: 'Deep Think voice', hint: 'Use extended thinking Live model without changing your default model.', value: on('deep_think_voice') },
+          {
+            key: 'visual_widgets_mode', kind: 'select', label: 'Visual widgets',
+            value: s.visual_widgets_mode || 'on_demand',
+            choices: [
+              { id: 'off', label: 'Off' },
+              { id: 'on_demand', label: 'On-Demand' },
+              { id: 'smart_auto', label: 'Smart Auto' }
+            ]
+          }
         ]
       }
     ]

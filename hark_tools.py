@@ -2029,18 +2029,16 @@ def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
         return 2
     if action == "click":
         try:
+            from hark.llm.router import SMART_ROUTER
             from hark.tools import browser as web
-            label = str(web.SESSION.label_for_ref(args.get("ref")) or "").strip()
-            if not label or label.lower().startswith(("control ", "button ", "link ")):
-                return 2  # Fail-closed on empty/unlabeled controls.
-            from hark.core import policy as policy_mod
-            classified = policy_mod.classify_desktop_action("click", label)
-            tier = int(classified.get("tier", 2))
-            if tier >= 3 or classified.get("risky"):
-                return tier
-            if _BENIGN_BROWSER_NAV_RE.search(label):
-                return 0
-            return max(2, tier)
+            from hark.tools.bsk_driver import BSK_DRIVER
+            ref = args.get("ref")
+            label = str(web.SESSION.label_for_ref(ref) or "").strip()
+            url = ""
+            if not label:
+                label = str(BSK_DRIVER.label_for_ref(ref) or "").strip()
+                url = BSK_DRIVER.active_tab_url
+            return SMART_ROUTER.classify_browser_click(label, url)
         except Exception:
             return 2
     return 1

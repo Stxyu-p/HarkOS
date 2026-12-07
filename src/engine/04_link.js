@@ -225,9 +225,9 @@ function harkLink(env, store, audio, wire) {
 
         try {
           if (swap) {
-            // A persona/voice change needs a new system instruction, so it is a new session
+            // A persona/voice/model change needs a new system instruction or Live model, so it is a new session
             // that carries the conversation over as context instead of a resumed one.
-            await connect({ persona: swap.persona, voice: swap.voice, context: { carry_over: carryOver() } })
+            await connect({ model: swap.model || state.model, persona: swap.persona, voice: swap.voice, context: { carry_over: carryOver() } })
           } else {
             await connect({ resumeHandle: resumeHandle, context: resumeHandle ? {} : { carry_over: carryOver() } })
           }

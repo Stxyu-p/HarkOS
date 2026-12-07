@@ -639,7 +639,21 @@ function createGeminiLiveEngine(env) {
       return
     }
 
-    void reconnect('swap', { persona: state.persona, voice })
+    void reconnect('swap', { model: state.model, persona: state.persona, voice })
+  }
+
+  function switchModel(model) {
+    const clean = String(model || '').trim()
+    if (!clean) {
+      return
+    }
+    if (state.phase !== 'live') {
+      set({ model: clean })
+
+      return
+    }
+
+    void reconnect('swap', { model: clean, persona: state.persona, voice: state.voice })
   }
 
   function sendText(text) {
@@ -672,6 +686,7 @@ function createGeminiLiveEngine(env) {
     toggleMute: () => setMuted(!state.muted),
     switchPersona,
     switchVoice,
+    switchModel,
     sendText,
     injectNotice,
     subscribe,

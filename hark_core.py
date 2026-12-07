@@ -197,6 +197,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "evolution_auto_capture": True,
     "orb_floating": False,
     "orb_gestures": True,
+    "deep_think_voice": False,
+    "visual_widgets_mode": "on_demand",
     # User-defined personas (str or {label, style, self_name?}); Mika is now first-class built-in.
     "custom_personas": {},
 }
@@ -235,6 +237,7 @@ _ENUM_SETTINGS: dict[str, tuple[str, ...]] = {
     "dictate_default_mode": DICTATE_DEFAULT_MODES,
     "app_mode": APP_MODES,
     "tts_voice": TTS_VOICES,
+    "visual_widgets_mode": ("off", "on_demand", "smart_auto"),
 }
 # Bounds for the number settings the screen may write.
 _INT_RANGES = {
@@ -680,6 +683,20 @@ def build_system_instruction(settings: dict[str, Any], *, persona: str, context:
         pool_st = _pool().POOL.status() if hasattr(_pool(), "POOL") else {}
         inc_list = get_evolution_engine().list_incidents(limit=10)
         bsk_mode = "bsk_live" if BSK_DRIVER.available(timeout=0.5) else "playwright"
+        active_app = str(context.get("active_app") or "").strip()
+        if not active_app and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from hark.tools.desktop import active_window
+                win = active_window()
+                active_app = f"{win.get('process') or ''} {win.get('title') or ''}".strip()[:80]
+            except Exception:
+                active_app = ""
+        forge_cnt = 0
+        try:
+            from hark.forge.store import FORGE_STORE
+            forge_cnt = len(FORGE_STORE.list_items())
+        except Exception:
+            forge_cnt = 0
         manifest = build_live_self_manifest(
             settings,
             workspace_root=_project_root(),
@@ -687,6 +704,8 @@ def build_system_instruction(settings: dict[str, Any], *, persona: str, context:
             trinity=trinity_info(settings),
             incidents=inc_list,
             browser_backend=bsk_mode,
+            active_app=active_app,
+            forge_count=forge_cnt,
         )
         if manifest:
             parts.append(manifest)
@@ -831,7 +850,14 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
     settings = load_settings()
     if body.get("no_search"):
         settings = {**settings, "google_search": False}
-    model = str(body.get("model") or settings["model"]).strip().removeprefix("models/")
+    deep_think = bool(body.get("deep_think")) if "deep_think" in body else bool(settings.get("deep_think_voice"))
+    raw_model = str(body.get("model") or "").strip().removeprefix("models/")
+    if raw_model:
+        model = raw_model
+    elif deep_think:
+        model = "gemini-3.8-live-extended-thinking"
+    else:
+        model = str(settings["model"]).strip().removeprefix("models/")
     if not valid_model_id(model):
         raise GeminiApiError(400, "That model name is not valid.")
     voice = str(body.get("voice") or settings["voice"]).strip()

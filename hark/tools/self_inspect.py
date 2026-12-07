@@ -18,6 +18,8 @@ TIER2_CONFIGURE_KEYS: frozenset[str] = frozenset({
     "voice",
     "persona",
     "screen_look",
+    "deep_think_voice",
+    "visual_widgets_mode",
 })
 TIER4_PERIMETER_KEYS: frozenset[str] = frozenset({
     "project_root",
@@ -114,6 +116,19 @@ def resolve_fuzzy_workspace_path(
     return None, suggestions
 
 
+def _infer_app_focus(active_app: str) -> str:
+    low = str(active_app or "").strip().lower()
+    if not low:
+        return ""
+    if any(k in low for k in ("code", "cursor", "pycharm", "terminal", "powershell", "wt", "idea")):
+        return "coding (prefer files/shell/mission)"
+    if any(k in low for k in ("youtube", "spotify", "music")):
+        return "media (prefer browser media_tab)"
+    if any(k in low for k in ("chrome", "edge", "firefox", "brave")):
+        return "web (prefer browser read/scroll/tabs)"
+    return ""
+
+
 def build_live_self_manifest(
     settings: dict[str, Any],
     *,
@@ -122,6 +137,8 @@ def build_live_self_manifest(
     trinity: Optional[dict[str, Any]] = None,
     incidents: Optional[list[dict[str, Any]]] = None,
     browser_backend: str = "playwright",
+    active_app: str = "",
+    forge_count: int = 0,
 ) -> str:
     """Build a compact <= 880-char runtime self-manifest for system prompt injection."""
     lines: list[str] = ["Live runtime self-manifest (ground truth):"]
@@ -168,6 +185,15 @@ def build_live_self_manifest(
             for inc in recurring
         )
         lines.append(f"- Recent recurring errors (avoid repeating): {brief}")
+
+    focus_hint = _infer_app_focus(active_app)
+    extras: list[str] = []
+    if focus_hint:
+        extras.append(f"Focus: {focus_hint}")
+    if forge_count > 0:
+        extras.append(f"Forge: {int(forge_count)} items")
+    if extras:
+        lines.append("- " + " | ".join(extras))
 
     text = "\n".join(lines)
     if len(text) > MAX_MANIFEST_CHARS:

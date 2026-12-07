@@ -1909,6 +1909,19 @@ test('Wave 1 review: answerEdit accepts both string and boolean choices and stan
   await engine.stop()
 })
 
+test('Wave 2: switchModel reconnects live call with new model and carried-over context', async () => {
+  installBrowserFakes()
+  const restCalls = []
+  const t = makeEngine({ restCalls })
+  await t.engine.start({})
+  t.engine.switchModel('gemini-3.8-live-extended-thinking')
+  await tick(40)
+  const sessions = restCalls.filter(c => c.path === '/session')
+  assert.ok(sessions.length >= 2, 'switchModel must mint a fresh session')
+  assert.equal(sessions[sessions.length - 1].body.model, 'gemini-3.8-live-extended-thinking')
+  await t.engine.stop()
+})
+
 let failed = 0
 for (const t of tests) {
   try {
