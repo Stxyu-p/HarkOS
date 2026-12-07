@@ -896,7 +896,7 @@ class MissionRunner:
                     returned_failure = isinstance(out, dict) and (
                         bool(out.get("error")) or out.get("ok") is False
                     )
-                    if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected"))):
+                    if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected") or out.get("code") == "disabled")):
                         if tool_exception or returned_failure or verification_failed:
                             incident_error = (
                                 err_msg
@@ -942,7 +942,7 @@ class MissionRunner:
                         approved_failure = isinstance(out, dict) and (
                             bool(out.get("error")) or out.get("ok") is False
                         )
-                        if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected"))):
+                        if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected") or out.get("code") == "disabled")):
                             if approved_failure or approved_verification_failed:
                                 approved_error = (
                                     err_msg
