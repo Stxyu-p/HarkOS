@@ -39,15 +39,15 @@ def _norm_key(text: str) -> str:
 
 
 _SECRET_FIELD_RE = re.compile(
-    r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization)?|"
+    r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|auth(?:orization)?|"
     r"password|passwd|secret|credential|cookie|session[_-]?id|private[_-]?key)",
     re.IGNORECASE,
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
-    r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|passwd|secret|credential|cookie|session[_-]?id|private[_-]?key)\b(\s*[:=]\s*)(["'])(.*?)\3"""
+    r"""(?i)\b([\w.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|authorization|password|passwd|secret|credential|cookie|session[_-]?id|private[_-]?key)[\w.-]*)\b(\s*[:=]\s*)(["'])(.*?)\3"""
 )
 _SECRET_BARE_ASSIGNMENT_RE = re.compile(
-    r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|passwd|secret|credential|cookie|session[_-]?id|private[_-]?key)\b(\s*[:=]\s*)[^\s,;&]+"
+    r"(?i)\b([\w.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|authorization|password|passwd|secret|credential|cookie|session[_-]?id|private[_-]?key)[\w.-]*)\b(\s*[:=]\s*)[^\s,;&]+"
 )
 
 
