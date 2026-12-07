@@ -193,61 +193,65 @@ class _McpStdioSession:
 
     def close(self) -> None:
         """Attempt MCP shutdown, then terminate/kill within a bounded time."""
-        proc = self._proc
-        if proc is None:
-            self._initialized = False
-            self._closed = True
-            return
-        try:
-            if proc.poll() is None and self._initialized and proc.stdin is not None:
-                shutdown_id = self._next_id
-                self._next_id += 1
-                try:
-                    self._send({"jsonrpc": "2.0", "id": shutdown_id, "method": "shutdown", "params": {}})
-                    self._wait_for_id(shutdown_id, 0.35)
-                except Exception:
-                    pass
-                try:
-                    self._send({"jsonrpc": "2.0", "method": "exit"})
-                except Exception:
-                    pass
-            if proc.stdin is not None:
-                try:
-                    proc.stdin.close()
-                except (OSError, ValueError):
-                    pass
+        with self._lock:
+            proc = self._proc
+            if proc is None:
+                self._initialized = False
+                self._closed = True
+                return
             try:
-                proc.wait(timeout=0.5)
-            except subprocess.TimeoutExpired:
-                try:
-                    if os.name != "nt":
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    else:
-                        proc.terminate()
-                except (OSError, ProcessLookupError):
-                    pass
+                if proc.poll() is None and self._initialized and proc.stdin is not None:
+                    shutdown_id = self._next_id
+                    self._next_id += 1
+                    try:
+                        self._send({"jsonrpc": "2.0", "id": shutdown_id, "method": "shutdown", "params": {}})
+                        self._wait_for_id(shutdown_id, 0.35)
+                    except Exception:
+                        pass
+                    try:
+                        self._send({"jsonrpc": "2.0", "method": "exit"})
+                    except Exception:
+                        pass
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.close()
+                    except (OSError, ValueError):
+                        pass
                 try:
                     proc.wait(timeout=0.5)
                 except subprocess.TimeoutExpired:
                     try:
                         if os.name != "nt":
-                            os.killpg(proc.pid, signal.SIGKILL)
+                            os.killpg(proc.pid, signal.SIGTERM)
                         else:
-                            proc.kill()
+                            proc.terminate()
                     except (OSError, ProcessLookupError):
                         pass
-                    proc.wait(timeout=0.5)
-        finally:
-            for stream in (proc.stdout, proc.stdin):
-                try:
-                    if stream is not None:
-                        stream.close()
-                except (OSError, ValueError):
-                    pass
-            self._proc = None
-            self._initialized = False
-            self._closed = True
-            self._reader = None
+                    try:
+                        proc.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            if os.name != "nt":
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            else:
+                                proc.kill()
+                        except (OSError, ProcessLookupError):
+                            pass
+                        try:
+                            proc.wait(timeout=0.5)
+                        except subprocess.TimeoutExpired:
+                            pass
+            finally:
+                for stream in (proc.stdout, proc.stdin):
+                    try:
+                        if stream is not None:
+                            stream.close()
+                    except (OSError, ValueError):
+                        pass
+                self._proc = None
+                self._initialized = False
+                self._closed = True
+                self._reader = None
 
 
 _SESSIONS: dict[str, tuple[str, _McpStdioSession]] = {}

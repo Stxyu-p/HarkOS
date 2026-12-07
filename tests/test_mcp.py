@@ -84,8 +84,8 @@ def test_local_mcp_add_and_remove_round_trip(tmp_path, core, monkeypatch):
     tools = core.run_server_tool("local_mcp", {"action": "list", "server": "notes"})
     assert tools["status"] == "ok" and tools["tools"][0]["name"] == "echo_note"
 
-    import hark_mcp
-    active_session = hark_mcp._SESSIONS["notes"][1]
+    mcp_mod = core._mcp()
+    active_session = mcp_mod._SESSIONS["notes"][1]
     assert active_session.is_alive
 
     removed = core.run_server_tool("local_mcp", {"action": "remove", "name": "notes"})
@@ -141,14 +141,14 @@ def test_stdio_timeout_discards_session_and_next_call_reconnects(tmp_path):
         + " if method == 'initialize':\n"
         + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2024-11-05','capabilities':{}}}), flush=True)\n"
         + " elif method == 'tools/list':\n"
-        + "  time.sleep(0.25 if n == 1 else 0)\n"
+        + "  time.sleep(1.0 if n == 1 else 0)\n"
         + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'tools':[]}}), flush=True)\n",
         encoding="utf-8",
     )
     cfg = {"command": sys.executable, "args": [str(script)], "env": {}}
 
     with pytest.raises(TimeoutError):
-        hark_mcp._rpc_exchange(cfg, "tools/list", timeout=0.05, server="timeout-test")
+        hark_mcp._rpc_exchange(cfg, "tools/list", timeout=0.4, server="timeout-test")
     recovered = hark_mcp._rpc_exchange(cfg, "tools/list", timeout=2, server="timeout-test")
 
     assert recovered["tools"] == []
