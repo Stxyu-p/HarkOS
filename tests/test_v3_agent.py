@@ -285,10 +285,47 @@ def test_mission_runner_auto_captures_tool_failures_once(tmp_path: Path):
     tool, error, args, context = captured[0]
     assert tool == "probe"
     assert error == "connection refused"
-    assert args == {"target": "service-a"}
+    assert args == {"__argument_keys": ["target"]}
     assert context["source"] == "mission_runner"
     assert context["mission_id"] == mid
     assert context["step"] == 1 and context["call_index"] == 1
+
+
+def test_mission_runner_captures_failure_after_approval(tmp_path: Path):
+    aq = DummyApprovalQueue()
+    captured: list[tuple[str, str]] = []
+    runner = MissionRunner(
+        snapshot_root=tmp_path / "snaps",
+        incident_callback=lambda tool, error, _args, _context: captured.append((tool, error)),
+    )
+    turns = {"n": 0}
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns["n"] += 1
+        if turns["n"] == 1:
+            return {"text": "Need approval", "tool_calls": [
+                {"name": "deploy_check", "args": {"target": "staging"}}
+            ]}
+        return {"text": "The approved check failed.", "tool_calls": []}
+
+    def tool_executor(name: str, args: dict[str, Any], approved: bool = False) -> dict[str, Any]:
+        if not approved:
+            return {"needs_approval": True, "tier": 2, "summary": "Run deploy check"}
+        return {"error": "remote command failed", "code": "remote_error"}
+
+    mid = runner.start_mission(
+        "Check staging deployment", brain, tool_executor, approval_queue=aq, max_steps=3,
+    )
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        rec = runner.get_mission(mid)
+        if rec is not None and rec.state == MissionState.WAITING_APPROVAL:
+            break
+        time.sleep(0.01)
+    assert runner.resume(mid, approved=True, source="ui_click") is True
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert captured == [("deploy_check", "remote command failed")]
 
 
 def test_mission_runner_3_strike_stuck_guard(tmp_path: Path):
