@@ -139,6 +139,10 @@ class CallContinuityStore:
         tmp = self.store_path.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
         payload = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
         tmp.write_text(payload, encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, self.store_path)
 
     def record_digest(
