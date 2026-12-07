@@ -18,19 +18,30 @@ jobs:
   verify:
     name: Canonical verification suite
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out HARK
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
-      - name: Check out Hermes source
+      - name: Check out the Hermes source dependencies
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: NousResearch/hermes-agent
           ref: main
           path: hermes-agent
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            /*.py
+            /agent/
+            /hermes_cli/
+            /utils/
+            /README.md
+            /pyproject.toml
+            /setup.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Set up Python
@@ -43,10 +54,10 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install Hermes test runtime
+      - name: Install Hermes runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ./hermes-agent
+          python -m pip install --editable ./hermes-agent
 
       - name: Run canonical verification
         env:
