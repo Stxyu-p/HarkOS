@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 import hark_memory
 
 
@@ -94,7 +96,10 @@ def test_inventory_marks_symlinked_local_store_as_blocked(tmp_path, monkeypatch)
     home, _ = _inventory(tmp_path, monkeypatch)
     target = tmp_path / "outside.jsonl"
     target.write_text('{"summary":"outside"}\n', encoding="utf-8")
-    (home / "hark" / "sessions.jsonl").symlink_to(target)
+    try:
+        (home / "hark" / "sessions.jsonl").symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this platform")
 
     result = hark_memory.memory_inventory()
     store = next(item for item in result["stores"] if item["id"] == "hark-continuity")
