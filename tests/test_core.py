@@ -543,7 +543,7 @@ def test_every_writable_setting_has_a_field_on_the_screen(home, core):
         "fs_access_mode", "orb_skin", "auto_vision", "vision_crop",
         "trinity_memcore", "trinity_skill_proof", "trinity_trimtok",
         "persona_warmth", "persona_pushback", "persona_verbosity", "persona_playfulness",
-        "user_name", "agent_name", "primary_language",
+        "user_name", "agent_name", "primary_language", "ui_language",
         "hotkeys_enabled", "hotkey_call", "hotkey_mute", "hotkey_dictate",
         "hotkey_translate", "hotkey_orb", "hotkey_point_ask",
         "dictate_default_mode", "app_mode", "dictate_restore_clipboard", "tts_voice",

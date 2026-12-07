@@ -29,6 +29,7 @@ export function createFaviconUpdater(faviconEl, brandCoreEl) {
 }
 
 export function renderTier4Banner(el) {
+  if (!el || !el.tier4Banner) return
   const t4 = (state.approvals || []).find(a => Number(a.tier) >= 4 || a.click_only)
   const edit = state.snap && state.snap.editApproval
   const editT4 = edit && (Number(edit.tier) >= 4 || edit.click_only) ? edit : null

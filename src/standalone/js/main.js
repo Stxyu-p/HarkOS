@@ -1,8 +1,10 @@
 /* hark v3 — Main App Orchestrator (SSE, Engine, Living Orb, Tier 4 Lock Banner, Routing) */
 
 import { api, createEventStream, rest } from './api.js'
+import { createApprovalPill } from './approval_pill.js'
 import { createFaviconUpdater, createOrbLoop, renderTier4Banner } from './chrome.js'
 import { createCmdk } from './cmdk.js'
+import { applyI18n, getLang, setLang, t } from './i18n.js'
 import {
   FOCUS_KEY, MIKA_PRESET, SKIN_KEY, THEME_KEY, VIEW_ALIASES, VIEW_TITLES,
   formatDuration, hasTier4Pending, normalizeApprovals, state, toast
@@ -27,6 +29,7 @@ export function bootApp(deps = {}) {
     mobileThemeBtn: $('mobileThemeBtn'), activityBadge: $('activityBadge'),
     topbarHeading: $('topbarHeading'), topbarMeta: $('topbarMeta'),
     focusBtn: $('focusBtn'), focusLabel: $('focusLabel'), topbarCallBtn: $('topbarCallBtn'),
+    langToggleBtn: $('langToggleBtn'),
     tier4Banner: $('tier4Banner'), tier4Summary: $('tier4Summary'), tier4Proof: $('tier4Proof'),
     tier4ApproveBtn: $('tier4ApproveBtn'), tier4DenyBtn: $('tier4DenyBtn')
   }
@@ -42,6 +45,14 @@ export function bootApp(deps = {}) {
     el.themeLabel.textContent = next === 'dark' ? 'Light' : 'Dark'
     try { localStorage.setItem(THEME_KEY, next) } catch {}
     if (showToast) toast(next === 'dark' ? 'Dark theme' : 'Light theme')
+  }
+
+  function applyLang(lang, persist = false) {
+    const next = setLang(lang)
+    if (el.langToggleBtn) el.langToggleBtn.textContent = next.toUpperCase()
+    applyI18n(document)
+    if (typeof approvalPill !== 'undefined' && approvalPill) approvalPill.render(engine.snapshot())
+    if (persist) api.saveSettings({ ui_language: next }).catch(() => {})
   }
 
   const toggleTheme = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true)
@@ -259,6 +270,9 @@ export function bootApp(deps = {}) {
     if (!urlMode && st.settings && st.settings.app_mode && st.settings.app_mode !== state.appMode) {
       setAppMode(st.settings.app_mode, { persist: false, silent: true })
     }
+    if (st.settings && (st.settings.ui_language === 'th' || st.settings.ui_language === 'en')) {
+      applyLang(st.settings.ui_language, false)
+    }
 
     el.railSub.textContent = st.version ? `Voice Secretary · v${st.version}` : 'Voice Secretary'
     el.railMode.textContent = st.host_mode === 'standalone' ? 'Standalone' : String(st.host_mode || 'Standalone')
@@ -316,6 +330,7 @@ export function bootApp(deps = {}) {
     el.activityBadge.textContent = String(badgeCount)
     el.activityBadge.classList.toggle('hidden', badgeCount === 0)
     renderTier4Banner(el)
+    if (approvalPill) approvalPill.render(snap)
   }
 
   function renderAll(snap) {
@@ -349,6 +364,7 @@ export function bootApp(deps = {}) {
   const plugins = createPluginsView(ctx)
   const settings = createSettingsView(ctx)
   const setup = createSetupWizard({ onConfigured: loadStatus })
+  const approvalPill = createApprovalPill(ctx)
   createCmdk(ctx)
 
   const stream = createEventStream({
@@ -458,11 +474,17 @@ export function bootApp(deps = {}) {
   el.focusBtn.addEventListener('click', () => applyFocusMode(!state.focusMode))
   el.topbarCallBtn.addEventListener('click', toggleCall)
 
-  const handleTier4 = approve => (el.tier4Banner.dataset.source === 'queue' && el.tier4Banner.dataset.id)
-    ? answerQueueApproval(el.tier4Banner.dataset.id, approve)
-    : engine.answerEdit(approve, 'ui_click')
-  el.tier4ApproveBtn.addEventListener('click', () => handleTier4(true))
-  el.tier4DenyBtn.addEventListener('click', () => handleTier4(false))
+  if (el.langToggleBtn) {
+    el.langToggleBtn.addEventListener('click', () => applyLang(getLang() === 'th' ? 'en' : 'th', true))
+  }
+  if (el.tier4ApproveBtn && el.tier4Banner) {
+    const handleTier4 = approve => (el.tier4Banner.dataset.source === 'queue' && el.tier4Banner.dataset.id)
+      ? answerQueueApproval(el.tier4Banner.dataset.id, approve)
+      : engine.answerEdit(approve, 'ui_click')
+    el.tier4ApproveBtn.addEventListener('click', () => handleTier4(true))
+    el.tier4DenyBtn.addEventListener('click', () => handleTier4(false))
+  }
+  applyLang(getLang(), false)
 
   const urlMode = (() => {
     try { return new URLSearchParams(window.location.search).get('mode') } catch { return null }

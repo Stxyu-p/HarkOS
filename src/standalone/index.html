@@ -23,7 +23,7 @@
         </svg>
         <div class="rail__title-wrap">
           <span class="rail__title">hark</span>
-          <span class="rail__sub" id="railSub">Voice Secretary</span>
+          <span class="rail__sub" id="railSub" data-i18n="brand_sub">Voice Secretary</span>
         </div>
       </div>
 
@@ -33,20 +33,20 @@
             <circle cx="11" cy="11" r="7" />
             <path d="m20 20-3.5-3.5" />
           </svg>
-          <span>Command…</span>
+          <span data-i18n="cmd_trigger">Command…</span>
         </span>
         <kbd class="kbd">Ctrl K</kbd>
       </button>
 
       <nav class="rail__nav" aria-label="Workspace views">
-        <div class="rail__section-label">Workspace</div>
+        <div class="rail__section-label" data-i18n="nav_workspace">Workspace</div>
         <button type="button" class="nav-item nav-item--active" data-view="studio" aria-current="page">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
             <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
             <line x1="12" y1="19" x2="12" y2="22" />
           </svg>
-          <span>Studio</span>
+          <span data-i18n="nav_studio">Studio</span>
         </button>
 
         <button type="button" class="nav-item" data-view="dictate">
@@ -55,14 +55,14 @@
             <line x1="12" y1="4" x2="12" y2="20" />
             <line x1="9" y1="20" x2="15" y2="20" />
           </svg>
-          <span>Dictate</span>
+          <span data-i18n="nav_dictate">Dictate</span>
         </button>
 
         <button type="button" class="nav-item" data-view="activity">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
           </svg>
-          <span>Activity</span>
+          <span data-i18n="nav_activity">Activity</span>
           <span class="nav-item__badge mono hidden" id="activityBadge">0</span>
         </button>
 
@@ -73,7 +73,7 @@
             <rect x="3" y="14" width="7" height="7" rx="1.5" />
             <rect x="14" y="14" width="7" height="7" rx="1.5" />
           </svg>
-          <span>Plugins</span>
+          <span data-i18n="nav_plugins">Plugins</span>
         </button>
 
         <button type="button" class="nav-item" data-view="settings">
@@ -88,7 +88,7 @@
             <line x1="9" y1="8" x2="15" y2="8" />
             <line x1="17" y1="16" x2="23" y2="16" />
           </svg>
-          <span>Settings</span>
+          <span data-i18n="nav_settings">Settings</span>
         </button>
       </nav>
 
@@ -132,9 +132,10 @@
         </div>
         <div class="topbar__right">
           <div class="mode-switch" id="modeSwitch" role="group" aria-label="Operating mode">
-            <button type="button" class="mode-switch__btn mode-switch__btn--active" data-app-mode="assistant">Assistant</button>
-            <button type="button" class="mode-switch__btn" data-app-mode="dictate">Dictate</button>
+            <button type="button" class="mode-switch__btn mode-switch__btn--active" data-app-mode="assistant" data-i18n="mode_assistant">Assistant</button>
+            <button type="button" class="mode-switch__btn" data-app-mode="dictate" data-i18n="mode_dictate">Dictate</button>
           </div>
+          <button type="button" class="btn btn--ghost btn--sm mono" id="langToggleBtn" title="Switch UI language (TH / EN)" aria-label="Switch UI language">TH</button>
           <button type="button" class="btn btn--ghost btn--icon mobile-only" id="mobileCmdkBtn" aria-label="Open command palette" title="Command palette">
             <svg class="icon icon--sm" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="11" cy="11" r="7" />
@@ -157,20 +158,6 @@
           <button type="button" class="btn btn--primary btn--sm hidden" id="topbarCallBtn">Start call</button>
         </div>
       </header>
-
-      <!-- Global Tier 4 Click-Only Lock Banner (visible across all views) -->
-      <div class="tier4-banner hidden" id="tier4Banner" role="alert">
-        <div class="tier4-banner__left">
-          <span class="badge badge--warn mono">🔒 Tier 4 · Click Only</span>
-          <span class="tier4-banner__text" id="tier4Summary">Critical action requires explicit click approval.</span>
-          <span class="badge badge--ok mono hidden" id="tier4Proof"></span>
-        </div>
-        <div class="tier4-banner__actions">
-          <span class="lock-note">Voice approval disabled</span>
-          <button type="button" class="btn btn--sm" id="tier4DenyBtn">Deny</button>
-          <button type="button" class="btn btn--primary btn--sm" id="tier4ApproveBtn">Approve (Click)</button>
-        </div>
-      </div>
 
       <!-- View 1: Studio -->
       <section class="view view--active" id="view-studio" aria-label="Voice Studio">
@@ -210,20 +197,6 @@
                   </div>
                   <button type="button" class="btn btn--sm btn--ghost hidden" id="progressPauseBtn">Pause</button>
                   <button type="button" class="btn btn--sm btn--warn hidden" id="progressUndoBtn">Undo</button>
-                </div>
-              </div>
-
-              <!-- Studio Inline Approval Card -->
-              <div class="approval-card hidden" id="studioApproval" role="region" aria-label="Pending approval">
-                <div class="approval-card__head">
-                  <span id="studioApprovalTitle">Pending approval</span>
-                  <span class="badge badge--working mono" id="studioApprovalLine">Tier 2</span>
-                </div>
-                <pre class="mono" id="studioApprovalDiff"></pre>
-                <div class="approval-card__actions">
-                  <span class="lock-note hidden" id="studioApprovalLockHint">🔒 Click-only · Voice approval disabled</span>
-                  <button type="button" class="btn btn--sm" id="studioDenyBtn">Deny</button>
-                  <button type="button" class="btn btn--primary btn--sm" id="studioApproveBtn">Approve</button>
                 </div>
               </div>
 
@@ -566,6 +539,9 @@
       <div class="cmdk__list" id="cmdkList" role="listbox"></div>
     </div>
   </div>
+
+  <!-- Unified Compact Floating Approval Mini-Pill (visible across every view) -->
+  <aside class="approval-pill hidden" id="approvalMiniPill" role="alertdialog" aria-label="Pending approval"></aside>
 
   <!-- Floating Toast -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

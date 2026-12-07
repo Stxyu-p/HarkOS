@@ -25,9 +25,6 @@ export function createStudioView(ctx) {
     progressSteerWrap: $('progressSteerWrap'), progressSteerInput: $('progressSteerInput'),
     progressSteerBtn: $('progressSteerBtn'), progressPauseBtn: $('progressPauseBtn'),
     progressUndoBtn: $('progressUndoBtn'),
-    approval: $('studioApproval'), approvalTitle: $('studioApprovalTitle'),
-    approvalBadge: $('studioApprovalLine'), approvalDiff: $('studioApprovalDiff'),
-    approvalLockHint: $('studioApprovalLockHint'), approveBtn: $('studioApproveBtn'), denyBtn: $('studioDenyBtn'),
     quickPrompts: $('quickPrompts'), callBtn: $('callBtn'), callBtnText: $('callBtnText'),
     muteBtn: $('muteBtn'), sayInput: $('sayInput'), sendBtn: $('sendBtn'),
     modelSelect: $('modelSelect'), voiceSelect: $('voiceSelect'),
@@ -183,7 +180,6 @@ export function createStudioView(ctx) {
 
     renderAmbient()
     renderProgressPill()
-    renderStudioApproval(s)
     renderTranscript(s)
   }
 
@@ -293,12 +289,6 @@ export function createStudioView(ctx) {
   if (el.skinSelect) el.skinSelect.addEventListener('change', () => ctx.setOrbSkin(el.skinSelect.value))
   el.ambientPill.addEventListener('click', () => ctx.refreshAmbient())
   el.mouseResumeBtn.addEventListener('click', () => { state.ambient.mouse_yielded = false; renderAmbient(); toast('Automation resumed') })
-
-  const answerInline = approve => (el.approval.dataset.approvalSource === 'queue' && el.approval.dataset.approvalId)
-    ? ctx.answerQueueApproval(el.approval.dataset.approvalId, approve)
-    : ctx.engine.answerEdit(approve, 'ui_click')
-  el.approveBtn.addEventListener('click', () => answerInline(true))
-  el.denyBtn.addEventListener('click', () => answerInline(false))
 
   el.progressSteerBtn.addEventListener('click', async () => {
     const m = activeMission(); const txt = (el.progressSteerInput.value || '').trim()
