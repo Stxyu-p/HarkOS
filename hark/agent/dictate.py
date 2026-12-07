@@ -312,6 +312,14 @@ class DictateEngine:
         if not keys:
             raise RuntimeError("No Gemini API key available for audio transcription")
         last_err: Optional[Exception] = None
+        try:
+            from hark.llm.models import MODEL_REGISTRY
+        except Exception:
+            MODEL_REGISTRY = None
+        if ladder == TRANSCRIBE_LADDER and MODEL_REGISTRY is not None:
+            reg_ladder = MODEL_REGISTRY.ladder_for("dictate_batch")
+            if reg_ladder:
+                ladder = reg_ladder
         body = json.dumps({"contents": [{"parts": [{"text": "Transcribe audio accurately in original Thai/English."},
                                                    {"inline_data": {"mime_type": "audio/wav", "data": audio_b64}}]}]}).encode("utf-8")
         for model in ladder:
@@ -320,10 +328,20 @@ class DictateEngine:
                 req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
                 try:
                     with urllib.request.urlopen(req, timeout=25) as resp:
-                        parts = json.loads(resp.read().decode("utf-8"))["candidates"][0]["content"]["parts"]
+                        raw_resp = json.loads(resp.read().decode("utf-8"))
+                    parts = raw_resp["candidates"][0]["content"]["parts"]
+                    usage_meta = raw_resp.get("usageMetadata") or {}
+                    tok = int(usage_meta.get("totalTokenCount") or 0)
+                    if MODEL_REGISTRY is not None:
+                        MODEL_REGISTRY.record_usage(model, subsystem="dictate_batch", ok=True, tokens=tok)
                     return "".join(str(p.get("text") or "") for p in parts).strip()
                 except Exception as exc:
                     last_err = exc
+                    if MODEL_REGISTRY is not None:
+                        MODEL_REGISTRY.record_usage(
+                            model, subsystem="dictate_batch", ok=False,
+                            rate_limited=("429" in str(exc)),
+                        )
         raise RuntimeError(f"Transcription failed across {ladder}: {last_err}")
 
     def process_text(self, raw_text: str, *, mode: str = "smart", active_window: str = "",

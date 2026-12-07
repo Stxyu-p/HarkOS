@@ -28,6 +28,7 @@ export async function rest(path, init) {
 export const api = {
   status: () => rest('/status'),
   models: () => rest('/models'),
+  modelsRegistry: () => rest('/models/registry'),
   saveSettings: patch => rest('/settings', { method: 'POST', body: patch }),
   ambient: () => rest('/ambient'),
   approvals: () => rest('/approvals'),

@@ -37,6 +37,12 @@ def test_dictate_hud_state_transitions_without_spawning_ui():
     st = hud.snapshot()
     assert st["phase"] == "recording" and st["mode"] == "verbatim"
 
+    hud.update_partial("กำลังทดสอบ", confirmed_text="สวัสดี", level=0.6)
+    st = hud.snapshot()
+    assert st["partial_text"] == "กำลังทดสอบ" and st["text"] == "สวัสดี" and st["level"] == 0.6
+    h, b = build_hud_copy("recording", mode="verbatim", text=st["text"], partial_text=st["partial_text"])
+    assert "สวัสดี กำลังทดสอบ" in b
+
     hud.show_transcribing("verbatim", duration_ms=2500)
     st = hud.snapshot()
     assert st["phase"] == "transcribing" and st["elapsed_sec"] == 2.5

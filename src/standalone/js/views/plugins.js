@@ -101,6 +101,7 @@ export function createPluginsView(ctx) {
     mcpEnv: $('mcpAddEnv'),
     mcpAddBtn: $('mcpAddBtn'),
     mcpList: $('mcpList'),
+    modelRegistryList: $('modelRegistryList'),
     toolsGrid: $('toolsGrid')
   }
 
@@ -108,12 +109,14 @@ export function createPluginsView(ctx) {
 
   async function refresh() {
     try {
-      const [tr, mcp] = await Promise.all([
+      const [tr, mcp, reg] = await Promise.all([
         api.trinity().catch(() => null),
-        api.mcpList().catch(() => null)
+        api.mcpList().catch(() => null),
+        api.modelsRegistry().catch(() => null)
       ])
       if (tr) state.trinity = tr.plugins || tr
       if (mcp) state.mcpServers = Array.isArray(mcp) ? mcp : (mcp.servers || mcp.items || [])
+      if (reg) state.modelRegistry = reg
     } catch {}
     render()
   }
@@ -217,10 +220,38 @@ export function createPluginsView(ctx) {
     }).join('')
   }
 
+  function renderModelRegistry() {
+    if (!el.modelRegistryList) return
+    const reg = state.modelRegistry
+    if (!reg || !Array.isArray(reg.models)) {
+      el.modelRegistryList.innerHTML = '<div class="empty-state empty-state--compact">Loading model registry…</div>'
+      return
+    }
+    const pool = Number(reg.pool_size || 1)
+    el.modelRegistryList.innerHTML = reg.models.map(m => {
+      const u = m.usage_today || {}
+      const rpdLabel = m.unlimited_rpd ? 'Unlimited RPD' : `${Number(m.effective_rpd || 0).toLocaleString()} RPD (${pool} keys)`
+      const tpmLabel = m.effective_tpm ? `${Math.round(m.effective_tpm / 1000).toLocaleString()}K TPM` : ''
+      const subs = (m.subsystems || []).map(s => `<span class="tag mono">${esc(s)}</span>`).join('')
+      const callsLabel = `${u.calls || 0} calls${u.rate_limited ? ` · ${u.rate_limited} 429` : ''}`
+      return (
+        `<div class="timeline-row">` +
+        `  <span class="badge mono ${m.api === 'live' ? 'badge--ok' : ''}">${esc(m.api)}</span>` +
+        `  <div class="timeline-row__body">` +
+        `    <span class="timeline-row__title">${esc(m.display_name)} <span class="mono muted-ts">${esc(m.id)}</span></span>` +
+        `    <span class="timeline-row__detail">${esc(rpdLabel)}${tpmLabel ? ` · ${esc(tpmLabel)}` : ''} · Today: ${esc(callsLabel)}</span>` +
+        (subs ? `<div class="tool-card__tags" style="margin-top:4px">${subs}</div>` : '') +
+        `  </div>` +
+        `</div>`
+      )
+    }).join('')
+  }
+
   function render() {
     renderHealthBanner()
     renderTrinity()
     renderMcp()
+    renderModelRegistry()
     renderCapabilities()
   }
 

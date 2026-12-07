@@ -1,9 +1,14 @@
-"""Non-activating Floating Dictate HUD (stdlib tkinter + Win32 ctypes).
+"""Production Minimal Floating Dictate HUD (stdlib tkinter + Win32 ctypes).
 
-Shows a compact always-on-top pill at the bottom-center of the active screen
-whenever Dictate is recording, transcribing, done (with the captured text),
-or errored. Uses ``WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`` on
-Windows so it NEVER steals keyboard focus from the app the user is typing into.
+Renders a rounded, translucent, non-activating pill at the bottom-center of the
+active screen (Superwhisper / Raycast aesthetic) with:
+- Top micro-bar: glowing status dot, mode & elapsed timer, active model badge
+- Live transcript viewport: 2-3 lines (supports confirmed + partial text)
+- Smooth 14-bar acoustic pulse strip while recording/transcribing
+
+Uses ``WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`` on Windows so it
+NEVER steals keyboard focus from the app the user is typing into, and consumes
+0% CPU while hidden.
 """
 
 from __future__ import annotations
@@ -16,12 +21,14 @@ import threading
 import time
 from typing import Any, Optional
 
-HUD_WIDTH = 420
-HUD_HEIGHT = 86
+CHROMA_KEY = "#010203"
+HUD_WIDTH = 460
+HUD_HEIGHT = 104
+HUD_RADIUS = 18
 HUD_BOTTOM_MARGIN = 64
 
-_DONE_TTL_SEC = 4.0
-_ERROR_TTL_SEC = 4.5
+_DONE_TTL_SEC = 4.2
+_ERROR_TTL_SEC = 4.8
 
 _WS_EX_TOPMOST = 0x00000008
 _WS_EX_TOOLWINDOW = 0x00000080
@@ -34,10 +41,10 @@ _SWP_SHOWWINDOW = 0x0040
 _HWND_TOPMOST = -1
 
 _STATE_THEME: dict[str, dict[str, str]] = {
-    "recording": {"accent": "#3dd68c", "border": "#265c44", "badge": "RECORDING"},
-    "transcribing": {"accent": "#6cb4ff", "border": "#284c73", "badge": "TRANSCRIBING"},
-    "done": {"accent": "#3dd68c", "border": "#265c44", "badge": "DONE"},
-    "error": {"accent": "#f26c72", "border": "#6e2a30", "badge": "ERROR"},
+    "recording": {"accent": "#3dd68c", "halo": "#1b4d37", "border": "#265c44", "pill": "#12151d"},
+    "transcribing": {"accent": "#6cb4ff", "halo": "#1d3a5c", "border": "#284c73", "pill": "#12151d"},
+    "done": {"accent": "#3dd68c", "halo": "#1b4d37", "border": "#265c44", "pill": "#12151d"},
+    "error": {"accent": "#f26c72", "halo": "#541f25", "border": "#7a2c34", "pill": "#181316"},
 }
 
 
@@ -53,6 +60,7 @@ def build_hud_copy(
     mode: str = "smart",
     elapsed_sec: float = 0.0,
     text: str = "",
+    partial_text: str = "",
     target_window: str = "",
     pasted: bool = False,
     hotkey: str = "Alt+Shift+D",
@@ -63,11 +71,17 @@ def build_hud_copy(
     mode_label = str(mode or "smart").replace("_", " ")
     if norm == "recording":
         header = f"Listening ({mode_label}) · {format_elapsed(elapsed_sec)}"
-        body = f"Speak now · Press {hotkey} to stop and paste"
-        return header, body
+        live_preview = " ".join(f"{text} {partial_text}".split())
+        if live_preview:
+            if len(live_preview) > 135:
+                live_preview = "…" + live_preview[-134:]
+            return header, live_preview
+        return header, f"Speak now · Press {hotkey} to stop and paste"
     if norm == "transcribing":
         dur = f" ({elapsed_sec:.1f}s)" if elapsed_sec > 0 else ""
-        return f"Transcribing ({mode_label}){dur}…", "Converting speech to text…"
+        preview = " ".join(str(text or partial_text or "").split())
+        body = (preview[:132] + "…") if len(preview) > 135 else (preview or "Converting speech to text…")
+        return f"Transcribing ({mode_label}){dur}…", body
     if norm == "done":
         win = str(target_window or "").strip()
         if pasted and win:
@@ -77,13 +91,22 @@ def build_hud_copy(
         else:
             header = "Dictation captured"
         preview = " ".join(str(text or "").split())
-        if len(preview) > 120:
-            preview = preview[:117] + "…"
+        if len(preview) > 140:
+            preview = preview[:137] + "…"
         return header, preview or "(empty transcript)"
     if norm == "error":
         msg = " ".join(str(error or "Dictation failed").split())
-        return "Dictate error", (msg[:117] + "…") if len(msg) > 120 else msg
+        return "Dictate error", (msg[:137] + "…") if len(msg) > 140 else msg
     return "", ""
+
+
+def _rounded_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
+    """Polygon points for a smooth rounded rectangle on tkinter Canvas."""
+    return [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]
 
 
 def _apply_noactivate_style(hwnd: int) -> bool:
@@ -118,7 +141,7 @@ def _cue_beep(freq: int, ms: int) -> None:
 
 
 class DictateHUD:
-    """Thread-safe floating HUD for cross-window Dictate status and transcript preview."""
+    """Thread-safe minimal floating HUD for cross-window Dictate status and transcript preview."""
 
     def __init__(self, *, enabled: Optional[bool] = None) -> None:
         self._enabled = (os.name == "nt") if enabled is None else bool(enabled)
@@ -129,9 +152,12 @@ class DictateHUD:
         self._state: dict[str, Any] = {
             "phase": "hidden",
             "mode": "smart",
+            "model": "gemini-3.5-transcribe",
             "started_at": 0.0,
             "elapsed_sec": 0.0,
             "text": "",
+            "partial_text": "",
+            "level": 0.0,
             "target_window": "",
             "pasted": False,
             "hotkey": "Alt+Shift+D",
@@ -160,14 +186,23 @@ class DictateHUD:
         self._ensure_started()
         self._cmd_q.put(snap)
 
-    def show_recording(self, mode: str = "smart", *, hotkey: str = "Alt+Shift+D") -> None:
-        _cue_beep(880, 65)
+    def show_recording(
+        self,
+        mode: str = "smart",
+        *,
+        hotkey: str = "Alt+Shift+D",
+        model: str = "gemini-3.5-transcribe",
+    ) -> None:
+        _cue_beep(880, 55)
         self._update({
             "phase": "recording",
             "mode": mode,
+            "model": model or "gemini-3.5-transcribe",
             "started_at": time.monotonic(),
             "elapsed_sec": 0.0,
             "text": "",
+            "partial_text": "",
+            "level": 0.0,
             "target_window": "",
             "pasted": False,
             "hotkey": hotkey or "Alt+Shift+D",
@@ -175,8 +210,17 @@ class DictateHUD:
             "hide_at": 0.0,
         })
 
+    def update_partial(self, partial_text: str, *, confirmed_text: Optional[str] = None, level: Optional[float] = None) -> None:
+        """Update live streaming transcript text and optional mic RMS level (0.0..1.0)."""
+        patch: dict[str, Any] = {"partial_text": str(partial_text or "")}
+        if confirmed_text is not None:
+            patch["text"] = str(confirmed_text)
+        if level is not None:
+            patch["level"] = max(0.0, min(1.0, float(level)))
+        self._update(patch)
+
     def show_transcribing(self, mode: str = "smart", *, duration_ms: int = 0) -> None:
-        _cue_beep(660, 55)
+        _cue_beep(660, 45)
         self._update({
             "phase": "transcribing",
             "mode": mode,
@@ -198,6 +242,7 @@ class DictateHUD:
             "phase": "done",
             "mode": mode,
             "text": str(text or ""),
+            "partial_text": "",
             "target_window": str(target_window or ""),
             "pasted": bool(pasted),
             "error": "",
@@ -205,7 +250,7 @@ class DictateHUD:
         })
 
     def show_error(self, error: str, *, mode: str = "smart", ttl: float = _ERROR_TTL_SEC) -> None:
-        _cue_beep(340, 110)
+        _cue_beep(340, 100)
         self._update({
             "phase": "error",
             "mode": mode,
@@ -227,7 +272,13 @@ class DictateHUD:
             root = tk.Tk()
             root.overrideredirect(True)
             root.attributes("-topmost", True)
-            root.configure(bg="#111319")
+            root.configure(bg=CHROMA_KEY)
+            if os.name == "nt":
+                root.attributes("-transparentcolor", CHROMA_KEY)
+                try:
+                    root.attributes("-alpha", 0.95)
+                except Exception:
+                    pass
             sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
             win_x = max(12, (sw - HUD_WIDTH) // 2)
             win_y = max(12, sh - HUD_HEIGHT - HUD_BOTTOM_MARGIN)
@@ -236,23 +287,19 @@ class DictateHUD:
 
             canvas = tk.Canvas(
                 root, width=HUD_WIDTH, height=HUD_HEIGHT,
-                bg="#111319", highlightthickness=0, bd=0,
+                bg=CHROMA_KEY, highlightthickness=0, bd=0,
             )
             canvas.pack(fill="both", expand=True)
 
             visible = False
-            style_applied = False
             cur = self.snapshot()
 
             def _show_window() -> None:
-                nonlocal visible, style_applied
+                nonlocal visible
                 if not visible:
                     root.deiconify()
                     root.update_idletasks()
-                    if not style_applied:
-                        style_applied = _apply_noactivate_style(root.winfo_id())
-                    else:
-                        _apply_noactivate_style(root.winfo_id())
+                    _apply_noactivate_style(root.winfo_id())
                     visible = True
 
             def _hide_window() -> None:
@@ -264,47 +311,65 @@ class DictateHUD:
             def _paint(st: dict[str, Any], now: float) -> None:
                 phase = str(st.get("phase") or "hidden")
                 theme = _STATE_THEME.get(phase, _STATE_THEME["recording"])
-                accent = theme["accent"]
-                border = theme["border"]
+                accent, halo, border, pill = theme["accent"], theme["halo"], theme["border"], theme["pill"]
                 elapsed = (now - float(st.get("started_at") or now)) if phase == "recording" else float(st.get("elapsed_sec") or 0.0)
                 header, body = build_hud_copy(
                     phase,
                     mode=str(st.get("mode") or "smart"),
                     elapsed_sec=elapsed,
                     text=str(st.get("text") or ""),
+                    partial_text=str(st.get("partial_text") or ""),
                     target_window=str(st.get("target_window") or ""),
                     pasted=bool(st.get("pasted")),
                     hotkey=str(st.get("hotkey") or "Alt+Shift+D"),
                     error=str(st.get("error") or ""),
                 )
+                model_tag = str(st.get("model") or "gemini-3.5-transcribe")
+                if len(model_tag) > 22:
+                    model_tag = model_tag[:21] + "…"
 
                 canvas.delete("all")
-                canvas.create_rectangle(1, 1, HUD_WIDTH - 2, HUD_HEIGHT - 2, fill="#14171f", outline=border, width=2)
+                # Rounded frosted dark pill
+                pts = _rounded_rect_points(2, 2, HUD_WIDTH - 3, HUD_HEIGHT - 3, HUD_RADIUS)
+                canvas.create_polygon(pts, smooth=True, fill=pill, outline=border, width=1.5)
 
-                # Pulsing status dot on top-left
+                # Glowing status dot (halo + core)
                 pulse = 1.0 + (0.28 * math.sin(now * 6.0) if phase in ("recording", "transcribing") else 0.0)
-                r = 5.0 * pulse
-                canvas.create_oval(18 - r, 22 - r, 18 + r, 22 + r, fill=accent, outline="")
+                hr, cr = 8.5 * pulse, 4.5
+                canvas.create_oval(22 - hr, 24 - hr, 22 + hr, 24 + hr, fill=halo, outline="")
+                canvas.create_oval(22 - cr, 24 - cr, 22 + cr, 24 + cr, fill=accent, outline="")
 
-                # Header line
+                # Top micro-bar: status header (left) + model pill (right)
                 canvas.create_text(
-                    32, 22, text=header, fill="#f2f4f8", anchor="w",
+                    38, 24, text=header, fill="#f4f6fa", anchor="w",
                     font=("Segoe UI", 10, "bold"),
                 )
-
-                # Compact live pulse bars on top-right while recording / transcribing
-                if phase in ("recording", "transcribing"):
-                    bar_base_x = HUD_WIDTH - 66
-                    for idx in range(7):
-                        amp = 4 + 8 * abs(math.sin(now * (7.5 if phase == "recording" else 4.2) + idx * 0.7))
-                        x0 = bar_base_x + idx * 7
-                        canvas.create_line(x0, 22 - amp / 2, x0, 22 + amp / 2, fill=accent, width=3)
-
-                # Body / transcript preview (2 lines wrapped)
                 canvas.create_text(
-                    18, 42, text=body, fill="#c4cbd9" if phase != "error" else "#f8a8ac",
+                    HUD_WIDTH - 18, 24, text=model_tag, fill="#6e7a91", anchor="e",
+                    font=("Consolas", 8),
+                )
+
+                # Subtle divider line
+                canvas.create_line(18, 39, HUD_WIDTH - 18, 39, fill="#1f2430", width=1)
+
+                # Live transcript viewport (2 lines wrapped)
+                is_partial_only = phase == "recording" and not st.get("text") and bool(st.get("partial_text"))
+                body_color = "#f8a8ac" if phase == "error" else ("#9aa5b8" if is_partial_only else "#d4dbe8")
+                canvas.create_text(
+                    18, 46, text=body, fill=body_color,
                     anchor="nw", width=HUD_WIDTH - 36, font=("Segoe UI", 9),
                 )
+
+                # Minimalist 14-bar acoustic pulse strip along bottom-right while active
+                if phase in ("recording", "transcribing"):
+                    lvl = float(st.get("level") or 0.0)
+                    base_amp = 4.0 + (8.0 * lvl if lvl > 0.02 else 5.5)
+                    bar_start_x = HUD_WIDTH - 114
+                    for idx in range(14):
+                        wave = abs(math.sin(now * (7.2 if phase == "recording" else 3.8) + idx * 0.55))
+                        h = 2.5 + base_amp * wave
+                        bx = bar_start_x + idx * 7
+                        canvas.create_line(bx, HUD_HEIGHT - 13 - h / 2, bx, HUD_HEIGHT - 13 + h / 2, fill=accent, width=2)
 
             def _tick() -> None:
                 nonlocal cur
@@ -335,7 +400,7 @@ class DictateHUD:
 
                 _show_window()
                 _paint(cur, now)
-                delay = 65 if phase in ("recording", "transcribing") else 200
+                delay = 60 if phase in ("recording", "transcribing") else 200
                 root.after(delay, _tick)
 
             root.after(20, _tick)
@@ -345,4 +410,4 @@ class DictateHUD:
 
 
 DICTATE_HUD = DictateHUD()
-__all__ = ["DICTATE_HUD", "DictateHUD", "build_hud_copy", "format_elapsed"]
+__all__ = ["CHROMA_KEY", "DICTATE_HUD", "DictateHUD", "build_hud_copy", "format_elapsed"]

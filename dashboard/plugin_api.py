@@ -198,6 +198,17 @@ async def post_edit_answer(body: dict[str, Any]) -> dict[str, Any]:
         _core().answer_edit, bool(body.get("approve")), str(body.get("id") or ""))}
 
 
+@router.get("/models/registry")
+async def get_models_registry() -> dict[str, Any]:
+    """Return the Model Registry catalog, subsystem bindings, and today's usage counters."""
+    core = _core()
+    from hark.llm.models import MODEL_REGISTRY
+    keys = await asyncio.to_thread(core._pool().load_pool_keys)
+    pool_size = max(1, len(keys))
+    snap = await asyncio.to_thread(MODEL_REGISTRY.snapshot, pool_size=pool_size)
+    return {"ok": True, **snap}
+
+
 @router.get("/models")
 async def get_models(all: bool = False) -> dict[str, Any]:
     core = _core()
