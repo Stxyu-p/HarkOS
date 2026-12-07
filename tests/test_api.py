@@ -129,6 +129,20 @@ def test_memory_reports_what_it_will_use(home):
     assert body["project"] == "default"
 
 
+
+def test_memory_inventory_is_read_only_and_reports_ownership(home):
+    (home.path / "memories" / "MEMORY.md").write_text("do not expose this text", encoding="utf-8")
+    response = _client().get("/api/plugins/hark/memory/inventory")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["schema_version"] == 1
+    stores = {item["id"]: item for item in payload["stores"]}
+    assert stores["hermes-native"]["owner"] == "Hermes profile"
+    assert stores["hark-continuity"]["owner"] == "HARK profile"
+    assert stores["hark-events"]["hark_capabilities"]["delete"] is True
+    assert stores["hermes-conversations"]["hark_capabilities"]["delete"] is False
+    assert "do not expose this text" not in response.text
+
 def test_log_never_persists_tool_arguments_or_logs_values(home, caplog):
     import logging
 
