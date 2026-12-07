@@ -66,6 +66,17 @@ export const api = {
   setupStatus: () => rest('/setup/status'),
   saveLiveKey: api_key => rest('/setup/credentials', { method: 'POST', body: { api_key } }),
   deleteLiveKey: () => rest('/setup/credentials', { method: 'DELETE' }),
+  privacyData: () => rest('/privacy/data'),
+  exportActivity: async () => {
+    const response = await fetch(API_BASE + '/privacy/export')
+    if (!response.ok) {
+      let error = {}
+      try { error = await response.json() } catch {}
+      throw new Error(error.detail || 'Activity export failed')
+    }
+    return response.blob()
+  },
+  clearActivity: () => rest('/privacy/activity', { method: 'DELETE' }),
   exportSettings: () => rest('/settings/export'),
   importSettings: settings => rest('/settings/import', { method: 'POST', body: { settings } }),
   orbDrop: payload => rest('/orb/drop', { method: 'POST', body: payload }),
