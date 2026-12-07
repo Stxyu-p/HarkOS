@@ -24,6 +24,9 @@ class FakeCore:
         from pathlib import Path
         return Path("/nonexistent-hark-test-home")
 
+    def _host(self):
+        return type("Host", (), {"is_standalone": lambda self: True})()
+
 
 def setup_function():
     hark_memory._READY_PROJECTS.clear()
