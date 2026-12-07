@@ -48,7 +48,7 @@ def _legacy_profile_exists(path: Path) -> bool:
     """Recognize known HARK files without claiming an unrelated ~/.hark directory."""
     markers = (
         "config.json", "mcp.json", "keys.json", "sessions.jsonl",
-        "dictionary.json", "profile.yaml", "timers.json", "evolution", "snapshots", "hark",
+        "dictionary.json", "vectors.sqlite", "profile.yaml", "timers.json", "evolution", "snapshots", "hark",
     )
     try:
         return path.is_dir() and any((path / marker).exists() for marker in markers)

@@ -24,7 +24,9 @@ _CORRECTION_MARKERS = ("เอ้ย ไม่ใช่", "อ้าว ไม�
 CF_UNICODETEXT, GMEM_MOVEABLE, INPUT_KEYBOARD, KEYEVENTF_KEYUP = 13, 0x0002, 1, 0x0002
 VK_CONTROL, VK_SHIFT, VK_C, VK_V = 0x11, 0x10, 0x43, 0x56
 _now_iso = lambda: _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")  # noqa: E731
-_default_base_dir = lambda: Path(os.environ["HARK_HOME"]).expanduser() if os.environ.get("HARK_HOME", "").strip() else (Path.home() / ".hark")  # noqa: E731
+def _default_base_dir() -> Path:
+    from hark_paths import resolve_user_paths
+    return resolve_user_paths().root
 is_terminal_window = lambda active_window: any(h in str(active_window or "").casefold() for h in _TERMINAL_HINTS)  # noqa: E731
 
 

@@ -1048,7 +1048,7 @@ def _default_timer_path() -> Path:
     return resolve_user_paths().root / "timers.json"
 
 
-_TIMER_FILE = _default_timer_path()
+_TIMER_FILE: Optional[Path] = None
 
 
 def _save_timers_locked() -> None:
@@ -1057,9 +1057,10 @@ def _save_timers_locked() -> None:
         {"id": tid, "label": t["label"], "ends_at": t["ends_at"]}
         for tid, t in _TIMERS.items() if not t["fired"]
     ]
+    timer_file = _TIMER_FILE or _default_timer_path()
     try:
-        _TIMER_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _TIMER_FILE.write_text(json.dumps(rows), encoding="utf-8")
+        timer_file.parent.mkdir(parents=True, exist_ok=True)
+        timer_file.write_text(json.dumps(rows), encoding="utf-8")
     except OSError:
         pass
 
@@ -1113,7 +1114,7 @@ def _schedule_locked(tid: str, label: str, ends_at: float, secs: float) -> None:
 def _restore_timers() -> dict[str, int]:
     """Re-arm timers saved before a restart; announce ones that expired while down."""
     try:
-        rows = json.loads(_TIMER_FILE.read_text(encoding="utf-8"))
+        rows = json.loads((_TIMER_FILE or _default_timer_path()).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"restored": 0, "missed": 0}
     restored = missed = 0

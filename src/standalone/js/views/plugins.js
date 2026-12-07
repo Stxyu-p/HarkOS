@@ -67,7 +67,7 @@ const CORE_CAPABILITIES = [
     id: 'mcp',
     title: 'Local MCP Bridge',
     settingKey: 'mcp_tools',
-    desc: 'Connect local stdio JSON-RPC 2.0 MCP servers configured in ~/.hark/mcp.json.',
+    desc: 'Connect local stdio JSON-RPC 2.0 MCP servers configured in your HARK user data folder (mcp.json).',
     tags: ['local_mcp']
   },
   {
@@ -170,7 +170,7 @@ export function createPluginsView(ctx) {
   function renderMcp() {
     const servers = state.mcpServers || []
     if (!servers.length) {
-      el.mcpList.innerHTML = '<div class="empty-state empty-state--compact">No MCP servers configured yet. Add a stdio server above (saved to ~/.hark/mcp.json).</div>'
+      el.mcpList.innerHTML = '<div class="empty-state empty-state--compact">No MCP servers configured yet. Add a stdio server above (saved to mcp.json in your HARK user data folder).</div>'
       return
     }
     el.mcpList.innerHTML = servers.map(srv => {
