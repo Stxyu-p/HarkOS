@@ -1551,7 +1551,7 @@ def ambient_state() -> dict[str, Any]:
         clip_chars = 0 if (clip.get("refused") or clip.get("error")) else int(clip.get("chars") or len(str(clip.get("text") or "")))
     except Exception:
         clip_chars = 0
-    active = [m for m in MISSION_RUNNER.list_missions() if m["state"] not in ("done", "failed", "cancelled")]
+    active = [m for m in MISSION_RUNNER.list_missions() if m["state"] not in ("done", "failed", "cancelled", "interrupted")]
     guard = getattr(tools, "MOUSE_GUARD", None)
     return {
         "window": win or "(none)",
@@ -1568,7 +1568,7 @@ def status() -> dict[str, Any]:
     eff_brain = _effective_brain_mode(str(settings.get("brain_mode") or "auto"))
     dictate_eng = get_dictate_engine()
     active_missions = [
-        m for m in MISSION_RUNNER.list_missions() if m["state"] not in ("done", "failed", "cancelled")
+        m for m in MISSION_RUNNER.list_missions() if m["state"] not in ("done", "failed", "cancelled", "interrupted")
     ]
     persona_table = personas(settings)
     persona_rows = [
