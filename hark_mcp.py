@@ -9,16 +9,20 @@ format::
       }
     }
 
-Spawns a server on demand for ``tools/list`` or ``tools/call``, enforces a strict timeout,
-and terminates the child process cleanly so no orphan processes linger.
+Keeps one initialized stdio process per configured server, serializes requests, enforces per-call
+timeouts, and shuts sessions down when configuration changes or the host exits.
 """
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 from pathlib import Path
+import queue
 import subprocess
+import threading
+import time
 from typing import Any, Optional
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -62,6 +66,216 @@ def save_mcp_servers(servers: dict[str, dict[str, Any]], home_dir: Optional[Path
     return path
 
 
+class _McpStdioSession:
+    """A serialized, persistent MCP stdio connection with bounded reads and cleanup."""
+
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        self.cfg = cfg
+        self._lock = threading.RLock()
+        self._proc: Optional[subprocess.Popen[str]] = None
+        self._lines: queue.Queue[Optional[str]] = queue.Queue()
+        self._reader: Optional[threading.Thread] = None
+        self._next_id = 2
+        self._initialized = False
+
+    @property
+    def is_alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def _read_stdout(self) -> None:
+        proc = self._proc
+        try:
+            if proc is not None and proc.stdout is not None:
+                for line in proc.stdout:
+                    self._lines.put(line)
+        finally:
+            self._lines.put(None)
+
+    def _next_message(self, timeout: float) -> dict[str, Any]:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"MCP server '{self.cfg['command']}' did not respond before timeout.")
+            try:
+                line = self._lines.get(timeout=remaining)
+            except queue.Empty:
+                raise TimeoutError(f"MCP server '{self.cfg['command']}' did not respond before timeout.") from None
+            if line is None:
+                code = self._proc.poll() if self._proc is not None else None
+                raise RuntimeError(f"MCP server exited before replying (exit code: {code}).")
+            try:
+                msg = json.loads(line.strip())
+            except (TypeError, ValueError):
+                # Ignore non-protocol stdout noise; MCP servers must keep protocol on stdout.
+                continue
+            if isinstance(msg, dict):
+                return msg
+
+    def _send(self, message: dict[str, Any]) -> None:
+        proc = self._proc
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            raise RuntimeError("MCP server process is not running.")
+        proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\\n")
+        proc.stdin.flush()
+
+    def _wait_for_id(self, request_id: int, timeout: float) -> dict[str, Any]:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            msg = self._next_message(max(0.0, deadline - time.monotonic()))
+            if msg.get("id") == request_id:
+                if "error" in msg:
+                    err = msg["error"]
+                    raise RuntimeError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
+                result = msg.get("result")
+                return result if isinstance(result, dict) else {"result": result}
+
+    def _start(self, timeout: float) -> None:
+        if self.is_alive and self._initialized:
+            return
+        self.close()
+        argv = [self.cfg["command"], *self.cfg.get("args", [])]
+        env = {**os.environ, **(self.cfg.get("env") or {})}
+        kwargs: dict[str, Any] = {}
+        if os.name != "nt":
+            kwargs["start_new_session"] = True
+        else:
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        self._lines = queue.Queue()
+        self._proc = subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", bufsize=1, env=env, **kwargs,
+        )
+        self._reader = threading.Thread(target=self._read_stdout, name="hark-mcp-stdout", daemon=True)
+        self._reader.start()
+        init_id = 1
+        self._send({
+            "jsonrpc": "2.0", "id": init_id, "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                "clientInfo": {"name": "hark-standalone", "version": "1.0"},
+            },
+        })
+        self._wait_for_id(init_id, timeout)
+        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self._initialized = True
+        self._next_id = 2
+
+    def request(self, method: str, params: Optional[dict[str, Any]] = None,
+                timeout: float = 15.0) -> dict[str, Any]:
+        with self._lock:
+            try:
+                self._start(timeout)
+                request_id = self._next_id
+                self._next_id += 1
+                self._send({"jsonrpc": "2.0", "id": request_id,
+                            "method": method, "params": params or {}})
+                return self._wait_for_id(request_id, timeout)
+            except TimeoutError:
+                self.close()
+                raise
+            except (BrokenPipeError, OSError):
+                self.close()
+                raise RuntimeError("MCP server connection was lost.") from None
+            except RuntimeError:
+                if not self.is_alive:
+                    self.close()
+                raise
+
+    def close(self) -> None:
+        """Attempt MCP shutdown, then terminate/kill within a bounded time."""
+        proc = self._proc
+        if proc is None:
+            self._initialized = False
+            return
+        try:
+            if proc.poll() is None and self._initialized and proc.stdin is not None:
+                shutdown_id = self._next_id
+                self._next_id += 1
+                try:
+                    self._send({"jsonrpc": "2.0", "id": shutdown_id, "method": "shutdown", "params": {}})
+                    self._wait_for_id(shutdown_id, 0.35)
+                except Exception:
+                    pass
+                try:
+                    self._send({"jsonrpc": "2.0", "method": "exit"})
+                except Exception:
+                    pass
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+        finally:
+            for stream in (proc.stdout, proc.stdin):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except OSError:
+                    pass
+            self._proc = None
+            self._initialized = False
+            self._reader = None
+
+
+_SESSIONS: dict[str, tuple[str, _McpStdioSession]] = {}
+_SESSIONS_LOCK = threading.RLock()
+
+
+def _config_signature(cfg: dict[str, Any]) -> str:
+    return json.dumps([cfg.get("command"), cfg.get("args") or [], cfg.get("env") or {}],
+                      sort_keys=True, ensure_ascii=False)
+
+
+def _close_session(server: str) -> None:
+    with _SESSIONS_LOCK:
+        entry = _SESSIONS.pop(str(server), None)
+    if entry is not None:
+        entry[1].close()
+
+
+def shutdown_mcp_servers() -> None:
+    """Close every cached local MCP process; safe to call repeatedly."""
+    with _SESSIONS_LOCK:
+        entries = list(_SESSIONS.values())
+        _SESSIONS.clear()
+    for _signature, session in entries:
+        session.close()
+
+
+def _session_for(server: str, cfg: dict[str, Any]) -> _McpStdioSession:
+    key, signature = str(server), _config_signature(cfg)
+    with _SESSIONS_LOCK:
+        entry = _SESSIONS.get(key)
+        if entry is not None and entry[0] == signature and entry[1].is_alive:
+            return entry[1]
+        if entry is not None:
+            entry[1].close()
+        session = _McpStdioSession(cfg)
+        _SESSIONS[key] = (signature, session)
+        return session
+
+
+def _rpc_exchange(
+    cfg: dict[str, Any],
+    method: str,
+    params: Optional[dict[str, Any]] = None,
+    timeout: float = 15.0,
+    server: str = "__default__",
+) -> dict[str, Any]:
+    """Reuse one initialized process per server; never replay a timed-out request."""
+    return _session_for(server, cfg).request(method, params, timeout=timeout)
+
+
 def add_mcp_server(name: str, command: str, args: Optional[list[str]] = None,
                    env: Optional[dict[str, str]] = None, home_dir: Optional[Path] = None) -> dict[str, Any]:
     """Register (or replace) one stdio server in ~/.hark/mcp.json."""
@@ -78,6 +292,7 @@ def add_mcp_server(name: str, command: str, args: Optional[list[str]] = None,
         "env": {str(k): str(v) for k, v in (env or {}).items()},
     }
     path = save_mcp_servers(servers, home_dir)
+    _close_session(name)
     return {"status": "saved", "server": name, "servers": sorted(servers), "config": str(path)}
 
 
@@ -88,71 +303,8 @@ def remove_mcp_server(name: str, home_dir: Optional[Path] = None) -> dict[str, A
         return {"error": f"No MCP server named '{name}'. Configured: {', '.join(sorted(servers)) or '(none)'}."}
     servers.pop(name)
     path = save_mcp_servers(servers, home_dir)
+    _close_session(name)
     return {"status": "removed", "server": name, "servers": sorted(servers), "config": str(path)}
-
-
-def _rpc_exchange(
-    cfg: dict[str, Any],
-    method: str,
-    params: Optional[dict[str, Any]] = None,
-    timeout: float = 15.0,
-) -> dict[str, Any]:
-    """Run initialize -> notifications/initialized -> <method> over a stdio MCP server."""
-    argv = [cfg["command"], *cfg.get("args", [])]
-    env = {**os.environ, **(cfg.get("env") or {})}
-    proc = subprocess.Popen(
-        argv,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-    )
-    assert proc.stdin is not None and proc.stdout is not None
-
-    init_req = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "hark-standalone", "version": "1.0"},
-        },
-    }
-    inited_notif = {"jsonrpc": "2.0", "method": "notifications/initialized"}
-    call_req = {"jsonrpc": "2.0", "id": 2, "method": method, "params": params or {}}
-
-    payload = (
-        json.dumps(init_req) + "\n"
-        + json.dumps(inited_notif) + "\n"
-        + json.dumps(call_req) + "\n"
-    )
-    try:
-        stdout, stderr = proc.communicate(payload, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise TimeoutError(f"MCP server '{cfg['command']}' timed out after {timeout}s.") from None
-
-    for line in stdout.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if msg.get("id") == 2:
-            if "error" in msg:
-                err = msg["error"]
-                raise RuntimeError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
-            return msg.get("result") if isinstance(msg.get("result"), dict) else {"result": msg.get("result")}
-
-    detail = (stderr or "").strip()[:240]
-    raise RuntimeError(f"No JSON-RPC response from MCP server.{f' ({detail})' if detail else ''}")
 
 
 def list_server_tools(server: str, home_dir: Optional[Path] = None, timeout: float = 12.0) -> dict[str, Any]:
@@ -163,7 +315,7 @@ def list_server_tools(server: str, home_dir: Optional[Path] = None, timeout: flo
     if not cfg:
         return {"error": f"Unknown MCP server '{server}'. Configured: {', '.join(sorted(servers)) or '(none)'}."}
     try:
-        res = _rpc_exchange(cfg, "tools/list", {}, timeout=timeout)
+        res = _rpc_exchange(cfg, "tools/list", {}, timeout=timeout, server=server)
     except Exception as exc:
         return {"error": f"Could not list tools on '{server}': {exc}"}
     tools = [
@@ -188,7 +340,7 @@ def call_server_tool(
     if not tool:
         return {"error": "tool name is required."}
     try:
-        res = _rpc_exchange(cfg, "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout)
+        res = _rpc_exchange(cfg, "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, server=server)
     except Exception as exc:
         return {"error": f"MCP tool '{server}/{tool}' failed: {exc}"}
     # Extract readable text from standard MCP content array.
@@ -203,3 +355,6 @@ def call_server_tool(
     if len(raw) > MAX_OUTPUT_CHARS:
         raw = raw[:MAX_OUTPUT_CHARS] + " …[truncated]"
     return {"status": "error" if res.get("isError") else "ok", "server": server, "tool": tool, "result": raw}
+
+
+atexit.register(shutdown_mcp_servers)
