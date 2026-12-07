@@ -365,7 +365,10 @@ def journal_state(limit: int = 6) -> dict[str, Any]:
     if path.is_symlink():
         return {"window_minutes": window, "running": [], "finished": []}
     from hark_privacy import sanitize_event_log
-    sanitize_event_log(path)
+    try:
+        sanitize_event_log(path)
+    except OSError:
+        pass
     if not path.exists():
         return {"window_minutes": window, "running": [], "finished": []}
     jobs: dict[str, dict[str, Any]] = {}

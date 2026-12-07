@@ -236,21 +236,22 @@ async def get_privacy_data() -> dict[str, Any]:
     from hark_privacy import activity_manifest, sanitize_event_log
     files = _privacy_activity_files(_core())
     try:
-        sanitize_event_log(files[0][1])
+        await asyncio.to_thread(sanitize_event_log, files[0][1])
     except OSError:
         raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
-    return {"ok": True, "files": activity_manifest(files), "notice": "MemCore journal copies and Hermes conversation history are managed separately."}
+    manifest = await asyncio.to_thread(activity_manifest, files)
+    return {"ok": True, "files": manifest, "notice": "MemCore journal copies and Hermes conversation history are managed separately."}
 
 @router.get("/privacy/export")
 async def get_privacy_export() -> StreamingResponse:
     from hark_privacy import export_activity, sanitize_event_log
     files = _privacy_activity_files(_core())
     try:
-        sanitize_event_log(files[0][1])
+        await asyncio.to_thread(sanitize_event_log, files[0][1])
     except OSError:
         raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
     try:
-        payload = export_activity(files)
+        payload = await asyncio.to_thread(export_activity, files)
     except ValueError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from None
     return StreamingResponse(io.BytesIO(payload), media_type="application/zip", headers={"Content-Disposition": "attachment; filename=hark-activity-export.zip"})
@@ -258,7 +259,7 @@ async def get_privacy_export() -> StreamingResponse:
 @router.delete("/privacy/activity")
 async def delete_privacy_activity() -> dict[str, Any]:
     from hark_privacy import delete_activity
-    deleted, bytes_removed = delete_activity(_privacy_activity_files(_core()))
+    deleted, bytes_removed = await asyncio.to_thread(delete_activity, _privacy_activity_files(_core()))
     return {"ok": True, "deleted": deleted, "bytes_removed": bytes_removed, "notice": "MemCore journal copies and Hermes conversation history are not deleted."}
 
 @router.post("/log")
