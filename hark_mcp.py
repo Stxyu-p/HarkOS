@@ -1,6 +1,6 @@
 """Zero-dependency local MCP client (JSON-RPC 2.0 over stdio) for hark standalone mode.
 
-Reads server definitions from ``~/.hark/mcp.json`` (or ``HARK_MCP_CONFIG``) using the standard
+Reads server definitions from the HARK user-data directory's ``mcp.json`` (or ``HARK_MCP_CONFIG``) using the standard
 format::
 
     {
@@ -34,7 +34,11 @@ def mcp_config_path(home_dir: Optional[Path] = None) -> Path:
     raw = os.environ.get("HARK_MCP_CONFIG", "").strip()
     if raw:
         return Path(raw).expanduser()
-    base = home_dir or (Path(os.environ.get("HARK_HOME", "")).expanduser() if os.environ.get("HARK_HOME") else Path.home() / ".hark")
+    if home_dir is not None:
+        base = Path(home_dir).expanduser()
+    else:
+        from hark_paths import resolve_user_paths
+        base = resolve_user_paths().root
     return base / "mcp.json"
 
 
@@ -305,7 +309,7 @@ def _rpc_exchange(
 
 def add_mcp_server(name: str, command: str, args: Optional[list[str]] = None,
                    env: Optional[dict[str, str]] = None, home_dir: Optional[Path] = None) -> dict[str, Any]:
-    """Register (or replace) one stdio server in ~/.hark/mcp.json."""
+    """Register (or replace) one stdio server in the active HARK user-data directory."""
     name = str(name or "").strip()
     command = str(command or "").strip()
     if not name or not command:

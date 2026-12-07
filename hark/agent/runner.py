@@ -13,6 +13,8 @@ import hashlib, os, queue, shutil, threading, time, uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from hark_paths import resolve_user_paths
+
 
 class MissionState(str, Enum):
     QUEUED, PLANNING, EXECUTING = "queued", "planning", "executing"
@@ -28,8 +30,8 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 def _default_snapshot_root() -> Path:
-    raw = os.environ.get("HARK_HOME", "").strip()
-    return (Path(raw).expanduser() if raw else Path.home() / ".hark") / "snapshots"
+    """Keep mission rollback snapshots inside the active HARK user-data root."""
+    return resolve_user_paths().root / "snapshots"
 
 
 class MissionSnapshot:

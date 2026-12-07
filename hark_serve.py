@@ -6,8 +6,8 @@
     python hark_serve.py --open          # open the voice console in your default browser
     python hark_serve.py --app           # open frameless Edge/Chrome Desktop App window
 
-Runs in Standalone mode by default (``~/.hark/config.json`` + 10-key pool from
-``~/.config/gemini-api/keys.json``), exposing the exact same ``/api/plugins/hark/*`` REST + SSE
+Runs in Standalone mode by default using the OS-native HARK user-data directory and its
+10-key pool (see ``docs/USER_DATA_PATHS.md``), exposing the same ``/api/plugins/hark/*`` REST + SSE
 API used by Hermes Desktop and serving the Standalone Web App from ``src/standalone/``.
 """
 

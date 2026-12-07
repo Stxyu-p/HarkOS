@@ -20,7 +20,12 @@ from typing import Any, Callable, Optional, Sequence
 
 from hark.llm.pool import POOL, KeyPool, embed_text
 
-DEFAULT_VECTOR_DB_PATH = Path.home() / ".hark" / "vectors.sqlite"
+def _default_vector_db_path() -> Path:
+    from hark_paths import resolve_user_paths
+    return resolve_user_paths().root / "vectors.sqlite"
+
+
+DEFAULT_VECTOR_DB_PATH = _default_vector_db_path()
 
 
 def _lazy_numpy() -> Any:
@@ -71,7 +76,7 @@ class VectorStore:
         embedder: Optional[Callable[[str], Sequence[float] | dict[str, Any]]] = None,
         model: str = "gemini-embedding-2",
     ) -> None:
-        self.db_path = Path(db_path).expanduser() if db_path is not None else DEFAULT_VECTOR_DB_PATH
+        self.db_path = Path(db_path).expanduser() if db_path is not None else _default_vector_db_path()
         self._pool = pool or POOL
         self._embedder = embedder
         self._model = model

@@ -19,6 +19,8 @@ from typing import Any, Callable, Optional
 import unicodedata
 import uuid
 
+from hark_paths import resolve_user_paths
+
 DEFAULT_MAX_DIGESTS = 200
 _SPLIT_RE = re.compile(r"[\s,.;:!?()\[\]{}\"'/\\|<>+=*&^%$#@~`\-]+", re.UNICODE)
 
@@ -28,9 +30,7 @@ def _now_iso() -> str:
 
 
 def _default_store_path() -> Path:
-    raw = os.environ.get("HARK_HOME", "").strip()
-    root = Path(raw).expanduser() if raw else (Path.home() / ".hark")
-    return root / "sessions.jsonl"
+    return resolve_user_paths().continuity_file
 
 
 def normalize_unicode(text: str) -> str:

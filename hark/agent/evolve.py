@@ -19,14 +19,16 @@ import threading
 from typing import Any, Callable, Optional, Sequence
 import uuid
 
+from hark_paths import resolve_user_paths
+
 
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
 
 def _default_base_dir() -> Path:
-    raw = os.environ.get("HARK_HOME", "").strip()
-    return Path(raw).expanduser() if raw else (Path.home() / ".hark")
+    """Use the same per-user root as config, MCP, and other HARK-owned state."""
+    return resolve_user_paths().root
 
 
 def _norm_key(text: str) -> str:

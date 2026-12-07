@@ -439,7 +439,7 @@ def execute(argv: list[str], cwd: Path) -> dict[str, Any]:
     if os.name != "posix":
         return {"refused": True, "layer": "rules",
                 "reason": "read-only commands are available on POSIX hosts only"}
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+    env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
            "HOME": str(Path.home()), "TERM": "dumb", "NO_COLOR": "1", "SYSTEMD_PAGER": "", "PAGER": "cat",
            "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     try:

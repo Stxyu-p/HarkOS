@@ -30,6 +30,8 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
+from hark_paths import resolve_user_paths
+
 
 _S = {"type": "STRING"}
 
@@ -1041,7 +1043,12 @@ def active_window(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
 _TIMER_LOCK = threading.Lock()
 _TIMERS: dict[str, dict[str, Any]] = {}
 _TIMERS_RESTORED = False
-_TIMER_FILE = Path.home() / ".hark" / "timers.json"
+def _default_timer_path() -> Path:
+    """Keep persisted reminders alongside the active HARK user profile."""
+    return resolve_user_paths().root / "timers.json"
+
+
+_TIMER_FILE: Optional[Path] = None
 
 
 def _save_timers_locked() -> None:
@@ -1050,9 +1057,10 @@ def _save_timers_locked() -> None:
         {"id": tid, "label": t["label"], "ends_at": t["ends_at"]}
         for tid, t in _TIMERS.items() if not t["fired"]
     ]
+    timer_file = _TIMER_FILE or _default_timer_path()
     try:
-        _TIMER_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _TIMER_FILE.write_text(json.dumps(rows), encoding="utf-8")
+        timer_file.parent.mkdir(parents=True, exist_ok=True)
+        timer_file.write_text(json.dumps(rows), encoding="utf-8")
     except OSError:
         pass
 
@@ -1106,7 +1114,7 @@ def _schedule_locked(tid: str, label: str, ends_at: float, secs: float) -> None:
 def _restore_timers() -> dict[str, int]:
     """Re-arm timers saved before a restart; announce ones that expired while down."""
     try:
-        rows = json.loads(_TIMER_FILE.read_text(encoding="utf-8"))
+        rows = json.loads((_TIMER_FILE or _default_timer_path()).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"restored": 0, "missed": 0}
     restored = missed = 0
@@ -2327,7 +2335,7 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         description=(
-            "Use local stdio MCP servers configured in ~/.hark/mcp.json when running standalone. "
+            "Use local stdio MCP servers configured in HARK's per-user data directory (mcp.json) when running standalone. "
             "action='list' (no server) lists servers; action='list' with server lists its tools; "
             "action='call' runs one tool with JSON arguments; action='add' registers a server "
             "(name + command + optional args); action='remove' deletes one."

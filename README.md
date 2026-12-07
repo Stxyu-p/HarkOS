@@ -80,7 +80,7 @@ Runs out of the box with standard Python (even without `uvicorn` — automatical
 git clone https://github.com/Stxyu-p/hark.git
 cd hark
 
-# Provide a Gemini API key (or a 10-key pool in ~/.config/gemini-api/keys.json)
+# Provide a Gemini API key (or a 10-key pool in your HARK user-data directory; see docs/USER_DATA_PATHS.md)
 export GEMINI_LIVE_API_KEY="your-key-here"   # Windows PowerShell: $env:GEMINI_LIVE_API_KEY="your-key"
 
 # Launch the Production Web App & open in your browser
@@ -88,7 +88,7 @@ python hark_serve.py --open
 ```
 
 - Opens at **`http://127.0.0.1:7865`** (customize with `--port 8765`).
-- Settings persist to **`~/.hark/config.json`**; local stdio MCP servers load from **`~/.hark/mcp.json`**.
+- Standalone settings and local stdio MCP definitions persist in HARK's OS-native per-user data directory; see [docs/USER_DATA_PATHS.md](docs/USER_DATA_PATHS.md). Set `HARK_HOME` to override it.
 - **Windows Global Hotkeys** register automatically when running `hark_serve.py`:
   - `Alt+Shift+H` — Start / End call from any app
   - `Alt+Shift+M` — Toggle mute from any app
@@ -135,7 +135,7 @@ Designed as a clean, distraction-free instrument inspired by **Linear × ElevenL
 | **Web Search & Page Q&A** | `ask_web` | Fast grounded web search and URL summarization routed through the 10-key workhorse pool (`gemini-2.5-flash-lite` → `gemini-2.5-flash`). |
 | **Local Timers** | `set_timer` | Local desktop countdown reminders with spoken/notification alerts. |
 | **Project Files & Guarded Edits** | `read_file`, `grep_project`, `edit_line`, `undo_edit` | Sandboxed to `project_root` (no `..`, no dotfiles/secrets). `edit_line` proposes exact diffs that **never write until you approve**, keeping `.bak-<stamp>` backups for one-command undo. |
-| **Local MCP** | `local_mcp` | Standalone stdio JSON-RPC 2.0 client connecting to servers defined in `~/.hark/mcp.json`. |
+| **Local MCP** | `local_mcp` | Standalone stdio JSON-RPC 2.0 client connecting to servers defined in the HARK user-data directory (`mcp.json`). |
 | **Memory & Call Journal** | `recall_memory`, `remember` | Persist preferences and decisions across calls; rolling `carry_over` journal resumes context smoothly into the next call. |
 | **Call Control** | `end_call`, `pause_listening`, `switch_persona`, `change_voice` | Switch voice or persona mid-call with automatic context-preserving reconnection. |
 
@@ -167,7 +167,7 @@ hark operates under a strict 3-tier policy so routine tasks stay instant while r
 
 ## 10-Key Free-Tier Pool & Quota Routing
 
-Place multiple Gemini API keys in `~/.config/gemini-api/keys.json` (or point `HARK_KEYS_PATH` to a JSON file):
+Place multiple Gemini API keys in `keys.json` inside the HARK user-data directory (or point `HARK_KEYS_PATH` to a JSON file). Existing `~/.config/gemini-api/keys.json` files are read as a compatibility fallback:
 
 ```json
 {
@@ -188,7 +188,7 @@ Place multiple Gemini API keys in `~/.config/gemini-api/keys.json` (or point `HA
 
 ## Configuration Reference
 
-Settings live in `~/.hark/config.json` (Standalone) or `plugins.entries.hark.settings` (Hermes), and every writable key can be toggled live in the **Settings** view:
+Settings live in the OS-native HARK user-data directory (Standalone) or `plugins.entries.hark.settings` (Hermes), and every writable key can be toggled live in the **Settings** view:
 
 | Key | Default | Description |
 |---|---|---|
@@ -200,7 +200,7 @@ Settings live in `~/.hark/config.json` (Standalone) or `plugins.entries.hark.set
 | `voice_approval` | `false` | Whole-utterance Thai/English hands-free approval for pending edits & jobs. |
 | `turn_detection` | `balanced` | Voice endpointing pace: `patient` · `balanced` · `snappy`. |
 | `file_tools` / `file_edits` | `true` / `true` | Scoped file reads/grep and approval-gated `edit_line` inside `project_root`. |
-| `mcp_tools` | `true` | Local stdio MCP (`~/.hark/mcp.json`) in Standalone, profile MCP in Hermes. |
+| `mcp_tools` | `true` | Local stdio MCP (`mcp.json` in the HARK user-data directory) in Standalone, profile MCP in Hermes. |
 | `call_journal` | `true` | Cross-call `carry_over` journal (`journal_project: "hark"`, `journal_window_minutes: 10`). |
 | `tool_queue` / `tool_queue_depth` | `true` / `8` | Serializes voice tool calls in strict order (`1–32`). |
 | `system_checks` / `readonly_shell` | `false` / `false` | Opt-in host checks and 3-layer sandboxed POSIX commands. |
@@ -213,7 +213,7 @@ Settings live in `~/.hark/config.json` (Standalone) or `plugins.entries.hark.set
 hark/
 ├── hark_serve.py          # Standalone server (FastAPI + zero-dep ThreadingHTTPServer fallback)
 ├── hark_core.py           # Core config, ephemeral tokens, tool catalog, system policy
-├── hark_host.py           # Dual-mode adapter (Standalone ~/.hark vs Hermes Bridge)
+├── hark_host.py           # Dual-mode adapter (OS-native Standalone paths vs Hermes Bridge)
 ├── hark_pool.py           # 10-key auto-rotating free-tier pool & fallback ladders
 ├── hark_tools.py          # Unified ToolRegistry (Desktop, Reader, Vision, Web, Timers, MCP)
 ├── hark_files.py          # Scoped file reads, guarded edits, PIL/ffmpeg screen capture
@@ -248,6 +248,7 @@ python scripts/deploy.py                 # Link & verify live Hermes plugin
 ### Guides & Research
 - [`docs/MAC_SETUP.md`](docs/MAC_SETUP.md) — macOS Hermes Desktop installation & checklist
 - [`docs/UNINSTALL.md`](docs/UNINSTALL.md) — Clean uninstall guide
+- [`docs/USER_DATA_PATHS.md`](docs/USER_DATA_PATHS.md) — OS-native user data locations, overrides, and legacy compatibility
 - [`docs/TEARDOWN-voice-agents-2026-12-05.md`](docs/TEARDOWN-voice-agents-2026-12-05.md) — Open-source voice agent architecture teardown
 
 ---
