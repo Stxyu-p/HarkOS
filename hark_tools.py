@@ -1448,6 +1448,13 @@ def desktop_click(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
                     res["note"] = ("The window looks unchanged after the click. Check with "
                                    "desktop_context what='ui' or look before clicking again.")
                 return res
+            # A worker timeout/error is ambiguous: Windows may have received the click
+            # before the response was lost. Replaying through a one-shot process could
+            # submit/pay/delete twice, so fail closed instead of retrying the side effect.
+            return {"error": str(out.get("error") or
+                                 "UI Automation could not confirm the click; it was not retried."),
+                    "code": "desktop_action_not_confirmed", "via": "uia_worker",
+                    "retry_safe": False}
     return _ps_file(_CLICK_PS, payload)
 
 
@@ -1958,8 +1965,21 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
 
 
 def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    """Reading a page is safe; pressing something on it can submit or pay."""
-    return 2 if str(args.get("action") or "").strip().lower() in ("click", "fill") else 1
+    """Tier browser actions by the visible control's effect, not just the action verb."""
+    action = str(args.get("action") or "").strip().lower()
+    if action == "fill":
+        return 2
+    if action == "click":
+        try:
+            from hark.tools import browser as web
+            label = web.SESSION.label_for_ref(args.get("ref"))
+            if not label or label.lower().startswith(("control ", "button ", "link ")):
+                return 2  # Unknown target: keep the conservative approval gate.
+            from hark.core import policy as policy_mod
+            return max(2, int(policy_mod.classify_desktop_action("click", label)["tier"]))
+        except Exception:
+            return 2
+    return 1
 
 
 def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
