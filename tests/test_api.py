@@ -154,8 +154,8 @@ def test_log_never_persists_tool_arguments_or_logs_values(home, caplog):
 
 def test_privacy_status_reports_only_hark_owned_activity_files(home):
     (home.path / "hark").mkdir(exist_ok=True)
-    (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\\n', encoding="utf-8")
-    (home.path / "hark" / "sessions.jsonl").write_text('{"summary":"private"}\\n', encoding="utf-8")
+    (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\n', encoding="utf-8")
+    (home.path / "hark" / "sessions.jsonl").write_text('{"summary":"private"}\n', encoding="utf-8")
 
     response = _client().get("/api/plugins/hark/privacy/data")
     assert response.status_code == 200
@@ -171,9 +171,9 @@ def test_privacy_export_contains_activity_and_continuity_without_config_or_keys(
     import zipfile
 
     (home.path / "hark").mkdir(exist_ok=True)
-    (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\\n', encoding="utf-8")
-    (home.path / "hark" / "sessions.jsonl").write_text('{"summary":"my call"}\\n', encoding="utf-8")
-    (home.path / "config.yaml").write_text("api_key: must-not-export\\n", encoding="utf-8")
+    (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\n', encoding="utf-8")
+    (home.path / "hark" / "sessions.jsonl").write_text('{"summary":"my call"}\n', encoding="utf-8")
+    (home.path / "config.yaml").write_text("api_key: must-not-export\n", encoding="utf-8")
 
     response = _client().get("/api/plugins/hark/privacy/export")
     assert response.status_code == 200
@@ -189,13 +189,13 @@ def test_privacy_clear_deletes_only_hark_activity_files(home):
     events = home.path / "hark" / "events.jsonl"
     continuity = home.path / "hark" / "sessions.jsonl"
     config = home.path / "config.yaml"
-    events.write_text('{"event":"tool.end"}\\n', encoding="utf-8")
-    continuity.write_text('{"summary":"my call"}\\n', encoding="utf-8")
-    config.write_text("keep: true\\n", encoding="utf-8")
+    events.write_text('{"event":"tool.end"}\n', encoding="utf-8")
+    continuity.write_text('{"summary":"my call"}\n', encoding="utf-8")
+    config.write_text("keep: true\n", encoding="utf-8")
 
     response = _client().delete("/api/plugins/hark/privacy/activity")
     assert response.status_code == 200
     assert response.json()["deleted"] == ["events.jsonl", "sessions.jsonl"]
     assert not events.exists()
     assert not continuity.exists()
-    assert config.read_text(encoding="utf-8") == "keep: true\\n"
+    assert config.read_text(encoding="utf-8") == "keep: true\n"

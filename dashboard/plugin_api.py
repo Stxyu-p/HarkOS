@@ -259,9 +259,9 @@ async def delete_privacy_activity() -> dict[str, Any]:
 async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
     """Record events from a real call, so a call can be measured after the fact.
 
-    ``body`` is either one event ``{event, tool, args, status, ms, job, session}`` (the old shape,
-    ``name``/``args`` still accepted) or a batch ``{"events": [...]}``, which the engine sends every
-    couple of seconds. Everything lands in ``<profile>/hark/events.jsonl``, one JSON object per line.
+    ``body`` is one event or a batch ``{"events": [...]}``. Legacy ``args`` and ``detail``
+    fields are accepted for compatibility but deliberately discarded; only operational metadata
+    lands in ``<profile>/hark/events.jsonl``, one JSON object per line.
     """
     core = _core()
     body = body if isinstance(body, dict) else {}
