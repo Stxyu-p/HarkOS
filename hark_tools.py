@@ -2190,7 +2190,7 @@ def v3_evolve(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
     if action == "learn_term":
         spoken = str(args.get("spoken") or "").strip()
         canonical = str(args.get("canonical") or args.get("target") or "").strip()
-        explicit = bool(args.get("explicit_fix", True))
+        # Model-supplied tool calls are observations, not proof of a user correction.\n        # Only repeated corroborating observations may promote a mapping.\n        explicit = False
         if str(args.get("kind") or "term").strip().lower() == "alias":
             return evo.learn_alias(spoken, canonical, explicit_fix=explicit)
         return evo.learn_dictionary_term(spoken, canonical, explicit_fix=explicit)
