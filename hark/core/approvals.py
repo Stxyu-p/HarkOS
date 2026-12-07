@@ -35,6 +35,7 @@ class ApprovalItem:
     decision_source: Optional[str] = None
     test_proof: Any = None
     callback: Optional[Callable[["ApprovalItem", bool], Any]] = field(default=None, repr=False)
+    callback_result: Any = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         self.tier = int(self.tier)
@@ -152,7 +153,7 @@ class ApprovalQueue:
             self._cond.notify_all()
 
         if cb is not None:
-            cb(item, approved)
+            item.callback_result = cb(item, approved)
         return item
 
     def get(self, approval_id: str) -> Optional[ApprovalItem]:
@@ -213,4 +214,49 @@ class ApprovalQueue:
             self._cond.notify_all()
 
 
+SCOPE_GRANT_FORBIDDEN_MSG = "Scope approval grants require explicit UI click and are forbidden for Tier 4."
+
+
+class ApprovalScopeStore:
+    """In-memory call-scoped permission grants for Tier 2-3 actions (strictly click-only)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._scopes: dict[str, int] = {}
+
+    def grant(self, scope_key: str, *, tier: int = 2, source: str = "ui_click") -> str:
+        key = str(scope_key or "").strip()
+        if not key:
+            raise ValueError("scope_key is required.")
+        tier_int = int(tier)
+        if tier_int >= 4 or str(source or "") != "ui_click":
+            raise PermissionError(SCOPE_GRANT_FORBIDDEN_MSG)
+        with self._lock:
+            prev = self._scopes.get(key, 0)
+            self._scopes[key] = max(prev, tier_int)
+        return key
+
+    def is_allowed(self, scope_key: str, tier: int) -> bool:
+        tier_int = int(tier)
+        if tier_int >= 4:
+            return False
+        key = str(scope_key or "").strip()
+        if not key:
+            return False
+        with self._lock:
+            granted_tier = self._scopes.get(key, 0)
+            return granted_tier >= tier_int
+
+    def list_scopes(self) -> list[str]:
+        with self._lock:
+            return sorted(self._scopes.keys())
+
+    def clear(self) -> int:
+        with self._lock:
+            n = len(self._scopes)
+            self._scopes.clear()
+            return n
+
+
 APPROVAL_QUEUE = ApprovalQueue()
+APPROVAL_SCOPES = ApprovalScopeStore()

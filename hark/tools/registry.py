@@ -142,12 +142,30 @@ def _emit(bus: Any, kind: str, step: str, detail: str, *, status: str = "working
         pass
 
 
+def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
+    """Derive a stable call-scoped permission key for Tier 2-3 approvals."""
+    name = str(tool_name or "").strip().lower()
+    a = args if isinstance(args, dict) else {}
+    if name == "files":
+        raw_path = str(a.get("path") or "").replace("\\", "/").strip("/")
+        proj = raw_path.split("/", 1)[0] if raw_path else "workspace"
+        return f"files:{str(a.get('action') or 'write').lower()}:{proj}"
+    if name == "browser":
+        url = str(a.get("url") or "").strip()
+        domain = url.split("://", 1)[-1].split("/", 1)[0].lower() if "://" in url else "active"
+        return f"browser:interact:{domain or 'active'}"
+    if name == "shell":
+        return "shell:workspace"
+    return f"{name}:tier2"
+
+
 def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], tier: int,
              retry: Optional[Callable[[Any, bool], Any]] = None,
              summary: str = "", detail: str = "") -> dict[str, Any]:
     summary = summary or f"{spec.progress_label or spec.label} ({spec.name})"
     detail = detail or f"Tier {tier} action requested for {spec.name}"
-    payload = {"tool": spec.name, "args": dict(args)}
+    scope_key = derive_scope_key(spec.name, args)
+    payload = {"tool": spec.name, "args": dict(args), "scope_key": scope_key}
     if queue is not None and callable(getattr(queue, "propose", None)):
         item = queue.propose(action=spec.name, summary=summary, detail=detail, tier=tier,
                              payload=payload, callback=retry)
@@ -159,6 +177,7 @@ def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], tier: int,
     return {
         "status": "needs_approval", "approval_id": approval_id, "action": spec.name,
         "summary": summary, "detail": detail, "tier": tier, "click_only": click_only,
+        "scope_key": scope_key,
     }
 
 
@@ -192,6 +211,7 @@ class ToolPipeline:
         *,
         settings_provider: Union[dict[str, Any], Callable[[], dict[str, Any]], None] = None,
         approval_queue: Any = None,
+        scope_store: Any = None,
         progress_bus: Any = None,
         trimtok_bridge: Any = None,
         incident_callback: Optional[IncidentHook] = None,
@@ -200,10 +220,22 @@ class ToolPipeline:
         self.registry = registry
         self._settings_provider = settings_provider
         self.approval_queue = approval_queue
+        self.scope_store = scope_store
         self.progress_bus = progress_bus
         self.trimtok_bridge = trimtok_bridge
         self.incident_callback = incident_callback
         self._secret_checker = secret_checker or _policy_secret_check
+
+    def _scope_allows(self, scope_key: str, tier: int) -> bool:
+        if tier >= 4 or self.scope_store is None:
+            return False
+        fn = getattr(self.scope_store, "is_allowed", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(scope_key, tier))
+        except Exception:
+            return False
 
     def _load_settings(self, ctx: dict[str, Any]) -> dict[str, Any]:
         if isinstance(ctx.get("settings"), dict):
@@ -252,6 +284,12 @@ class ToolPipeline:
         # Never accept a model-controlled tool argument as authorization.
         approved = bool(call_ctx.get("approved"))
         source = str(call_ctx.get("approval_source") or ("ui_click" if approved else "unknown"))
+        scope_key = derive_scope_key(spec.name, call_args)
+        if not approved and 2 <= tier < 4 and self._scope_allows(scope_key, tier):
+            approved = True
+            source = "scope_grant"
+            call_ctx["approved"] = True
+            call_ctx["approval_source"] = source
         if tier >= 4 and approved and source != "ui_click":
             err = "Tier 4 approvals require explicit UI click; voice approval is forbidden."
             self._notify_incident(spec.name, err, call_args, call_ctx)
@@ -290,10 +328,15 @@ class ToolPipeline:
 
         # 5b. A handler that previews its own change parks through the same gate
         if result.get("status") == "needs_approval" and not call_ctx.get("approved"):
-            if call_ctx.get("mission"):
-                return result
             handler_tier = int(result.get("tier") or 2)
             carry = dict(result.get("approval_ctx") or {})
+            if 2 <= handler_tier < 4 and self._scope_allows(scope_key, handler_tier):
+                return self.execute(
+                    spec.name, call_args,
+                    {**call_ctx, "approved": True, "approval_source": "scope_grant", **carry},
+                )
+            if call_ctx.get("mission"):
+                return result
 
             def retry_handler(item: Any, ok: bool, _carry: dict[str, Any] = carry) -> Any:
                 if not ok:

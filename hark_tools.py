@@ -364,6 +364,7 @@ class ToolRegistry:
                     _RegistryView(self),
                     settings_provider=lambda: {},
                     approval_queue=_core_attr("APPROVAL_QUEUE"),
+                    scope_store=_core_attr("APPROVAL_SCOPES"),
                     progress_bus=_core_attr("PROGRESS_BUS"),
                     incident_callback=_capture_evolution_incident,
                 )

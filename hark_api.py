@@ -518,35 +518,82 @@ async def get_approvals() -> dict[str, Any]:
     return {"ok": True, "pending": items}
 
 
-def _answer_approval_sync(core: Any, approval_id: str, approve: bool, source: str) -> dict[str, Any]:
+def _result_preview(res: Any) -> str:
+    if isinstance(res, dict):
+        if res.get("error"):
+            return f"error: {str(res['error'])[:140]}"
+        status = str(res.get("status") or ("ok" if res.get("ok") else "")).strip()
+        detail = str(res.get("path") or res.get("text") or res.get("message") or res.get("result") or "")[:120]
+        return f"{status} {detail}".strip() or "done"
+    return str(res or "done")[:140]
+
+
+def _answer_approval_sync(
+    core: Any,
+    approval_id: str,
+    approve: bool,
+    source: str,
+    *,
+    scope_grant: bool = False,
+) -> dict[str, Any]:
     queue = core.APPROVAL_QUEUE
     item = queue.get(approval_id)
     if item is None:
         raise KeyError(f"Unknown approval id: {approval_id}")
     if item.tier >= 4 and source != "ui_click":
         raise PermissionError("Tier 4 approvals require explicit UI click; voice approval is forbidden.")
+    if scope_grant and (item.tier >= 4 or source != "ui_click"):
+        raise PermissionError("Scope approval grants require explicit UI click and are forbidden for Tier 4.")
+
+    scope_granted_key = ""
+    payload = item.payload if isinstance(item.payload, dict) else {}
+    if approve and scope_grant:
+        scope_key = str(payload.get("scope_key") or f"{item.action}:tier{item.tier}")
+        scopes = getattr(core, "APPROVAL_SCOPES", None)
+        if scopes is not None:
+            scope_granted_key = scopes.grant(scope_key, tier=item.tier, source=source)
 
     # Check if a running mission is paused on this approval_id
-    mission_id = str((item.payload or {}).get("mission_id") or "")
+    mission_id = str(payload.get("mission_id") or "")
     if mission_id:
         rec = core.MISSION_RUNNER.get_mission(mission_id)
         if rec is not None and (rec.pending_approval or {}).get("approval_id") == approval_id:
             core.MISSION_RUNNER.resume(mission_id, approved=approve, source=source)
             updated = queue.get(approval_id)
             out = updated.to_dict() if updated else item.to_dict()
-            core.PROGRESS_BUS.emit("approval", "answered", f"{out['action']}: {out['status']}", status="done", meta=out)
-            return {"ok": True, "approval": out, "mission_id": mission_id}
+            meta = {
+                **out, "approved": bool(approve), "tool": str(payload.get("tool") or out.get("action") or ""),
+                "scope_granted": scope_granted_key, "mission_id": mission_id,
+            }
+            core.PROGRESS_BUS.emit("approval", "resolved", f"{out['action']}: {out['status']}", status="done", meta=meta)
+            return {"ok": True, "approval": out, "mission_id": mission_id, "scope_granted": scope_granted_key}
 
     resolved = queue.answer(approval_id, approve, source=source)
     extra: dict[str, Any] = {}
+    resumed_result = getattr(resolved, "callback_result", None)
     if approve and resolved.action == "dev_evolution_patch":
-        entry_id = str((resolved.payload or {}).get("entry_id") or "")
+        entry_id = str(payload.get("entry_id") or "")
         if entry_id:
             evo = core.get_evolution_engine()
             extra["evolution"] = evo.apply_evolution(entry_id, approved_source=source)
+    elif approve and resumed_result is None and payload.get("tool"):
+        resumed_result = core.run_server_tool(
+            str(payload["tool"]),
+            dict(payload.get("args") or {}),
+            {"approved": True, "approval_source": source},
+        )
+    if resumed_result is not None:
+        extra["resumed_result"] = resumed_result
     out = resolved.to_dict()
-    core.PROGRESS_BUS.emit("approval", "answered", f"{out['action']}: {out['status']}", status="done", meta=out)
-    return {"ok": True, "approval": out, **extra}
+    meta = {
+        **out,
+        "approved": bool(approve),
+        "tool": str(payload.get("tool") or out.get("action") or ""),
+        "scope_granted": scope_granted_key,
+        "result_preview": _result_preview(resumed_result) if resumed_result is not None else out["status"],
+    }
+    core.PROGRESS_BUS.emit("approval", "resolved", f"{out['action']}: {meta['result_preview']}", status="done", meta=meta)
+    return {"ok": True, "approval": out, "scope_granted": scope_granted_key, **extra}
 
 
 @router.post("/approvals/answer")
@@ -556,16 +603,26 @@ async def post_approvals_answer(body: dict[str, Any]) -> dict[str, Any]:
     if not approval_id:
         raise HTTPException(status_code=400, detail="id is required")
     approve = bool(body.get("approve"))
-    # Never default missing source to 'ui_click': Tier 4 MUST explicitly prove UI click origin.
+    scope_grant = bool(body.get("scope_grant"))
+    # Never default missing source to 'ui_click': Tier 4 and scope_grant MUST explicitly prove UI click origin.
     source = str(body.get("source") or "").strip() or "unknown"
     try:
-        return await asyncio.to_thread(_answer_approval_sync, _core(), approval_id, approve, source)
+        return await asyncio.to_thread(
+            _answer_approval_sync, _core(), approval_id, approve, source, scope_grant=scope_grant
+        )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from None
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.post("/approvals/scopes/clear")
+async def post_approvals_scopes_clear() -> dict[str, Any]:
+    scopes = getattr(_core(), "APPROVAL_SCOPES", None)
+    cleared = int(scopes.clear()) if scopes is not None else 0
+    return {"ok": True, "cleared": cleared}
 
 
 # ── v3 Autonomous Missions ──────────────────────────────────────────────────────────────────────
