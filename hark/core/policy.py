@@ -272,10 +272,10 @@ def _classify_segment(segment: str) -> tuple[AutonomyTier, str]:
 def _has_unsupported_shell_syntax(raw: str) -> bool:
     """Fail closed for shell constructs this lightweight classifier cannot parse."""
     return bool(re.search(
-        r"(?<!&)&(?!&)|[\\r\\n`]|\\$\\s*\\(|[<>]\\s*\\(|"
-        r"(?:^|\\s)(?:cmd(?:\\.exe)?\\s+/c|"
-        r"powershell(?:\\.exe)?\\s+-(?:command|c)|pwsh\\s+-(?:command|c)|"
-        r"(?:bash|sh|zsh)\\s+-c|python(?:\\d+(?:\\.\\d+)?)?\\s+-c|node\\s+-e)\\b",
+        r"(?<!&)&(?!&)|[\r\n`]|\$\s*\(|[<>]\s*\(|"
+        r"(?:^|\s)(?:cmd(?:\.exe)?\s+/c|"
+        r"powershell(?:\.exe)?\s+-(?:command|c)|pwsh\s+-(?:command|c)|"
+        r"(?:bash|sh|zsh)\s+-c|python(?:\d+(?:\.\d+)?)?\s+-c|node\s+-e)\b",
         raw,
         re.IGNORECASE,
     ))
