@@ -228,3 +228,44 @@ def test_a_mission_with_a_failed_postcondition_is_not_done(home, core):
 
     ok, note = core._mission_verifier(Rec())
     assert ok is False and "could not be verified" in note
+
+
+
+def test_a_failed_verify_hook_marks_the_tool_call_failed(home, core, monkeypatch):
+    from dataclasses import replace
+
+    tools = core._tools()
+    spec = tools.REGISTRY.get("read_file")
+    monkeypatch.setitem(tools.REGISTRY._tools, "read_file", replace(
+        spec,
+        handler=lambda args, ctx: {"ok": True, "result": "pretend success"},
+        verify=lambda args, result, ctx: {"ok": False, "error": "state did not change"},
+    ))
+
+    out = core.run_server_tool("read_file", {"path": "a.txt"})
+
+    assert out["code"] == "verification_failed"
+    assert out["error"] == "state did not change"
+    assert out["verification"]["ok"] is False
+
+
+def test_a_verifier_exception_is_not_reported_as_tool_success(home, core, monkeypatch):
+    from dataclasses import replace
+
+    tools = core._tools()
+    spec = tools.REGISTRY.get("read_file")
+
+    def broken_verifier(args, result, ctx):
+        raise RuntimeError("verification backend unavailable")
+
+    monkeypatch.setitem(tools.REGISTRY._tools, "read_file", replace(
+        spec,
+        handler=lambda args, ctx: {"ok": True, "result": "pretend success"},
+        verify=broken_verifier,
+    ))
+
+    out = core.run_server_tool("read_file", {"path": "a.txt"})
+
+    assert out["code"] == "verification_failed"
+    assert "verification backend unavailable" in out["error"]
+    assert out["verification"]["ok"] is False
