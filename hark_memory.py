@@ -222,9 +222,9 @@ def memcore_store_path() -> str:
     """Optional explicit store binding; never infer a machine-specific path."""
     raw = os.environ.get("MEMCORE_DB", "").strip()
     if raw:
-        return str(Path(raw).expanduser())
+        return str(Path(raw).expanduser().resolve())
     configured = str(_memcore_plugin_settings().get("store_path") or "").strip()
-    return str(Path(configured).expanduser()) if configured else ""
+    return str(Path(configured).expanduser().resolve()) if configured else ""
 
 
 def _memcore_cli(*args: str) -> Optional[subprocess.CompletedProcess]:
@@ -239,7 +239,7 @@ _READY_PROJECTS: set[tuple[str, str, str]] = set()
 
 
 def ensure_project(name: str) -> bool:
-    """Provision project membership; cache readiness only after both commands succeed."""
+    """Provision project, agent, and membership; cache readiness only after all succeed."""
     name = str(name or "").strip()
     if not name:
         return False
