@@ -121,12 +121,17 @@ class ToolRegistry:
 
 def _scan_args_for_secrets(args: dict[str, Any], checker: Callable[[str], Optional[str]]) -> Optional[str]:
     for key, val in args.items():
-        if isinstance(val, str) and (key.lower() in _PATH_KEYS or "\\" in val or "/" in val):
+        if isinstance(val, str) and (key.lower() in _PATH_KEYS or "\\" in val or "/" in val or ".env" in val.lower()):
             if reason := checker(val):
+                return reason
+        elif isinstance(val, dict):
+            if reason := _scan_args_for_secrets(val, checker):
                 return reason
         elif isinstance(val, list):
             for item in val:
                 if isinstance(item, str) and (reason := checker(item)):
+                    return reason
+                if isinstance(item, dict) and (reason := _scan_args_for_secrets(item, checker)):
                     return reason
     return None
 
@@ -143,17 +148,40 @@ def _emit(bus: Any, kind: str, step: str, detail: str, *, status: str = "working
 
 
 def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
-    """Derive a stable call-scoped permission key for Tier 2-3 approvals."""
+    """Derive a stable call-scoped permission key for Tier 2-3 approvals (zero subprocess spawns)."""
     name = str(tool_name or "").strip().lower()
     a = args if isinstance(args, dict) else {}
     if name == "files":
         raw_path = str(a.get("path") or "").replace("\\", "/").strip("/")
-        proj = raw_path.split("/", 1)[0] if raw_path else "workspace"
+        if not raw_path:
+            proj = "workspace"
+        elif "/" in raw_path:
+            proj = raw_path.split("/", 1)[0]
+        else:
+            proj = "_root_"
         return f"files:{str(a.get('action') or 'write').lower()}:{proj}"
     if name == "browser":
         url = str(a.get("url") or "").strip()
-        domain = url.split("://", 1)[-1].split("/", 1)[0].lower() if "://" in url else "active"
-        return f"browser:interact:{domain or 'active'}"
+        if not url:
+            try:
+                from hark.tools.bsk_driver import BSK_DRIVER
+                url = str(getattr(BSK_DRIVER, "active_tab_url", "") or "").strip()
+            except Exception:
+                url = ""
+        if not url:
+            try:
+                from hark.tools import browser as web
+                cur_fn = getattr(web.SESSION, "current_url", None)
+                if callable(cur_fn):
+                    url = str(cur_fn() or "").strip()
+                elif getattr(web.SESSION, "_page", None) is not None:
+                    url = str(getattr(web.SESSION._page, "url", "") or "").strip()
+            except Exception:
+                url = ""
+        if "://" not in url:
+            return ""
+        domain = url.split("://", 1)[-1].split("/", 1)[0].lower()
+        return f"browser:interact:{domain}" if domain else ""
     if name == "shell":
         return "shell:workspace"
     return f"{name}:tier2"
@@ -302,7 +330,7 @@ class ToolPipeline:
                         "summary": f"{spec.progress_label or spec.label} ({spec.name})",
                         "detail": f"Tier {tier} action requested for {spec.name}"}
             retry = lambda item, ok: ok and self.execute(  # noqa: E731 - one closure, no helper needed
-                spec.name, args, {**call_ctx, "approved": True, "approval_source": "ui_click"})
+                spec.name, args, {**call_ctx, "approved": True, "approval_source": getattr(item, "decision_source", None) or "ui_click"})
             parked = _propose(self.approval_queue, spec, call_args, tier, retry)
             _emit(self.progress_bus, "approval", spec.progress_label or spec.label,
                   f"Waiting for Tier {tier} approval", status="waiting_approval",
@@ -342,7 +370,7 @@ class ToolPipeline:
                 if not ok:
                     return None
                 return self.execute(spec.name, call_args,
-                                    {**call_ctx, "approved": True, "approval_source": "ui_click", **_carry})
+                                    {**call_ctx, "approved": True, "approval_source": getattr(item, "decision_source", None) or "ui_click", **_carry})
 
             parked = _propose(self.approval_queue, spec, call_args, handler_tier, retry_handler,
                               summary=str(result.get("summary") or ""),

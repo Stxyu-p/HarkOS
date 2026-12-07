@@ -397,7 +397,7 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 380px;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .studio--focus {
@@ -422,7 +422,7 @@ body {
   padding: clamp(12px, 2.2vh, 24px) clamp(16px, 2.5vw, 28px) clamp(12px, 2.2vh, 24px);
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .stage-top {
@@ -444,6 +444,7 @@ body {
   width: 100%;
   max-width: 560px;
   min-height: 0;
+  overflow-y: auto;
 }
 
 .orb-halo {

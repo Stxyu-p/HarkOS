@@ -582,5 +582,6 @@ __all__ = [
     "compute_pcm16_rms",
     "extract_live_event",
     "extract_live_transcription",
+    "pcm16_rms",
     "pcm_to_wav_bytes",
 ]

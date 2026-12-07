@@ -127,26 +127,6 @@ export function createStudioView(ctx) {
     el.progressUndoBtn.classList.toggle('hidden', !rollbackableMission())
   }
 
-  function renderStudioApproval(snap) {
-    const queueAppr = (state.approvals || []).find(a => Number(a.tier) < 4 && !a.click_only) || (state.approvals || [])[0]
-    const editAppr = snap && snap.editApproval
-    const target = queueAppr || editAppr
-    el.approval.classList.toggle('hidden', !target)
-    if (!target) return
-    const tier = Number(target.tier || 2)
-    const clickOnly = Boolean(target.click_only || tier >= 4)
-    el.approval.dataset.approvalSource = queueAppr ? 'queue' : 'engine'
-    el.approval.dataset.approvalId = queueAppr ? String(queueAppr.id) : ''
-    el.approvalTitle.textContent = queueAppr ? `${target.action || 'Action'} · ${target.summary || ''}` : `${target.op || 'Edit'} · ${target.path || 'file'}`
-    el.approvalBadge.textContent = clickOnly ? `Tier ${tier} · Click Only` : (target.line ? `line ${target.line}` : `Tier ${tier}`)
-    el.approvalBadge.className = 'badge mono ' + (clickOnly ? 'badge--warn' : 'badge--working')
-    el.approvalDiff.textContent = queueAppr
-      ? (target.detail || target.summary || '(pending confirmation)')
-      : (`${target.before != null ? '- ' + target.before + '\n' : ''}${target.after != null ? '+ ' + target.after : ''}`.trim() || '(proposed edit)')
-    el.approvalLockHint.classList.toggle('hidden', !clickOnly)
-    el.approveBtn.textContent = clickOnly ? 'Approve (Click Only)' : 'Approve'
-  }
-
   function renderTranscript(snap) {
     const base = (snap && snap.transcript) || []
     const items = (state.localNotes && state.localNotes.length) ? base.concat(state.localNotes) : base

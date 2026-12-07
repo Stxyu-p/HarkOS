@@ -246,6 +246,14 @@ def run_self_inspect(args: dict[str, Any], _context: Optional[dict[str, Any]] = 
     except Exception:
         pass
 
+    bsk_backend = "playwright"
+    try:
+        from hark.tools.bsk_driver import BSK_DRIVER
+        if BSK_DRIVER.available(timeout=0.5):
+            bsk_backend = "bsk_live"
+    except Exception:
+        pass
+
     return {
         "status": "ok",
         "version": getattr(core, "VERSION", ""),
@@ -254,7 +262,7 @@ def run_self_inspect(args: dict[str, Any], _context: Optional[dict[str, Any]] = 
         "ui_language": settings.get("ui_language", "th"),
         "brain": {"mode": settings.get("brain_mode"), "model": settings.get("brain_model")},
         "pool": pool_status,
-        "browser_backend": "bsk_live" if shutil.which("bsk") else "playwright",
+        "browser_backend": bsk_backend,
         "workspace_root": str(workspace_root) if workspace_root else "",
         "workspace_projects": list_workspace_projects(workspace_root),
         "active_tools": active_tools,

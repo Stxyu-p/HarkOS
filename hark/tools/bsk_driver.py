@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any, Callable, Optional
 import urllib.parse
@@ -102,9 +103,25 @@ class BskLiveDriver:
         self._binary_override = binary
         self._runner = runner
         self._status_ttl_s = max(0.5, float(status_ttl_s))
+        self._lock = threading.Lock()
         self._alive_cache: tuple[float, bool] = (0.0, False)
         self._session_id: Optional[str] = None
         self._active_tab_id: Optional[str] = None
+        self._active_tab_url: str = ""
+        self._ref_labels: dict[int, str] = {}
+
+    @property
+    def active_tab_url(self) -> str:
+        with self._lock:
+            return self._active_tab_url
+
+    def label_for_ref(self, ref: Any) -> str:
+        try:
+            key = int(str(ref or "").lstrip("@eE"))
+        except (TypeError, ValueError):
+            return ""
+        with self._lock:
+            return self._ref_labels.get(key, "")
 
     def _session_flags(self, *, tab_id: Optional[str] = None) -> list[str]:
         flags: list[str] = []
@@ -174,15 +191,17 @@ class BskLiveDriver:
         except OSError as exc:
             return None, f"bsk unavailable: {exc}"
 
-    def available(self, *, force: bool = False) -> bool:
+    def available(self, *, force: bool = False, timeout: float = 2.5) -> bool:
         if not self.binary_path():
             return False
         now = time.monotonic()
-        if not force and (now - self._alive_cache[0]) < self._status_ttl_s:
-            return self._alive_cache[1]
-        proc, err = self._exec(["status", "--json"], timeout=2.5)
+        with self._lock:
+            if not force and (now - self._alive_cache[0]) < self._status_ttl_s:
+                return self._alive_cache[1]
+        proc, err = self._exec(["status", "--json"], timeout=max(0.2, float(timeout)))
         ok = bool(err is None and proc is not None and proc.returncode == 0)
-        self._alive_cache = (now, ok)
+        with self._lock:
+            self._alive_cache = (time.monotonic(), ok)
         return ok
 
     def tabs(self) -> dict[str, Any]:
@@ -236,6 +255,8 @@ class BskLiveDriver:
             return {"error": err or (proc.stderr.strip() if proc else "bsk open failed")}
         data = _parse_json_output(proc.stdout) or {}
         self._capture_session(data)
+        with self._lock:
+            self._active_tab_url = clean_url
         return {"status": "opened", "driver": "bsk", "url": clean_url, "data": data}
 
     def read(self, limit: int = 4000) -> dict[str, Any]:
@@ -268,6 +289,22 @@ class BskLiveDriver:
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk snapshot failed")}
         data = _parse_json_output(proc.stdout)
+        if isinstance(data, dict):
+            url = str(data.get("url") or "").strip()
+            labels: dict[int, str] = {}
+            for node in (data.get("nodes") or data.get("elements") or data.get("refs") or []):
+                if not isinstance(node, dict):
+                    continue
+                raw_ref = str(node.get("ref") or node.get("id") or "").lstrip("@eE")
+                if raw_ref.isdigit():
+                    lbl = str(node.get("name") or node.get("label") or node.get("text") or "").strip()
+                    if lbl:
+                        labels[int(raw_ref)] = lbl[:160]
+            with self._lock:
+                if url:
+                    self._active_tab_url = url
+                if labels:
+                    self._ref_labels = labels
         return {"status": "snapshot", "driver": "bsk", "data": data if data is not None else proc.stdout[:4000]}
 
     def click(self, ref: Any) -> dict[str, Any]:

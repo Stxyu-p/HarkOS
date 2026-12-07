@@ -335,7 +335,10 @@ class ToolRegistry:
         return [
             (spec.name, spec.setting)
             for spec in specs
-            if spec.catalog_visible and spec.setting and not spec.is_enabled(settings)
+            if spec.catalog_visible
+            and not (spec.posix_only and os.name != "posix")
+            and spec.setting
+            and not spec.is_enabled(settings)
         ]
 
     def dispatch(
@@ -2016,6 +2019,8 @@ _BENIGN_BROWSER_NAV_RE = re.compile(
 def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
     """Tier browser actions: read-only navigation=0, media_tab=1, unlabeled/fill=2, destructive/outbound=3-4."""
     action = str(args.get("action") or "snapshot").strip().lower()
+    if action == "media_action":
+        action = "media_tab"
     if action in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot", "close"):
         return 0
     if action == "media_tab":
@@ -2056,6 +2061,8 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
     from hark.tools.bsk_driver import normalize_http_url
 
     action = str(args.get("action") or "snapshot").strip().lower()
+    if action == "media_action":
+        action = "media_tab"
     _emit_progress("browser", f"browser.{action}", str(args.get("url") or args.get("media_action") or args.get("ref") or "")[:80], pct=30)
     bsk = _use_live_bsk(web)
 
@@ -2569,11 +2576,11 @@ def _register_builtin_desktop_tools() -> None:
         name="self_inspect",
         label="Checked hark status",
         group="system",
-        routing_hint="Inspect hark's live tools, workspace projects, quota, Brain, incidents, latency, or update an allowlisted setting.",
-        description="Inspect hark live status/quota/workspace/incidents or configure one allowlisted setting.",
+        routing_hint="Inspect hark's live tools, workspace projects, quota, Brain, incidents, latency, or update allowlisted settings (turn_detection, primary_language, screen_look, voice, deep_think_voice, visual_widgets_mode).",
+        description="Inspect hark live status/quota/workspace/incidents or configure one allowlisted setting (e.g. turn_detection, primary_language, screen_look, visual_widgets_mode, deep_think_voice).",
         properties={
             "action": {**_S, "enum": ["status", "configure"]},
-            "key": {**_S, "description": "Allowlisted setting key for configure."},
+            "key": {**_S, "description": "Setting key to update (e.g. turn_detection, primary_language, screen_look, deep_think_voice, visual_widgets_mode)."},
             "value": {**_S, "description": "New value for configure."},
         },
         required=("action",),

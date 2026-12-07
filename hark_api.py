@@ -557,7 +557,10 @@ def _answer_approval_sync(
     scope_granted_key = ""
     payload = item.payload if isinstance(item.payload, dict) else {}
     if approve and scope_grant:
-        scope_key = str(payload.get("scope_key") or f"{item.action}:tier{item.tier}")
+        raw_scope = payload.get("scope_key") if "scope_key" in payload else f"{item.action}:tier{item.tier}"
+        scope_key = str(raw_scope or "").strip()
+        if not scope_key:
+            raise PermissionError("Scope approval grant is unavailable when target scope is unknown.")
         scopes = getattr(core, "APPROVAL_SCOPES", None)
         if scopes is not None:
             scope_granted_key = scopes.grant(scope_key, tier=item.tier, source=source)

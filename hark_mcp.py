@@ -342,7 +342,8 @@ def _rpc_exchange(
     try:
         return _session_for(server, cfg).request(method, params, timeout=timeout)
     except RuntimeError as exc:
-        if "connection was lost" not in str(exc).lower():
+        msg = str(exc).lower()
+        if "connection was lost" not in msg and "exited before replying" not in msg:
             raise
         _close_session(server)
         return _session_for(server, cfg).request(method, params, timeout=timeout)

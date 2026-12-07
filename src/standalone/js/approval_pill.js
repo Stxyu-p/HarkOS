@@ -53,8 +53,9 @@ export function createApprovalPill(ctx) {
     const title = summarizeItem(source, item)
     const detail = detailOf(source, item)
     const hint = clickOnly ? t('tier4_click_only') : t('approve_voice_hint')
-    const allowScopeBtn = (!clickOnly && source === 'queue')
-      ? `<button type="button" class="btn btn--sm btn--ghost" data-pill-act="scope" title="${esc(item.payload && item.payload.scope_key ? item.payload.scope_key : '')}">${esc(t('approve_scope'))}</button>`
+    const scopeKey = item.payload && typeof item.payload.scope_key === 'string' ? item.payload.scope_key.trim() : ''
+    const allowScopeBtn = (!clickOnly && source === 'queue' && scopeKey)
+      ? `<button type="button" class="btn btn--sm btn--ghost" data-pill-act="scope" title="${esc(scopeKey)}">${esc(t('approve_scope'))}</button>`
       : ''
     const detailBtn = detail
       ? `<button type="button" class="approval-pill__toggle" data-pill-act="toggle">${esc(isExpanded ? t('approve_hide_details') : t('approve_details'))}</button>`
