@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sys
 
+import pytest
+
 
 _FAKE_MCP_SERVER = """
 import json, sys
