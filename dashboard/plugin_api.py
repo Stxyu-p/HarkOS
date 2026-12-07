@@ -92,7 +92,8 @@ def _require_loopback_credential_write(request: Request) -> None:
     client_host = request.client.host if request.client else ""
     try:
         address = ipaddress.ip_address(client_host)
-        is_loopback = address.is_loopback or bool(address.ipv4_mapped and address.ipv4_mapped.is_loopback)
+        mapped = getattr(address, "ipv4_mapped", None)
+        is_loopback = address.is_loopback or bool(mapped and mapped.is_loopback)
     except ValueError:
         is_loopback = False
     if not is_loopback:
