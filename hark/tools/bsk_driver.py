@@ -99,16 +99,50 @@ class BskLiveDriver:
         binary: Optional[str] = None,
         runner: Optional[RunnerFn] = None,
         status_ttl_s: float = 5.0,
+        adapter_loader: Optional[Callable[[str], Optional[dict[str, Any]]]] = None,
     ) -> None:
         self._binary_override = binary
         self._runner = runner
         self._status_ttl_s = max(0.5, float(status_ttl_s))
+        self._adapter_loader = adapter_loader
         self._lock = threading.Lock()
         self._alive_cache: tuple[float, bool] = (0.0, False)
         self._session_id: Optional[str] = None
         self._active_tab_id: Optional[str] = None
         self._active_tab_url: str = ""
         self._ref_labels: dict[int, str] = {}
+
+    def _load_media_selectors(self, site: str) -> dict[str, str]:
+        defaults = {
+            "list_tracks": 'a#video-title, ytd-compact-video-renderer a#thumbnail, [data-testid="tracklist-row"]',
+            "pick_track": 'a#video-title, ytd-compact-video-renderer a#video-title, [data-testid="tracklist-row"] button',
+            "next_button": '.ytp-next-button, [data-testid="control-button-skip-forward"]',
+            "prev_button": '.ytp-prev-button, [data-testid="control-button-skip-back"]',
+        }
+        try:
+            from hark.forge.store import FORGE_STORE, validate_css_selector
+        except Exception:
+            return defaults
+        raw: Optional[dict[str, Any]] = None
+        try:
+            if callable(self._adapter_loader):
+                raw = self._adapter_loader(site)
+            else:
+                item = FORGE_STORE.get_adapter(site)
+                raw = item.get("spec") if isinstance(item, dict) else None
+        except Exception:
+            raw = None
+        if not isinstance(raw, dict):
+            return defaults
+        sels = raw.get("selectors") if isinstance(raw.get("selectors"), dict) else {}
+        merged = dict(defaults)
+        for key in defaults:
+            val = sels.get(key)
+            if isinstance(val, str):
+                ok, _ = validate_css_selector(val)
+                if ok:
+                    merged[key] = val.strip()
+        return merged
 
     @property
     def active_tab_url(self) -> str:
@@ -386,31 +420,36 @@ class BskLiveDriver:
             return {"ok": True, "status": "navigated", "driver": "bsk", "same_tab": True, "url": target_url, "tab_id": target_tid}
 
         mode, sec = _parse_seek_delta(seek)
+        tab_url = str(tab.get("url") or "").lower()
+        resolved_site = "spotify" if (site == "spotify" or "spotify.com" in tab_url) else "youtube"
+        selectors = self._load_media_selectors(resolved_site)
         js_payload = {
             "action": act,
             "mode": mode,
             "seconds": sec,
             "index": int(index) if index is not None else 1,
             "query": str(query or ""),
+            "selectors": selectors,
         }
         js = (
             f"(() => {{ const p = {json.dumps(js_payload, ensure_ascii=False)}; "
+            "const sel = p.selectors || {}; "
             "const v = document.querySelector('video, audio'); "
             "if (p.action === 'list_tracks') { "
-            "  const els = Array.from(document.querySelectorAll('a#video-title, ytd-compact-video-renderer a#thumbnail, [data-testid=\"tracklist-row\"]')); "
+            "  const els = Array.from(document.querySelectorAll(sel.list_tracks || 'a#video-title')); "
             "  const items = els.slice(0, 12).map((el, i) => ({index: i+1, title: (el.getAttribute('title') || el.innerText || '').trim().slice(0, 100)})).filter(x => x.title); "
             "  return {ok: true, tracks: items, title: document.title}; "
             "} "
             "if (p.action === 'pick_track') { "
-            "  const els = Array.from(document.querySelectorAll('a#video-title, ytd-compact-video-renderer a#video-title, [data-testid=\"tracklist-row\"] button')); "
+            "  const els = Array.from(document.querySelectorAll(sel.pick_track || 'a#video-title')); "
             "  let target = null; "
             "  if (p.query) { const q = p.query.toLowerCase(); target = els.find(el => ((el.getAttribute('title')||el.innerText||'').toLowerCase()).includes(q)); } "
             "  if (!target) target = els[Math.max(0, (p.index || 1) - 1)]; "
             "  if (!target) return {ok: false, error: 'No matching track in tab.'}; "
             "  target.click(); return {ok: true, picked: (target.getAttribute('title') || target.innerText || '').trim().slice(0, 100)}; "
             "} "
-            "if (p.action === 'next') { const b = document.querySelector('.ytp-next-button, [data-testid=\"control-button-skip-forward\"]'); if (b) { b.click(); return {ok: true, action: 'next'}; } } "
-            "if (p.action === 'previous') { const b = document.querySelector('.ytp-prev-button, [data-testid=\"control-button-skip-back\"]'); if (b) { b.click(); return {ok: true, action: 'previous'}; } } "
+            "if (p.action === 'next') { const b = document.querySelector(sel.next_button || '.ytp-next-button'); if (b) { b.click(); return {ok: true, action: 'next'}; } } "
+            "if (p.action === 'previous') { const b = document.querySelector(sel.prev_button || '.ytp-prev-button'); if (b) { b.click(); return {ok: true, action: 'previous'}; } } "
             "if (!v) return {ok: false, error: 'No video/audio element found in tab.', title: document.title}; "
             "if (p.action === 'play') v.play(); "
             "else if (p.action === 'pause') v.pause(); "
