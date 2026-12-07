@@ -401,6 +401,7 @@ class MissionJournal:
                         "state=excluded.state, payload=excluded.payload",
                         (rec.id, rec.created_at, rec.updated_at, rec.state.value, payload),
                     )
+                self._secure_files()
             finally:
                 conn.close()
 
