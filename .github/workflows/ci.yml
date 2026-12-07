@@ -18,7 +18,7 @@ concurrency:
 jobs:
   test:
     name: Full repository verification
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
     timeout-minutes: 35
     steps:
       - name: Check out HARK
@@ -39,6 +39,7 @@ jobs:
           sparse-checkout: |
             agent/
             gateway/
+            hermes_platform/
             hermes_cli/
             pm/
             plugins/
