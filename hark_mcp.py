@@ -294,6 +294,7 @@ class _McpStdioSession:
 
 _SESSIONS: dict[str, tuple[str, _McpStdioSession]] = {}
 _SESSIONS_LOCK = threading.RLock()
+_SCHEMA_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 
 
 def _config_signature(cfg: dict[str, Any]) -> str:
@@ -383,11 +384,13 @@ def list_server_tools(server: str, home_dir: Optional[Path] = None, timeout: flo
         res = _rpc_exchange(cfg, "tools/list", {}, timeout=timeout, server=server)
     except Exception as exc:
         return {"error": f"Could not list tools on '{server}': {exc}"}
-    tools = [
-        {"name": str(t.get("name") or ""), "description": str(t.get("description") or "")[:160]}
-        for t in (res.get("tools") or [])[:40]
-        if isinstance(t, dict) and t.get("name")
-    ]
+    tools = []
+    for t in (res.get("tools") or [])[:40]:
+        if isinstance(t, dict) and t.get("name"):
+            tname = str(t.get("name") or "")
+            if isinstance(t.get("inputSchema"), dict):
+                _SCHEMA_CACHE[(server, tname)] = t["inputSchema"]
+            tools.append({"name": tname, "description": str(t.get("description") or "")[:160]})
     return {"status": "ok", "server": server, "tools": tools, "count": len(tools)}
 
 
@@ -407,7 +410,10 @@ def call_server_tool(
     try:
         res = _rpc_exchange(cfg, "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, server=server)
     except Exception as exc:
-        return {"error": f"MCP tool '{server}/{tool}' failed: {exc}"}
+        err_out: dict[str, Any] = {"error": f"MCP tool '{server}/{tool}' failed: {exc}"}
+        if (server, tool) in _SCHEMA_CACHE:
+            err_out["expected_schema"] = _SCHEMA_CACHE[(server, tool)]
+        return err_out
     # Extract readable text from standard MCP content array.
     content = res.get("content")
     if isinstance(content, list):
@@ -415,7 +421,15 @@ def call_server_tool(
         combined = "\n".join(t for t in texts if t).strip()
         if combined:
             clipped = combined[:MAX_OUTPUT_CHARS] + (" …[truncated]" if len(combined) > MAX_OUTPUT_CHARS else "")
-            return {"status": "error" if res.get("isError") else "ok", "server": server, "tool": tool, "text": clipped}
+            out_dict: dict[str, Any] = {"status": "error" if res.get("isError") else "ok", "server": server, "tool": tool, "text": clipped}
+            if res.get("isError"):
+                schema = _SCHEMA_CACHE.get((server, tool))
+                if schema is None:
+                    list_server_tools(server, home_dir=home_dir, timeout=min(timeout, 6.0))
+                    schema = _SCHEMA_CACHE.get((server, tool))
+                if schema:
+                    out_dict["expected_schema"] = schema
+            return out_dict
     raw = json.dumps(res, ensure_ascii=False, default=str)
     if len(raw) > MAX_OUTPUT_CHARS:
         raw = raw[:MAX_OUTPUT_CHARS] + " …[truncated]"

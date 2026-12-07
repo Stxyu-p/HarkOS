@@ -42,7 +42,7 @@ def test_session_locks_setup_and_never_returns_the_key(home, core, monkeypatch):
     assert setup["model"] == "models/gemini-4-live"
     assert setup["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Kore"
     names = {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
-    assert {"recall_memory", "end_call", "ask_web", "desktop_open"} <= names
+    assert {"recall_memory", "end_call", "ask_web", "act"} <= names
     assert {r["name"] for r in out["tools"]} == names  # every declared tool has a client route
 
 
@@ -480,8 +480,8 @@ def test_grep_finds_where_it_lives_and_skips_hidden(home, core, monkeypatch):
 def test_the_file_tools_can_be_turned_off(home, core, monkeypatch):
     on = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "file_tools": True})}
     off = {t["declaration"]["name"] for t in core.tool_catalog({**core.DEFAULT_SETTINGS, "file_tools": False})}
-    assert {"read_file", "grep_project"} <= on
-    assert not {"read_file", "grep_project"} & off
+    assert "files" in on
+    assert "files" not in off
 
 
 def test_an_edit_waits_for_the_user_and_keeps_a_backup(home, core, monkeypatch):

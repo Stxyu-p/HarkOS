@@ -108,27 +108,22 @@ def register_core_tools(core: Any) -> None:
     REGISTRY.register(ToolSpec(
         name="recall_memory",
         label="Searched memory",
-        description=(
-            "Search the user's long-term memory in Hermes (its active memory provider, such as memcore, "
-            "plus Hermes' built-in memory). Use proactively when preferences, past decisions or "
-            "personal context would help."
-        ),
-        properties={"query": {**_S, "description": "What to look for."}},
+        group="memory",
+        routing_hint="Search long-term memory for preferences, decisions, or past facts.",
+        description="Search long-term memory (memcore or local) for user preferences, decisions, or context.",
+        properties={"query": {**_S, "description": "Search keywords."}},
         required=("query",),
         handler=lambda a, _ctx: _core().recall_memory(a.get("query", "")),
     ))
     REGISTRY.register(ToolSpec(
         name="remember",
         label="Saved memory",
-        description=(
-            "Save one durable fact the user told you to keep: a preference, a decision, a rule or a "
-            "standing fact. Use it the moment they say to remember something, or when they state "
-            "something that will still be true next month. One fact per call, in their words."
-        ),
+        group="memory",
+        routing_hint="Save one durable preference, decision, rule, or standing fact.",
+        description="Save one durable fact, preference, decision, or rule to long-term memory.",
         properties={
-            "text": {**_S, "description": "The fact, written so it stands alone later."},
-            "type": {**_S, "enum": ["fact", "decision", "preference", "note", "lesson"],
-                     "description": "What kind of memory it is. Default fact."},
+            "text": {**_S, "description": "Self-contained fact."},
+            "type": {**_S, "enum": ["fact", "decision", "preference", "note", "lesson"]},
         },
         required=("text",),
         handler=lambda a, _ctx: _core().remember(a.get("text", ""), str(a.get("type") or "")),
@@ -136,10 +131,8 @@ def register_core_tools(core: Any) -> None:
     REGISTRY.register(ToolSpec(
         name="search_conversations",
         label="Searched past chats",
-        description=(
-            "Full-text search over the user's past Hermes conversations. Use for 'what did we decide "
-            "about X' or 'find the chat where we did Y'."
-        ),
+        catalog_visible=False,
+        description="Full-text search over past conversations.",
         properties={
             "query": {**_S, "description": "Keywords or a phrase."},
             "sort": {**_S, "enum": ["relevance", "newest", "oldest"]},
@@ -152,10 +145,10 @@ def register_core_tools(core: Any) -> None:
         label="System check",
         setting="system_checks",
         default_enabled=False,
-        description="Read-only facts about the computer Hermes runs on, without starting an agent turn.",
+        catalog_visible=False,
+        description="Read-only system checks.",
         properties={
-            "check": {**_S, "enum": sorted(core.SYSTEM_CHECKS),
-                      "description": "time, uptime, load, memory, disk, os, top_processes, git_status, git_log"},
+            "check": {**_S, "enum": sorted(core.SYSTEM_CHECKS)},
         },
         required=("check",),
         handler=lambda a, _ctx: _core().system_check(a.get("check", "")),
@@ -167,19 +160,10 @@ def register_core_tools(core: Any) -> None:
         default_enabled=False,
         posix_only=True,
         delegate_gate=True,
-        description=(
-            "Run ONE read-only command on the computer Hermes runs on and get its output, for questions "
-            "like 'is the backup container up', 'how much disk is left', 'what do the last log lines say'. "
-            "Plain commands only (ls, df, du, free, ps, cat, head, tail, grep, find, git status/log, "
-            "docker ps/logs, systemctl status, journalctl, ...): no pipes, redirects, sudo or chaining. "
-            "Every command passes hard safety rules and a safety review that sees this call; if it is "
-            "refused, say why in a sentence. Offer ask_hermes instead only if the refusal was not about "
-            "secrets; a secret file or credential stays private on every route. "
-            "Never use it to change anything."
-        ),
+        description="Run one read-only POSIX command.",
         properties={
-            "command": {**_S, "description": "The single command line, e.g. 'df -h /' or 'docker ps'."},
-            "why": {**_S, "description": "In a few words, what the user wants to know."},
+            "command": {**_S},
+            "why": {**_S},
         },
         required=("command", "why"),
         handler=lambda a, ctx: _core().run_readonly(a, ctx),
@@ -189,15 +173,12 @@ def register_core_tools(core: Any) -> None:
         label="Read a project file",
         setting="file_tools",
         default_enabled=True,
-        description=(
-            "Read a text file from the project folder, with line numbers. Use it before answering "
-            "about code, and before changing anything in a file. For a big file, grep_project first "
-            "then read the window you need."
-        ),
+        catalog_visible=False,
+        description="Legacy alias for files(action='read').",
         properties={
-            "path": {**_S, "description": "Path relative to the project folder, e.g. src/engine.js."},
-            "offset": {"type": "INTEGER", "description": "First line to show (default 1)."},
-            "limit": {"type": "INTEGER", "description": "How many lines (default 400, max 400)."},
+            "path": {**_S},
+            "offset": {"type": "INTEGER"},
+            "limit": {"type": "INTEGER"},
         },
         required=("path",),
         handler=lambda a, _ctx: _core().read_project_file(a),
@@ -207,15 +188,13 @@ def register_core_tools(core: Any) -> None:
         label="Searched the project",
         setting="file_tools",
         default_enabled=True,
-        description=(
-            "Search the project folder for a word or pattern and get file:line hits. Use it to find "
-            "where something lives instead of reading whole files."
-        ),
+        catalog_visible=False,
+        description="Legacy alias for files(action='grep').",
         properties={
-            "pattern": {**_S, "description": "Text or a regular expression to find."},
-            "glob": {**_S, "description": "File filter such as *.py (default: every file)."},
-            "ignore_case": {"type": "BOOLEAN", "description": "Match regardless of case when true."},
-            "limit": {"type": "INTEGER", "description": "Max hits (default 20, max 50)."},
+            "pattern": {**_S},
+            "glob": {**_S},
+            "ignore_case": {"type": "BOOLEAN"},
+            "limit": {"type": "INTEGER"},
         },
         required=("pattern",),
         handler=lambda a, _ctx: _core().grep_project(a),
@@ -225,17 +204,13 @@ def register_core_tools(core: Any) -> None:
         label="Proposed a file edit",
         setting="file_edits",
         default_enabled=True,
-        description=(
-            "Propose ONE small change to a project file: replace an exact piece of text, or append a "
-            "line. Nothing is written when you call it — the user approves the change on screen first. "
-            "Read the file with read_file before calling, and copy the text to replace exactly."
-        ),
+        catalog_visible=False,
+        description="Legacy alias for files(action='write').",
         properties={
-            "path": {**_S, "description": "Path relative to the project folder."},
-            "op": {**_S, "enum": ["replace", "append"],
-                   "description": "replace (default) swaps exact text; append adds one line at the end."},
-            "old": {**_S, "description": "For replace: the exact existing text, unique in the file."},
-            "new": {**_S, "description": "The replacement text, or the line to append."},
+            "path": {**_S},
+            "op": {**_S, "enum": ["replace", "append"]},
+            "old": {**_S},
+            "new": {**_S},
         },
         required=("path", "new"),
         handler=lambda a, _ctx: _core().edit_project_file(a),
@@ -245,11 +220,9 @@ def register_core_tools(core: Any) -> None:
         label="Undid a file edit",
         setting="file_edits",
         default_enabled=True,
-        description=(
-            "Put a project file back the way it was before its last approved edit. Use it when the "
-            "user says undo, revert or put it back. Nothing else is touched."
-        ),
-        properties={"path": {**_S, "description": "Path relative to the project folder."}},
+        catalog_visible=False,
+        description="Legacy alias for files(action='undo').",
+        properties={"path": {**_S}},
         required=("path",),
         handler=lambda a, _ctx: _core().undo_project_file(a),
     ))
@@ -1907,11 +1880,24 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             ctx["project_root"] = str(pr)
     ctx.setdefault("fs_access_mode", str(settings.get("fs_access_mode") or "user_home"))
     action = str(args.get("action") or "list").strip().lower()
-    _emit_progress("files", f"files.{action}", str(args.get("path") or args.get("pattern") or ""), pct=30)
+    raw_path = str(args.get("path") or "").strip()
+    healed_from: Optional[str] = None
+    fuzzy_suggestions: list[str] = []
+    if raw_path and action in {"list", "find", "read", "grep"} and ctx.get("project_root"):
+        pr_path = Path(str(ctx["project_root"]))
+        cand = Path(raw_path)
+        if not cand.is_absolute() and not (pr_path / cand).exists():
+            from hark.tools.self_inspect import resolve_fuzzy_workspace_path
+            dct = core.get_evolution_engine().load_dictionary() if core is not None else {}
+            resolved, fuzzy_suggestions = resolve_fuzzy_workspace_path(raw_path, pr_path, dictionary=dct)
+            if resolved is not None:
+                healed_from = raw_path
+                raw_path = str(resolved)
+    _emit_progress("files", f"files.{action}", str(raw_path or args.get("pattern") or ""), pct=30)
 
     if action == "list":
         res = fs_mod.fs_list(
-            path=str(args.get("path") or ""),
+            path=raw_path,
             depth=int(args.get("depth") or 2),
             include_hidden=bool(args.get("include_hidden", False)),
             ctx=ctx,
@@ -1919,13 +1905,13 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     elif action == "find":
         res = fs_mod.fs_find(
             pattern=str(args.get("pattern") or ""),
-            root=str(args.get("path") or args.get("root") or ""),
+            root=str(raw_path or args.get("root") or ""),
             limit=int(args.get("limit") or 40),
             ctx=ctx,
         )
     elif action == "read":
         res = fs_mod.fs_read(
-            path=str(args.get("path") or ""),
+            path=raw_path,
             offset=int(args.get("offset") or 1),
             limit=int(args.get("limit") or 400),
             ctx=ctx,
@@ -1933,7 +1919,7 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     elif action == "grep":
         res = fs_mod.fs_grep(
             pattern=str(args.get("pattern") or ""),
-            root=str(args.get("path") or args.get("root") or ""),
+            root=str(raw_path or args.get("root") or ""),
             glob=str(args.get("glob") or "*"),
             ignore_case=bool(args.get("ignore_case", True)),
             limit=int(args.get("limit") or 30),
@@ -1962,6 +1948,12 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
         res = fs_mod.fs_undo(path=str(args.get("path") or ""), ctx=ctx)
     else:
         return {"error": "files action must be list, find, read, grep, write, or undo."}
+
+    if isinstance(res, dict):
+        if healed_from and "error" not in res:
+            res = {**res, "resolved_from": healed_from}
+        elif "error" in res and fuzzy_suggestions:
+            res = {**res, "suggestions": fuzzy_suggestions, "error": f"{res['error']} Did you mean: {', '.join(fuzzy_suggestions)}?"}
 
     _emit_progress("files", f"files.{action}", "done", pct=100, status="error" if "error" in res else "done")
     return res
@@ -2262,13 +2254,12 @@ def _register_builtin_desktop_tools() -> None:
         setting="google_search",
         default_enabled=True,
         async_reply=True,
-        description=(
-            "Search the web for current facts, news, weather, prices, or answer a question about "
-            "a specific web page URL. Fast and hands-free: prefer this before ask_hermes for quick web info."
-        ),
+        group="web",
+        routing_hint="Quick web facts, news, weather, or summarizing a URL.",
+        description="Search the web for current facts or summarize a URL.",
         properties={
-            "query": {**_S, "description": "What to search or ask, in the user's language."},
-            "url": {**_S, "description": "Optional http(s) URL to read and summarise/answer from directly."},
+            "query": {**_S, "description": "Search query or question."},
+            "url": {**_S, "description": "Optional URL to read."},
         },
         required=("query",),
         handler=ask_web,
@@ -2279,17 +2270,12 @@ def _register_builtin_desktop_tools() -> None:
         setting="desktop_tools",
         default_enabled=True,
         async_reply=True,
-        description=(
-            "Universal desktop launcher: open an app (spotify, chrome, vscode, obsidian, calculator, "
-            "etc., English or Thai names), play music directly on YouTube or Spotify, open a web URL, "
-            "or run a browser search."
-        ),
+        catalog_visible=False,
+        description="Legacy alias for act(action='open').",
         properties={
-            "target": {**_S, "description": "App name, song title, http(s) URL, or search query."},
-            "kind": {**_S, "enum": ["auto", "app", "music", "url", "search"],
-                     "description": "auto (default) infers app/url/search; use music to play a song directly."},
-            "site": {**_S, "enum": ["youtube", "spotify", "google", "web"],
-                     "description": "Target site for music (default youtube) or search (default google)."},
+            "target": {**_S},
+            "kind": {**_S, "enum": ["auto", "app", "music", "url", "search"]},
+            "site": {**_S, "enum": ["youtube", "spotify", "google", "web"]},
         },
         required=("target",),
         handler=desktop_open,
@@ -2299,15 +2285,11 @@ def _register_builtin_desktop_tools() -> None:
         label="Controlled media",
         setting="desktop_tools",
         default_enabled=True,
-        description=(
-            "Control music/video playback or system volume on the user's computer: play_pause, "
-            "next, previous, stop, volume_up, volume_down, or mute."
-        ),
+        catalog_visible=False,
+        description="Legacy alias for act(action='media').",
         properties={
-            "action": {**_S, "enum": sorted(_WIN_MEDIA_KEYS),
-                       "description": "Media action to perform."},
-            "steps": {"type": "INTEGER",
-                      "description": "For volume_up/volume_down, how many steps (1-10, default 1)."},
+            "action": {**_S, "enum": sorted(_WIN_MEDIA_KEYS)},
+            "steps": {"type": "INTEGER"},
         },
         required=("action",),
         handler=media_control,
@@ -2318,23 +2300,15 @@ def _register_builtin_desktop_tools() -> None:
         setting="desktop_tools",
         default_enabled=True,
         async_reply=True,
-        description=(
-            "Universal reader: read any novel, document, web article URL, or 'clipboard' aloud in "
-            "passages with persistent multi-book bookmarks across calls. Use mode='summary' to "
-            "condense long articles, or mode='verbatim' (default) for novels. Set speak='local' for "
-            "long novel chapters to offload playback to local TTS (zero Gemini TPM cost), and "
-            "action='stop' to halt local TTS immediately."
-        ),
+        group="reader",
+        routing_hint="Read a file, novel, URL, or clipboard aloud passage-by-passage (or speak='local' for long chapters).",
+        description="Read a file, URL, or clipboard aloud with bookmarks; speak='local' offloads to local TTS.",
         properties={
-            "source": {**_S, "description": "Relative file path, http(s) URL, or 'clipboard'."},
-            "action": {**_S, "enum": ["start", "resume", "next", "previous", "status", "list", "stop"],
-                       "description": "start, resume, next, previous, status, list, or stop (halts local TTS)."},
-            "mode": {**_S, "enum": ["verbatim", "summary"],
-                     "description": "verbatim (default, full text) or summary (condense before reading)."},
-            "speak": {**_S, "enum": ["voice", "local"],
-                      "description": "voice (default, Gemini Live reads it) or local (offload to local TTS for long chapters)."},
-            "chars": {"type": "INTEGER",
-                      "description": "Approximate characters per passage (default 1200 for voice, 3500 for local)."},
+            "source": {**_S, "description": "File path, URL, or 'clipboard'."},
+            "action": {**_S, "enum": ["start", "resume", "next", "previous", "status", "list", "stop"]},
+            "mode": {**_S, "enum": ["verbatim", "summary"]},
+            "speak": {**_S, "enum": ["voice", "local"]},
+            "chars": {"type": "INTEGER"},
         },
         handler=read_aloud,
     ))
@@ -2343,16 +2317,11 @@ def _register_builtin_desktop_tools() -> None:
         label="Checked desktop context",
         setting="desktop_tools",
         default_enabled=True,
-        description=(
-            "Fast desktop sensing (no screenshot): check the focused window title, read copied "
-            "clipboard text (secret-guarded), read the focused window's UI accessibility tree "
-            "(what='ui': visible buttons/tabs/labels without sending an image), or current time. "
-            "Prefer desktop_context before look (screenshot) to save latency and tokens."
-        ),
+        catalog_visible=False,
+        description="Legacy alias for screen.",
         properties={
-            "what": {**_S, "enum": ["all", "window", "clipboard", "ui", "time"],
-                     "description": "all (default: window + clipboard preview + time), window, clipboard, ui (accessibility tree), or time."},
-            "limit": {"type": "INTEGER", "description": "For what='ui', max UI elements to return (5-80, default 40)."},
+            "what": {**_S, "enum": ["all", "window", "clipboard", "ui", "time"]},
+            "limit": {"type": "INTEGER"},
         },
         handler=desktop_context,
     ))
@@ -2362,22 +2331,18 @@ def _register_builtin_desktop_tools() -> None:
         setting="mcp_tools",
         default_enabled=True,
         async_reply=True,
-        description=(
-            "Use local stdio MCP servers configured in HARK's per-user data directory (mcp.json) when running standalone. "
-            "action='list' (no server) lists servers; action='list' with server lists its tools; "
-            "action='call' runs one tool with JSON arguments; action='add' registers a server "
-            "(name + command + optional args); action='remove' deletes one."
-        ),
+        group="mcp",
+        routing_hint="List or call local stdio MCP server tools configured in mcp.json.",
+        description="List, call, add, or remove local stdio MCP servers in mcp.json.",
         properties={
-            "action": {**_S, "enum": ["list", "call", "add", "remove"],
-                       "description": "list, call, add, or remove."},
-            "server": {**_S, "description": "MCP server name from mcp.json."},
-            "name": {**_S, "description": "Server name to add or remove."},
-            "command": {**_S, "description": "Executable to launch the server (for action='add')."},
-            "args": {**_S, "description": "Command arguments, space-separated or a list (for action='add')."},
-            "env": {**_S, "description": "Optional environment variables as a JSON object (for action='add')."},
-            "tool": {**_S, "description": "Tool name (for action='call')."},
-            "arguments": {**_S, "description": "Tool arguments as a JSON object string."},
+            "action": {**_S, "enum": ["list", "call", "add", "remove"]},
+            "server": {**_S},
+            "name": {**_S},
+            "command": {**_S},
+            "args": {**_S},
+            "env": {**_S},
+            "tool": {**_S},
+            "arguments": {**_S, "description": "JSON object string."},
         },
         required=("action",),
         tier=_local_mcp_tier,
@@ -2388,39 +2353,37 @@ def _register_builtin_desktop_tools() -> None:
         label="Desktop timer",
         setting="desktop_tools",
         default_enabled=True,
-        description=(
-            "Set, list, or cancel a local desktop countdown timer/reminder on this computer "
-            "(no iPhone needed). Example: action='set', minutes=15, label='Join meeting'."
-        ),
+        group="desktop",
+        routing_hint="Set, list, or cancel local countdown reminders.",
+        description="Set, list, or cancel a local countdown timer.",
         properties={
-            "action": {**_S, "enum": ["set", "list", "cancel"], "description": "Default set."},
-            "minutes": {"type": "INTEGER", "description": "Minutes until the timer fires."},
-            "seconds": {"type": "INTEGER", "description": "Seconds until the timer fires."},
-            "label": {**_S, "description": "Short reminder label."},
-            "timer_id": {**_S, "description": "Timer id to cancel (optional if only one is running)."},
+            "action": {**_S, "enum": ["set", "list", "cancel"]},
+            "minutes": {"type": "INTEGER"},
+            "seconds": {"type": "INTEGER"},
+            "label": {**_S},
+            "timer_id": {**_S},
         },
         handler=set_timer,
     ))
-    # ── Canonical v3 tool declarations ──────────────────────────────────────────────────────────
+    # ── Canonical v3/Wave-1 tool declarations ───────────────────────────────────────────────────
     REGISTRY.register(ToolSpec(
         name="files",
         label="Worked with files",
         setting="file_tools",
         default_enabled=True,
-        description=(
-            "Multi-root file toolkit: list, find, read (.txt/.py/.md/.docx/.pdf), grep, write "
-            "(Tier 2/3/4 approval guarded with .bak backups), or undo."
-        ),
+        group="files",
+        routing_hint="List, find, read, grep, edit/write, or undo workspace files.",
+        description="Workspace files: list, find, read, grep, write (approval guarded), or undo.",
         properties={
             "action": {**_S, "enum": ["list", "find", "read", "grep", "write", "undo"]},
-            "path": {**_S, "description": "File or folder path (relative or within allowed root)."},
-            "pattern": {**_S, "description": "Glob or regex pattern for find/grep."},
-            "mode": {**_S, "enum": ["edit", "create", "append"], "description": "Write mode."},
-            "old": {**_S, "description": "Exact text to replace (for write mode='edit')."},
-            "new": {**_S, "description": "Replacement or new content."},
-            "offset": {"type": "INTEGER", "description": "Start line for read."},
-            "limit": {"type": "INTEGER", "description": "Max lines or hits."},
-            "depth": {"type": "INTEGER", "description": "Directory depth for list."},
+            "path": {**_S},
+            "pattern": {**_S},
+            "mode": {**_S, "enum": ["edit", "create", "append"]},
+            "old": {**_S},
+            "new": {**_S},
+            "offset": {"type": "INTEGER"},
+            "limit": {"type": "INTEGER"},
+            "depth": {"type": "INTEGER"},
         },
         required=("action",),
         tier=_files_tier,
@@ -2433,15 +2396,14 @@ def _register_builtin_desktop_tools() -> None:
         setting="desktop_tools",
         default_enabled=True,
         async_reply=True,
-        description=(
-            "Run a native shell command with deterministic Tier 0/1/2/4 classification. "
-            "Tier 0/1 read & test commands run immediately; Tier 2/4 commands park for approval (Tier 4 click-only)."
-        ),
+        group="system",
+        routing_hint="Run read-only checks/tests immediately or mutating shell commands with approval.",
+        description="Run a shell command (Tier 0/1 reads/tests auto-run; Tier 2/4 park for approval).",
         properties={
-            "command": {**_S, "description": "Command line to execute."},
-            "cwd": {**_S, "description": "Optional working directory."},
-            "shell": {**_S, "enum": ["powershell", "cmd", "exec"], "description": "Shell backend (default powershell)."},
-            "timeout": {"type": "INTEGER", "description": "Timeout in seconds (default 25, max 120)."},
+            "command": {**_S},
+            "cwd": {**_S},
+            "shell": {**_S, "enum": ["powershell", "cmd", "exec"]},
+            "timeout": {"type": "INTEGER"},
         },
         required=("command",),
         tier=_shell_tier,
@@ -2453,22 +2415,19 @@ def _register_builtin_desktop_tools() -> None:
         setting="desktop_tools",
         default_enabled=True,
         async_reply=True,
-        description=(
-            "Desktop actuator: open app/URL/music, focus window, click/double_click/right_click, "
-            "drag, scroll, type (Thai+English Unicode), hotkey, or media control. For click, pass the "
-            "visible name of the control (from desktop_context what='ui') and it clicks that "
-            "button/tab/link with no coordinates; use x/y only when no named control exists."
-        ),
+        group="desktop",
+        routing_hint="Open desktop apps/URLs, focus windows, click/type/scroll/hotkey, or OS volume/media keys (use browser media_tab for YouTube/Spotify tabs).",
+        description="Desktop actions: open apps/URLs, focus, click (by UI name/id or x/y), drag, scroll, type, hotkey, or OS media/volume.",
         properties={
             "action": {**_S, "enum": ["open", "focus", "click", "double_click", "right_click",
                                       "drag", "scroll", "type", "hotkey", "media"]},
-            "target": {**_S, "description": "App/URL/window title/hotkey target."},
+            "target": {**_S},
             "kind": {**_S, "enum": ["auto", "app", "music", "url", "search"]},
             "site": {**_S, "enum": ["youtube", "spotify", "google", "web"]},
-            "name": {**_S, "description": "Control name to click."},
-            "id": {**_S, "description": "AutomationId of the control, from desktop_context what='ui'; exact, so prefer it over name."},
-            "text": {**_S, "description": "Unicode text to type."},
-            "keys": {**_S, "description": "Hotkey combo, e.g. ctrl+s."},
+            "name": {**_S},
+            "id": {**_S},
+            "text": {**_S},
+            "keys": {**_S},
             "direction": {**_S, "enum": ["up", "down", "left", "right"]},
             "amount": {"type": "INTEGER"},
             "x": {"type": "INTEGER"}, "y": {"type": "INTEGER"},
@@ -2483,18 +2442,24 @@ def _register_builtin_desktop_tools() -> None:
         name="browser",
         label="Used the web page",
         setting="browser_tools",
-        default_enabled=False,
+        default_enabled=True,
         async_reply=True,
-        description=(
-            "Drive a Chromium page: open a url, snapshot the controls it shows (each with a ref "
-            "number), then click or fill one by its ref. Snapshot again after anything changes."
-        ),
+        group="web",
+        routing_hint="Read logged-in web pages (Tier 0), switch tabs, click/fill refs, or control YouTube/Spotify in the same tab (media_tab).",
+        description="Live browser & same-tab media control: open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, close.",
         properties={
-            "action": {**_S, "enum": ["open", "snapshot", "click", "fill", "close"]},
-            "url": {**_S, "description": "http(s) url for open."},
-            "ref": {"type": "INTEGER", "description": "Element ref from the last snapshot."},
-            "text": {**_S, "description": "Text to type into the field at ref (fill)."},
-            "limit": {"type": "INTEGER", "description": "How many controls to list (default 60)."},
+            "action": {**_S, "enum": ["open", "read", "scroll", "tabs", "switch_tab", "snapshot", "click", "fill", "media_tab", "close"]},
+            "url": {**_S},
+            "tab": {**_S},
+            "ref": {"type": "INTEGER"},
+            "text": {**_S},
+            "direction": {**_S, "enum": ["up", "down", "top", "bottom"]},
+            "media_action": {**_S, "enum": ["play", "pause", "toggle", "seek", "next", "previous", "status", "list_tracks", "pick_track", "search_in_tab"]},
+            "seek": {**_S},
+            "query": {**_S},
+            "index": {"type": "INTEGER"},
+            "site": {**_S, "enum": ["youtube", "spotify", "auto"]},
+            "limit": {"type": "INTEGER"},
         },
         required=("action",),
         tier=_browser_tier,
@@ -2505,14 +2470,13 @@ def _register_builtin_desktop_tools() -> None:
         label="Inspected screen",
         setting="desktop_tools",
         default_enabled=True,
-        description=(
-            "Fast desktop sensing: active window, list_windows, UI accessibility tree, "
-            "clipboard (secret-guarded), time, or smart-cropped capture."
-        ),
+        group="desktop",
+        routing_hint="Check active window, window list, UI tree, clipboard, or time before taking a screenshot.",
+        description="Desktop sensing: active window, list_windows, UI tree, clipboard, time, or capture.",
         properties={
             "action": {**_S, "enum": ["window", "list_windows", "ui", "clipboard", "time", "capture"]},
-            "mode": {**_S, "enum": ["window", "cursor", "desktop"], "description": "Crop mode for capture."},
-            "limit": {"type": "INTEGER", "description": "Max UI elements for ui."},
+            "mode": {**_S, "enum": ["window", "cursor", "desktop"]},
+            "limit": {"type": "INTEGER"},
         },
         required=("action",),
         handler=v3_screen,
@@ -2523,29 +2487,42 @@ def _register_builtin_desktop_tools() -> None:
         setting="desktop_tools",
         default_enabled=True,
         async_reply=True,
-        description=(
-            "Autonomous long-running MissionRunner: start a background multi-step goal, "
-            "check status, steer mid-flight, cancel, or 1-click rollback all touched files."
-        ),
+        group="missions",
+        routing_hint="Delegate multi-step coding, testing, or research work to background MissionRunner so voice stays free.",
+        description="Background multi-step MissionRunner: start, status, steer, cancel, or rollback.",
         properties={
             "action": {**_S, "enum": ["start", "status", "steer", "cancel", "rollback"]},
-            "goal": {**_S, "description": "Mission objective (for action='start')."},
-            "mission_id": {**_S, "description": "Mission id for status/steer/cancel/rollback."},
-            "instruction": {**_S, "description": "Mid-flight steering note (for action='steer')."},
-            "max_steps": {"type": "INTEGER", "description": "Step budget (default 20)."},
+            "goal": {**_S},
+            "mission_id": {**_S},
+            "instruction": {**_S},
+            "max_steps": {"type": "INTEGER"},
         },
         required=("action",),
         handler=v3_mission,
+    ))
+    from hark.tools.self_inspect import run_self_inspect, self_inspect_tier
+    REGISTRY.register(ToolSpec(
+        name="self_inspect",
+        label="Checked hark status",
+        group="system",
+        routing_hint="Inspect hark's live tools, workspace projects, quota, Brain, incidents, latency, or update an allowlisted setting.",
+        description="Inspect hark live status/quota/workspace/incidents or configure one allowlisted setting.",
+        properties={
+            "action": {**_S, "enum": ["status", "configure"]},
+            "key": {**_S, "description": "Allowlisted setting key for configure."},
+            "value": {**_S, "description": "New value for configure."},
+        },
+        required=("action",),
+        tier=self_inspect_tier,
+        handler=run_self_inspect,
     ))
     REGISTRY.register(ToolSpec(
         name="evolve",
         label="Self-evolution",
         setting="desktop_tools",
         default_enabled=True,
-        description=(
-            "Self-Evolution Engine: log_issue, learn_term (personal Thai/English dictionary), "
-            "status (incidents/ledger/dictionary), or propose_fix (test-verified Tier 4 patch)."
-        ),
+        catalog_visible=False,
+        description="Internal self-evolution tool.",
         properties={
             "action": {**_S, "enum": ["log_issue", "learn_term", "status", "propose_fix"]},
             "tool": {**_S}, "error": {**_S}, "spoken": {**_S}, "canonical": {**_S},
