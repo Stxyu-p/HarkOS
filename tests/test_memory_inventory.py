@@ -92,6 +92,15 @@ def test_inventory_marks_memcore_unavailable_without_cli(tmp_path, monkeypatch):
     assert store["hark_capabilities"]["remember"] is False
 
 
+def test_inventory_reports_journal_destination_even_when_memcore_cli_is_missing(tmp_path, monkeypatch):
+    _, result = _inventory(tmp_path, monkeypatch, provider="native", memcore=None)
+    store = next(item for item in result["stores"] if item["id"] == "memcore")
+
+    assert store["status"] == "cli_missing"
+    assert store["namespaces"]["journal_project"] == "hark-calls"
+    assert store["hark_capabilities"]["journal_write"] is False
+
+
 def test_inventory_marks_symlinked_local_store_as_blocked(tmp_path, monkeypatch):
     home, _ = _inventory(tmp_path, monkeypatch)
     target = tmp_path / "outside.jsonl"
