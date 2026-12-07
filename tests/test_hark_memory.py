@@ -113,3 +113,15 @@ def test_remember_passes_explicit_agent(monkeypatch):
     assert result["status"] == "saved"
     remember_call = next(call for call in core.calls if call and call[0] == "remember")
     assert remember_call[remember_call.index("--agent") + 1] == "hark-agent"
+
+
+def test_memcore_search_uses_explicit_store_binding(monkeypatch):
+    core = FakeCore(lambda *args: subprocess.CompletedProcess(args, 0, "result\\n", ""))
+    monkeypatch.setattr(hark_memory, "_core", lambda: core)
+    monkeypatch.setenv("MEMCORE_AGENT", "hark-agent")
+    monkeypatch.setenv("MEMCORE_DB", "~/isolated/memory.db")
+
+    assert hark_memory.memcore_search("query", project="p") == ["result"]
+
+    call = next(call for call in core.calls if call and "search" in call)
+    assert call[:3] == ("--db", str(__import__("pathlib").Path("~/isolated/memory.db").expanduser()), "search")
