@@ -214,9 +214,13 @@ class EvolutionEngine:
         test_runner: Optional[Callable[[Path], tuple[bool, str]]] = None,
     ) -> dict[str, Any]:
         """Verify a proposed patch in a disposable project copy; never mutate the live target."""
-        project_root = Path(cwd).resolve() if cwd else Path.cwd().resolve()
         raw_target = Path(target_file)
-        target = (project_root / raw_target).resolve() if not raw_target.is_absolute() else raw_target.resolve()
+        if cwd:
+            project_root = Path(cwd).resolve()
+            target = (project_root / raw_target).resolve() if not raw_target.is_absolute() else raw_target.resolve()
+        else:
+            target = raw_target.resolve()
+            project_root = target.parent
         if not target.is_file():
             raise FileNotFoundError(f"Target file not found: {target}")
         try:
