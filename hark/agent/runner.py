@@ -511,7 +511,7 @@ class MissionRunner:
             "argument_keys": sorted(str(key)[:80] for key in safe_args)[:40],
             "args_digest": args_digest,
             # Correlation fingerprint only; dispatchers are not assumed to deduplicate it.
-            "idempotency_key": _canonical_digest(identity),
+            "correlation_key": _canonical_digest(identity),
             "state": "in_progress",
             "attempt_count": 1,
             "created_at": now,
@@ -788,7 +788,10 @@ class MissionRunner:
         try:
             return _call_tool(tool_executor, t_name, t_args, approved=True), "", pre
         except Exception as exc:
-            return {"error": str(exc)}, str(exc), pre
+            error_result = {"error": str(exc)}
+            if invocation is not None:
+                self._set_tool_invocation_state(rec, invocation, "unknown", output=error_result)
+            return error_result, str(exc), pre
 
     def _run_loop(self, rec: MissionRecord, brain: Any, tool_executor: Callable[..., Any],
                   skill_loader: Optional[Callable[[str], Any]], bus: Any, approval_queue: Any,
@@ -858,11 +861,21 @@ class MissionRunner:
                     pct = min(85, 15 + int(70 * step_idx / max_steps))
                     _emit(bus, "tool", t_name, f"Step {step_idx}: {t_name}", pct=pct, meta={"mission_id": rec.id})
                     err_msg = ""
+                    tool_exception = False
                     try:
                         out = _call_tool(tool_executor, t_name, t_args, approved=False)
                     except Exception as exc:
                         out, err_msg = {"error": str(exc)}, str(exc)
+                        tool_exception = True
                     if rec._cancel_flag:
+                        if isinstance(out, dict) and (out.get("needs_approval") or out.get("status") == "needs_approval"):
+                            self._set_tool_invocation_state(rec, invocation, "not_executed", output=out)
+                        else:
+                            cancelled_state = "unknown" if tool_exception else (
+                                "failed" if isinstance(out, dict) and (out.get("error") or out.get("ok") is False)
+                                else "succeeded"
+                            )
+                            self._set_tool_invocation_state(rec, invocation, cancelled_state, output=out)
                         for ps in pre:
                             rec.snapshot.commit_if_changed(ps)
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during tool execution")
@@ -876,22 +889,25 @@ class MissionRunner:
                         if invocation.get("state") == "needs_approval":
                             # Rejected, expired, or cancelled before the approved dispatch.
                             self._set_tool_invocation_state(rec, invocation, "not_executed", output=out)
-                        if rec._cancel_flag:
-                            for ps in pre:
-                                rec.snapshot.commit_if_changed(ps)
-                            return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during approval")
                         if isinstance(out, dict) and out.get("approval_expired"):
                             for ps in pre:
                                 rec.snapshot.commit_if_changed(ps)
                             rec.error = str(out.get("error") or f"Approval expired for {t_name}")
-                            return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
                     if invocation.get("state") == "in_progress":
-                        call_failed = bool(err_msg) or (
-                            isinstance(out, dict) and (bool(out.get("error")) or out.get("ok") is False)
+                        call_failed = (
+                            bool(err_msg) or
+                            (isinstance(out, dict) and (bool(out.get("error")) or out.get("ok") is False))
                         )
-                        self._set_tool_invocation_state(
-                            rec, invocation, "failed" if call_failed else "succeeded", output=out
+                        call_state = "unknown" if tool_exception else (
+                            "failed" if call_failed else "succeeded"
                         )
+                        self._set_tool_invocation_state(rec, invocation, call_state, output=out)
+                    if rec._cancel_flag:
+                        for ps in pre:
+                            rec.snapshot.commit_if_changed(ps)
+                        return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during approval")
+                    if isinstance(out, dict) and out.get("approval_expired"):
+                        return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
                     for ps in pre:
                         rec.snapshot.commit_if_changed(ps)
                     if isinstance(out, dict) and (out.get("error") or out.get("ok") is False):
