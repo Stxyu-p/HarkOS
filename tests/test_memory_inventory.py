@@ -8,7 +8,7 @@ import hark_memory
 
 class _Host:
     def is_standalone(self):
-        return True
+        return False
 
 
 class _Core:
