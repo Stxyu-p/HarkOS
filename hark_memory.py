@@ -286,7 +286,7 @@ def memory_inventory() -> dict[str, Any]:
             "name": f"{provider} Memory Provider",
             "provider": provider,
             "owner": f"{provider} provider / Hermes profile",
-            "status": "active",
+            "status": "configured",
             "storage": "Provider-managed; location not inspected",
             "artifacts": [],
             "provider_capabilities": "unknown",
