@@ -85,8 +85,6 @@ BUILTIN_MODELS: tuple[ModelSpec, ...] = (
               capabilities=("text", "cleanup", "batch_stt"), notes="Fast text cleanup & STT fallback"),
     ModelSpec("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite", "generate_content", rpm=15, tpm=250_000, rpd=1_000,
               capabilities=("text", "cleanup"), notes="Secondary fast text workhorse"),
-    ModelSpec("gemma-4-31b-it", "Gemma 4 31B IT", "generate_content", rpm=30, tpm=15_000, rpd=14_400,
-              capabilities=("text",), notes="High-RPD open-weights fallback"),
     ModelSpec("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", "generate_content", rpm=15, tpm=250_000, rpd=1_500,
               capabilities=("search", "text"), notes="Web grounding workhorse (1,500 RPD/key)"),
     ModelSpec("gemini-2.5-flash", "Gemini 2.5 Flash", "generate_content", rpm=10, tpm=250_000, rpd=250,
@@ -124,7 +122,6 @@ SUBSYSTEM_BINDINGS: dict[str, tuple[str, ...]] = {
     "fast_text": (
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemma-4-31b-it",
     ),
     "web_search": (
         "gemini-2.5-flash-lite",

@@ -64,6 +64,9 @@ class ToolSpec:
     where: str = "server"
     verify: Optional[VerifyHook] = None
     trimtok_kind: Optional[str] = None
+    routing_hint: str = ""
+    group: str = "general"
+    catalog_visible: bool = True
 
     def declaration(self) -> dict[str, Any]:
         decl: dict[str, Any] = {"name": self.name, "description": self.description}
@@ -100,9 +103,20 @@ class ToolRegistry:
     def list_specs(self) -> list[ToolSpec]:
         return list(self._specs.values())
 
-    def catalog(self, settings: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def catalog(self, settings: Optional[dict[str, Any]] = None, *, include_hidden: bool = False) -> list[dict[str, Any]]:
         cfg = settings if settings is not None else {}
-        return [s.declaration() for s in self._specs.values() if s.is_enabled(cfg)]
+        return [
+            s.declaration() for s in self._specs.values()
+            if (include_hidden or s.catalog_visible) and s.is_enabled(cfg)
+        ]
+
+    def disabled_tools(self, settings: Optional[dict[str, Any]] = None) -> list[tuple[str, str]]:
+        cfg = settings if settings is not None else {}
+        out: list[tuple[str, str]] = []
+        for s in self._specs.values():
+            if s.catalog_visible and s.setting and not s.is_enabled(cfg):
+                out.append((s.name, s.setting))
+        return out
 
 
 def _scan_args_for_secrets(args: dict[str, Any], checker: Callable[[str], Optional[str]]) -> Optional[str]:

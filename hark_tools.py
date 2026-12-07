@@ -52,6 +52,9 @@ class ToolSpec:
     where: str = "server"
     tier: Any = 0
     verify: Any = None
+    routing_hint: str = ""
+    group: str = "general"
+    catalog_visible: bool = True
 
     def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
         raw = self.tier(args, ctx) if callable(self.tier) else self.tier
@@ -335,21 +338,32 @@ class ToolRegistry:
         with self._lock:
             return set(self._tools.keys())
 
-    def catalog(self, settings: dict[str, Any]) -> list[dict[str, Any]]:
+    def catalog(self, settings: dict[str, Any], *, include_hidden: bool = False) -> list[dict[str, Any]]:
         with self._lock:
             specs = list(self._tools.values())
         out: list[dict[str, Any]] = []
         for spec in specs:
-            if spec.is_enabled(settings):
+            if (include_hidden or spec.catalog_visible) and spec.is_enabled(settings):
                 entry: dict[str, Any] = {
                     "declaration": spec.declaration(),
                     "where": spec.where,
                     "label": spec.label,
+                    "routing_hint": spec.routing_hint,
+                    "group": spec.group,
                 }
                 if spec.async_reply:
                     entry["async"] = True
                 out.append(entry)
         return out
+
+    def disabled_tools(self, settings: dict[str, Any]) -> list[tuple[str, str]]:
+        with self._lock:
+            specs = list(self._tools.values())
+        return [
+            (spec.name, spec.setting)
+            for spec in specs
+            if spec.catalog_visible and spec.setting and not spec.is_enabled(settings)
+        ]
 
     def dispatch(
         self,
