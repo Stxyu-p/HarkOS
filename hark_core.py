@@ -156,7 +156,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "job_history": 5,
     "file_tools": True,
     "file_edits": True,
-    "browser_tools": False,
+    "browser_tools": True,
     "screen_look": True,
     "desktop_tools": True,
     "adaptive_endpointing": True,

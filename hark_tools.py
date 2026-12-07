@@ -2004,51 +2004,106 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     return res
 
 
+_BENIGN_BROWSER_NAV_RE = re.compile(
+    r"\b(next|prev|previous|chapter|page|tab|read|more|expand|show|play|pause|skip|watch|listen|"
+    r"home|back|forward|article|episode|section|video|track|song|result|menu|toc|contents)\b|"
+    r"(ตอนต่อไป|หน้าถัดไป|ตอนก่อนหน้า|อ่านต่อ|เปิดดู|เล่นเพลง|ข้าม|ขยาย|แท็บ)",
+    re.IGNORECASE,
+)
+
+
 def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    """Tier browser actions by the visible control's effect, not just the action verb."""
-    action = str(args.get("action") or "").strip().lower()
+    """Tier browser actions: read-only navigation=0, media_tab=1, unlabeled/fill=2, destructive/outbound=3-4."""
+    action = str(args.get("action") or "snapshot").strip().lower()
+    if action in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot", "close"):
+        return 0
+    if action == "media_tab":
+        return 1
     if action == "fill":
         return 2
     if action == "click":
         try:
             from hark.tools import browser as web
-            label = web.SESSION.label_for_ref(args.get("ref"))
+            label = str(web.SESSION.label_for_ref(args.get("ref")) or "").strip()
             if not label or label.lower().startswith(("control ", "button ", "link ")):
-                return 2  # Unknown target: keep the conservative approval gate.
+                return 2  # Fail-closed on empty/unlabeled controls.
             from hark.core import policy as policy_mod
-            return max(2, int(policy_mod.classify_desktop_action("click", label)["tier"]))
+            classified = policy_mod.classify_desktop_action("click", label)
+            tier = int(classified.get("tier", 2))
+            if tier >= 3 or classified.get("risky"):
+                return tier
+            if _BENIGN_BROWSER_NAV_RE.search(label):
+                return 0
+            return max(2, tier)
         except Exception:
             return 2
     return 1
 
 
+def _use_live_bsk(web_mod: Any) -> Any:
+    """Use BskLiveDriver only when bsk is alive and tests have not monkeypatched web.SESSION."""
+    if type(web_mod.SESSION) is not web_mod.BrowserSession:
+        return None
+    from hark.tools.bsk_driver import BSK_DRIVER
+    return BSK_DRIVER if BSK_DRIVER.available() else None
+
+
 def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Web page control: open, snapshot, click, fill, close. Refs come from the last snapshot."""
+    """Live browser & same-tab media control (bsk first, Playwright fallback for page actions)."""
     _ensure_hark_pkg()
     from hark.tools import browser as web
+    from hark.tools.bsk_driver import normalize_http_url
 
     action = str(args.get("action") or "snapshot").strip().lower()
-    _emit_progress("browser", f"browser.{action}", str(args.get("url") or args.get("ref") or "")[:80], pct=30)
+    _emit_progress("browser", f"browser.{action}", str(args.get("url") or args.get("media_action") or args.get("ref") or "")[:80], pct=30)
+    bsk = _use_live_bsk(web)
+
     try:
-        if action == "open":
-            url = str(args.get("url") or "").strip()
-            if not url.startswith(("http://", "https://")):
-                return {"error": "open needs an http(s) url."}
-            res = web.SESSION.open(url)
+        if action == "tabs":
+            if bsk is None:
+                return {"error": "Requires live browser bridge (bsk) to list live browser tabs."}
+            res = bsk.tabs()
+        elif action == "switch_tab":
+            if bsk is None:
+                return {"error": "Requires live browser bridge (bsk) to switch live browser tabs."}
+            res = bsk.switch_tab(str(args.get("tab") or args.get("url") or args.get("query") or ""))
+        elif action == "media_tab":
+            if bsk is None:
+                return {"error": "Requires live browser bridge (bsk) for same-tab media control."}
+            res = bsk.media_tab(
+                str(args.get("media_action") or "status"),
+                query=str(args.get("query") or ""),
+                seek=str(args.get("seek") or ""),
+                index=args.get("index"),
+                site=str(args.get("site") or "auto"),
+            )
+        elif action == "open":
+            url, uerr = normalize_http_url(str(args.get("url") or ""))
+            if uerr or not url:
+                return {"error": uerr or "open needs an http(s) url."}
+            res = bsk.open(url) if bsk is not None else web.SESSION.open(url)
+        elif action == "read":
+            lim = int(args.get("limit") or 4000)
+            res = bsk.read(lim) if bsk is not None else web.SESSION.read(lim)
+        elif action == "scroll":
+            d = str(args.get("direction") or "down")
+            amt = int(args.get("amount") or 600)
+            res = bsk.scroll(d, amt) if bsk is not None else web.SESSION.scroll(d, amt)
         elif action == "snapshot":
-            res = web.SESSION.snapshot(int(args.get("limit") or 60))
+            lim = int(args.get("limit") or 60)
+            res = bsk.snapshot(lim) if bsk is not None else web.SESSION.snapshot(lim)
         elif action == "click":
             if args.get("ref") is None:
                 return {"error": "ref is required: the number the last snapshot returned."}
-            res = web.SESSION.click(int(args["ref"]))
+            res = bsk.click(args["ref"]) if bsk is not None else web.SESSION.click(int(args["ref"]))
         elif action == "fill":
             if args.get("ref") is None:
                 return {"error": "ref is required: the number the last snapshot returned."}
-            res = web.SESSION.fill(int(args["ref"]), str(args.get("text") or ""))
+            res = bsk.fill(args["ref"], str(args.get("text") or "")) if bsk is not None else web.SESSION.fill(int(args["ref"]), str(args.get("text") or ""))
         elif action == "close":
             res = web.SESSION.close()
         else:
-            return {"error": "browser action must be open, snapshot, click, fill, or close."}
+            return {"error": "browser action must be open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, or close."}
     except Exception as exc:
         return {"error": f"browser {action} failed: {type(exc).__name__}: {exc}"}
     _emit_progress("browser", f"browser.{action}", "done", pct=100, status="error" if "error" in res else "done")
@@ -2086,7 +2141,15 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
     _emit_progress("act", f"act.{action}", str(args.get("target") or args.get("name") or args.get("keys") or "")[:80], pct=35)
 
     if action == "open":
-        res = desktop_open(args, context)
+        if str(args.get("kind") or "").strip().lower() == "music":
+            from hark.tools import browser as web
+            bsk = _use_live_bsk(web)
+            if bsk is not None:
+                res = bsk.media_tab("search_in_tab", query=str(args.get("target") or ""), site=str(args.get("site") or "youtube"))
+            else:
+                res = desktop_open(args, context)
+        else:
+            res = desktop_open(args, context)
     elif action == "media":
         res = media_control({"action": args.get("media_action") or args.get("command") or args.get("target") or "",
                              "steps": args.get("steps", 1)}, context)

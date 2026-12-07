@@ -78,6 +78,25 @@ class BrowserSession:
         page.goto(str(url), wait_until="domcontentloaded", timeout=timeout_ms)
         return {"status": "opened", "url": page.url, "title": page.title()}
 
+    def read(self, limit: int = 4000) -> dict[str, Any]:
+        page = self._ensure()
+        raw = str(page.evaluate("() => (document.body && document.body.innerText) || ''") or "").strip()
+        cap = max(200, min(int(limit or 4000), 16000))
+        clipped = raw[:cap] + (" …[truncated]" if len(raw) > cap else "")
+        return {"status": "ok", "url": page.url, "title": page.title(), "text": clipped, "chars": len(raw)}
+
+    def scroll(self, direction: str = "down", amount: int = 600) -> dict[str, Any]:
+        page = self._ensure()
+        d = str(direction or "down").strip().lower()
+        if d == "top":
+            page.evaluate("() => window.scrollTo(0, 0)")
+        elif d == "bottom":
+            page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+        else:
+            dy = -abs(int(amount or 600)) if d == "up" else abs(int(amount or 600))
+            page.evaluate(f"(dy) => window.scrollBy(0, dy)", dy)
+        return {"status": "scrolled", "direction": d, "url": page.url}
+
     def snapshot(self, limit: int = _MAX_ELEMENTS) -> dict[str, Any]:
         page = self._ensure()
         self._clear_snapshot()
