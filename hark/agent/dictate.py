@@ -8,7 +8,7 @@ and Unicode-searchable history.
 
 from __future__ import annotations
 
-import base64, ctypes, datetime as _dt, json, os, re, tempfile, threading, time, urllib.request, uuid
+import base64, ctypes, datetime as _dt, json, os, queue, re, tempfile, threading, time, urllib.request, uuid
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -34,16 +34,51 @@ def _win32_mci_send(command: str) -> tuple[int, str]:
     if os.name != "nt":
         raise RuntimeError("WinMicRecorder requires Windows (winmm.mciSendStringW)")
     buf = ctypes.create_unicode_buffer(256)
-    return int(ctypes.windll.winmm.mciSendStringW(command, buf, len(buf), 0)), buf.value
+    rc = int(ctypes.windll.winmm.mciSendStringW(command, buf, len(buf), 0))
+    if rc != 0 and not buf.value:
+        err_buf = ctypes.create_unicode_buffer(256)
+        if ctypes.windll.winmm.mciGetErrorStringW(rc, err_buf, len(err_buf)):
+            return rc, err_buf.value
+    return rc, buf.value
 
 
 class WinMicRecorder:
-    """Zero-dependency Windows default mic recorder via winmm.mciSendStringW."""
+    """Zero-dependency Windows default mic recorder via winmm.mciSendStringW.
+
+    Win32 MCI aliases are thread-affine: all MCI calls for an alias must run on
+    the same OS thread. When using the real Win32 backend, commands are marshaled
+    to one persistent daemon thread so hotkey threads and FastAPI worker threads
+    never hit MCIERR_INVALID_DEVICE_NAME (rc=263).
+    """
 
     def __init__(self, alias: str = "harkmic", mci_send: Optional[Callable[[str], tuple[int, str]]] = None) -> None:
         self.alias = re.sub(r"[^a-zA-Z0-9_]", "", alias) or "harkmic"
-        self._mci = mci_send or _win32_mci_send
+        self._custom_mci = mci_send is not None
+        self._raw_mci = mci_send or _win32_mci_send
+        self._mci_q: queue.Queue[tuple[str, queue.Queue[tuple[int, str]]]] = queue.Queue()
+        self._mci_thread: Optional[threading.Thread] = None
+        self._mci_lock = threading.Lock()
         self._recording, self._output_path, self._started_at = False, None, 0.0
+
+    def _mci_worker(self) -> None:
+        while True:
+            cmd, reply_q = self._mci_q.get()
+            try:
+                res = self._raw_mci(cmd)
+            except Exception as exc:
+                res = (-1, str(exc))
+            reply_q.put(res)
+
+    def _mci(self, command: str) -> tuple[int, str]:
+        if self._custom_mci:
+            return self._raw_mci(command)
+        with self._mci_lock:
+            if self._mci_thread is None or not self._mci_thread.is_alive():
+                self._mci_thread = threading.Thread(target=self._mci_worker, name="hark-mci-worker", daemon=True)
+                self._mci_thread.start()
+        reply_q: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=1)
+        self._mci_q.put((command, reply_q))
+        return reply_q.get(timeout=15.0)
 
     @property
     def is_recording(self) -> bool:
