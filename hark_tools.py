@@ -1456,6 +1456,13 @@ def desktop_click(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
                     res["note"] = ("The window looks unchanged after the click. Check with "
                                    "desktop_context what='ui' or look before clicking again.")
                 return res
+            # A worker timeout/error is ambiguous: Windows may have received the click
+            # before the response was lost. Replaying through a one-shot process could
+            # submit/pay/delete twice, so fail closed instead of retrying the side effect.
+            return {"error": str(out.get("error") or
+                                 "UI Automation could not confirm the click; it was not retried."),
+                    "code": "desktop_action_not_confirmed", "via": "uia_worker",
+                    "retry_safe": False}
     return _ps_file(_CLICK_PS, payload)
 
 
@@ -1762,6 +1769,11 @@ def _resolve_youtube_video_id(query: str) -> Optional[str]:
     return None
 
 
+def _local_mcp_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
+    """MCP calls can perform arbitrary actions; only listing is safe unattended."""
+    return 0 if str(args.get("action") or "list").strip().lower() == "list" else 4
+
+
 def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Standalone local MCP client: list configured stdio MCP servers/tools or call one."""
     core = _core()
@@ -1844,6 +1856,16 @@ def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[st
     except OSError as exc:
         return {"ok": False, "error": f"could not re-read the file: {exc}"}
     return {"ok": actual == result["digest"], "digest_matches": actual == result["digest"]}
+
+
+def _files_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
+    """Reads are automatic; writes park via Step 5b with a diff preview; undo is click-only."""
+    action = str(args.get("action") or "list").strip().lower()
+    if action in {"list", "find", "read", "grep", "write"}:
+        return 0
+    if action == "undo":
+        return 4
+    return 4
 
 
 def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -1966,8 +1988,21 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
 
 
 def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    """Reading a page is safe; pressing something on it can submit or pay."""
-    return 2 if str(args.get("action") or "").strip().lower() in ("click", "fill") else 1
+    """Tier browser actions by the visible control's effect, not just the action verb."""
+    action = str(args.get("action") or "").strip().lower()
+    if action == "fill":
+        return 2
+    if action == "click":
+        try:
+            from hark.tools import browser as web
+            label = web.SESSION.label_for_ref(args.get("ref"))
+            if not label or label.lower().startswith(("control ", "button ", "link ")):
+                return 2  # Unknown target: keep the conservative approval gate.
+            from hark.core import policy as policy_mod
+            return max(2, int(policy_mod.classify_desktop_action("click", label)["tier"]))
+        except Exception:
+            return 2
+    return 1
 
 
 def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -2317,6 +2352,7 @@ def _register_builtin_desktop_tools() -> None:
             "arguments": {**_S, "description": "Tool arguments as a JSON object string."},
         },
         required=("action",),
+        tier=_local_mcp_tier,
         handler=local_mcp,
     ))
     REGISTRY.register(ToolSpec(
@@ -2359,6 +2395,7 @@ def _register_builtin_desktop_tools() -> None:
             "depth": {"type": "INTEGER", "description": "Directory depth for list."},
         },
         required=("action",),
+        tier=_files_tier,
         verify=_verify_written,
         handler=v3_files,
     ))

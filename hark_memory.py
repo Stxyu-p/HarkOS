@@ -186,8 +186,112 @@ def recall_memory(query: str) -> dict[str, Any]:
     return out
 
 
+def _memcore_plugin_settings() -> dict[str, Any]:
+    """Read Hermes MemCore binding only when HARK is hosted by Hermes."""
+    try:
+        core = _core()
+        if core is not None and core._host().is_standalone():
+            return {}
+    except Exception:
+        pass
+    try:
+        from hermes_cli.config import load_config_readonly
+        entries = (((load_config_readonly() or {}).get("plugins") or {}).get("entries") or {})
+        settings = (entries.get("memcore") or {}).get("settings") or {}
+        return settings if isinstance(settings, dict) else {}
+    except Exception:
+        return {}
+
+
+def memcore_agent_name() -> str:
+    raw = os.environ.get("MEMCORE_AGENT", "").strip()
+    if raw:
+        return raw
+    name = str(_memcore_plugin_settings().get("agent_name") or "").strip()
+    if name:
+        return name
+    try:
+        if _core()._host().is_standalone():
+            return "hark"
+    except Exception:
+        pass
+    return "hermes"
+
+
+def memcore_store_path() -> str:
+    """Optional explicit store binding; never infer a machine-specific path."""
+    raw = os.environ.get("MEMCORE_DB", "").strip()
+    if raw:
+        return str(Path(raw).expanduser().resolve())
+    configured = str(_memcore_plugin_settings().get("store_path") or "").strip()
+    return str(Path(configured).expanduser().resolve()) if configured else ""
+
+
+def _memcore_cli(*args: str) -> Optional[subprocess.CompletedProcess]:
+    """Run MemCore against the selected store, preserving its default when unset."""
+    core = _core()
+    db_path = memcore_store_path()
+    prefix = ("--db", db_path) if db_path else ()
+    return core._memcore_cli(*prefix, *args)
+
+
+_READY_PROJECTS: set[tuple[str, str, str]] = set()
+
+
+def ensure_project(name: str) -> bool:
+    """Provision project, agent, and membership; cache readiness only after all succeed."""
+    name = str(name or "").strip()
+    if not name:
+        return False
+    agent = memcore_agent_name()
+    store = memcore_store_path()
+    key = (store, name, agent)
+    if key in _READY_PROJECTS:
+        return True
+    created = _memcore_cli("project", "add", name)
+    if memcore_error(created):
+        return False
+    registered = _memcore_cli("agent", "add", agent)
+    if memcore_error(registered):
+        return False
+    member = _memcore_cli("member", "add", name, agent)
+    if memcore_error(member):
+        return False
+    _READY_PROJECTS.add(key)
+    return True
+
+
+_MEMCORE_CACHE: dict[tuple[str, str, str, str, int], tuple[float, list[str]]] = {}
+_MEMCORE_TTL = 30.0
+
+
+def memcore_search(query: str, limit: int = 5, project: str = "") -> Optional[list[str]]:
+    """Matching memories straight from the profile's MemCore store, or None when unavailable."""
+    core = _core()
+    project = project or str(core.load_settings().get("memory_project") or "default")
+    expanded = expand_memory_query(query)
+    agent = memcore_agent_name()
+    store = memcore_store_path()
+    safe_limit = max(1, int(limit))
+    key = (store, project, agent, expanded.strip().lower(), safe_limit)
+    hit = _MEMCORE_CACHE.get(key)
+    if hit and time.time() - hit[0] < _MEMCORE_TTL:
+        return hit[1]
+    done = _memcore_cli(
+        "search", expanded, "--project", project, "--limit", str(safe_limit), "--agent", agent
+    )
+    if done is None:
+        return None
+    if memcore_error(done):
+        return []
+    rows = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
+    found = [row for row in rows if not row.startswith("rank=")][:safe_limit]
+    _MEMCORE_CACHE[key] = (time.time(), found)
+    return found
+
+
 def remember(text: str, kind: str = "") -> dict[str, Any]:
-    """Save one durable fact through the profile's own memory provider (memcore here)."""
+    """Save one durable fact through the profile's own memory provider (MemCore here)."""
     core = _core()
     text = re.sub(r"\s+", " ", str(text or "")).strip()[:2000]
     if not text:
@@ -195,15 +299,19 @@ def remember(text: str, kind: str = "") -> dict[str, Any]:
     name = core.effective_memory_provider()
     if name != "memcore":
         return {"error": f"Memory is set to {name}; switch it to memcore to save memories."}
-    args = ["remember", text, "--project", str(core.load_settings().get("memory_project") or "default")]
+    project = str(core.load_settings().get("memory_project") or "default")
+    agent = memcore_agent_name()
+    args = ["remember", text, "--project", project, "--agent", agent]
     kind = str(kind or "").strip().lower()
     if kind in ("fact", "decision", "preference", "note", "lesson"):
         args += ["--type", kind]
-    ensure_project(args[args.index("--project") + 1])
-    done = core._memcore_cli(*args)
+    if not ensure_project(project):
+        return {"error": "MemCore project or agent membership could not be provisioned; retry later."}
+    done = _memcore_cli(*args)
     failed = memcore_error(done)
     if failed:
         return {"error": core._clip(failed, 300)}
+    clear_memcore_cache()
     found = re.search(r"mem-[0-9a-f]{12}", done.stdout or "")
     return {"status": "saved", "id": found.group(0) if found else "", "provider": "memcore"}
 
@@ -220,66 +328,18 @@ def memcore_cli(*args: str) -> Optional[subprocess.CompletedProcess]:
 
 
 def memcore_error(done: Optional[subprocess.CompletedProcess]) -> str:
-    """memcore reports ``error: …`` on stdout and still exits 0, so the exit code alone lies."""
+    """MemCore may report an error on stdout and still exit zero."""
     if done is None:
         return "The memcore command is not available on this machine."
-    text = ((done.stdout or "") + (done.stderr or "")).strip()
-    if done.returncode != 0 or text.startswith("error:"):
-        return text[:300] or "memcore refused it."
+    output = ((done.stdout or "") + (done.stderr or "")).strip()
+    if done.returncode != 0 or output.startswith("error:"):
+        return output[:300] or "MemCore refused the operation."
     return ""
 
 
-def memcore_agent_name() -> str:
-    raw = os.environ.get("MEMCORE_AGENT", "").strip()
-    if raw:
-        return raw
-    try:
-        from hermes_cli.config import load_config_readonly
-        entries = (((load_config_readonly() or {}).get("plugins") or {}).get("entries") or {})
-        name = str(((entries.get("memcore") or {}).get("settings") or {}).get("agent_name") or "").strip()
-        if name:
-            return name
-    except Exception:
-        pass
-    return "hermes"
-
-
-_READY_PROJECTS: set[str] = set()
-
-
-def ensure_project(name: str) -> None:
-    """A fresh memcore project needs the agent as a member before it accepts a write."""
-    name = str(name or "").strip()
-    if not name or name in _READY_PROJECTS:
-        return
-    _READY_PROJECTS.add(name)
-    run = _core()._memcore_cli
-    run("project", "add", name)
-    run("member", "add", name, memcore_agent_name())
-
-
-_MEMCORE_CACHE: dict[tuple[str, str], tuple[float, list[str]]] = {}
-_MEMCORE_TTL = 30.0
-
-
-def memcore_search(query: str, limit: int = 5, project: str = "") -> Optional[list[str]]:
-    """Matching memories straight from the profile's memcore store, or None when it is unavailable."""
-    core = _core()
-    project = project or str(core.load_settings().get("memory_project") or "default")
-    expanded = expand_memory_query(query)
-    key = (project, expanded.strip().lower())
-    hit = _MEMCORE_CACHE.get(key)
-    if hit and time.time() - hit[0] < _MEMCORE_TTL:
-        return hit[1]
-    done = core._memcore_cli("search", expanded, "--project", project, "--limit", str(limit))
-    if done is None:
-        return None
-    if done.returncode != 0:
-        return []
-    rows = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
-    found = [row for row in rows if not row.startswith("rank=")][:limit]
-    _MEMCORE_CACHE[key] = (time.time(), found)
-    return found
+def clear_memcore_cache() -> None:
+    """Clear process-local recall results after a durable write."""
+    _MEMCORE_CACHE.clear()
 
 
 def trim_event_log(path: Path, max_bytes: int = 2_000_000, keep: int = 5000) -> bool:
@@ -365,11 +425,13 @@ def journal_note(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         pass
     project = str(settings.get("journal_project") or "hark")
-    ensure_project(project)
-    done = core._memcore_cli("remember", text, "--project", project, "--type", "note")
+    if not ensure_project(project):
+        return {"status": "refused", "detail": "MemCore project or agent membership could not be provisioned."}
+    done = _memcore_cli("remember", text, "--project", project, "--agent", memcore_agent_name(), "--type", "note")
     failed = memcore_error(done)
     if failed:
         return {"status": "refused", "detail": core._clip(failed, 200)}
+    clear_memcore_cache()
     return {"status": "saved"}
 
 

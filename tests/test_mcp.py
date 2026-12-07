@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sys
 
+import pytest
+
 
 _FAKE_MCP_SERVER = """
 import json, sys
@@ -53,10 +55,16 @@ def test_local_mcp_lists_and_calls_stdio_server_in_standalone_mode(tmp_path, cor
     r_tools = core.run_server_tool("local_mcp", {"action": "list", "server": "demo"})
     assert r_tools["status"] == "ok" and r_tools["tools"][0]["name"] == "echo_note"
 
-    # 3. Call tool on 'demo'
-    r_call = core.run_server_tool("local_mcp", {
+    # 3. Unapproved call parks at Tier 4; UI-approved call executes on 'demo'
+    unapproved = core.run_server_tool("local_mcp", {
         "action": "call", "server": "demo", "tool": "echo_note", "arguments": json.dumps({"text": "hello hark"})
     })
+    assert unapproved["status"] == "needs_approval"
+
+    ui_approved = {"approved": True, "approval_source": "ui_click"}
+    r_call = core.run_server_tool("local_mcp", {
+        "action": "call", "server": "demo", "tool": "echo_note", "arguments": json.dumps({"text": "hello hark"})
+    }, context=ui_approved)
     assert r_call["status"] == "ok" and r_call["text"] == "ECHO: HELLO HARK"
 
 
@@ -68,11 +76,12 @@ def test_local_mcp_add_and_remove_round_trip(tmp_path, core, monkeypatch):
     hark_home.mkdir()
     monkeypatch.setenv("HARK_STANDALONE", "1")
     monkeypatch.setenv("HARK_HOME", str(hark_home))
+    ui_approved = {"approved": True, "approval_source": "ui_click"}
 
     added = core.run_server_tool("local_mcp", {
         "action": "add", "name": "notes", "command": sys.executable,
         "args": f"{srv_script}", "env": {"NOTE_TAG": "x"},
-    })
+    }, context=ui_approved)
     assert added["status"] == "saved" and added["servers"] == ["notes"]
     cfg = json.loads((hark_home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["notes"]
     assert cfg["args"] == [str(srv_script)], "a space-free path must stay one argument"
@@ -82,9 +91,73 @@ def test_local_mcp_add_and_remove_round_trip(tmp_path, core, monkeypatch):
     tools = core.run_server_tool("local_mcp", {"action": "list", "server": "notes"})
     assert tools["status"] == "ok" and tools["tools"][0]["name"] == "echo_note"
 
-    removed = core.run_server_tool("local_mcp", {"action": "remove", "name": "notes"})
+    mcp_mod = core._mcp()
+    active_session = mcp_mod._SESSIONS["notes"][1]
+    assert active_session.is_alive
+
+    removed = core.run_server_tool("local_mcp", {"action": "remove", "name": "notes"}, context=ui_approved)
     assert removed["status"] == "removed" and removed["servers"] == []
+    assert active_session.is_alive is False, "removing a server must close its persistent process"
     assert json.loads((hark_home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"] == {}
 
-    missing = core.run_server_tool("local_mcp", {"action": "remove", "name": "notes"})
+    missing = core.run_server_tool("local_mcp", {"action": "remove", "name": "notes"}, context=ui_approved)
     assert "error" in missing and "notes" in missing["error"]
+
+
+
+def test_stdio_server_process_is_reused_and_closed(tmp_path):
+    import hark_mcp
+
+    launches = tmp_path / "launches.txt"
+    script = tmp_path / "persistent_mcp.py"
+    script.write_text(
+        "import json, pathlib, sys\n"
+        + f"p = pathlib.Path({str(launches)!r})\n"
+        + "p.write_text(str(int(p.read_text()) + 1) if p.exists() else '1')\n"
+        + "for line in sys.stdin:\n"
+        + " m = json.loads(line); method = m.get('method'); mid = m.get('id')\n"
+        + " if method == 'initialize':\n"
+        + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2024-11-05','capabilities':{}}}), flush=True)\n"
+        + " elif method == 'tools/list':\n"
+        + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'tools':[]}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    cfg = {"command": sys.executable, "args": [str(script)], "env": {}}
+
+    first = hark_mcp._rpc_exchange(cfg, "tools/list", timeout=2, server="reuse-test")
+    second = hark_mcp._rpc_exchange(cfg, "tools/list", timeout=2, server="reuse-test")
+
+    assert first["tools"] == [] and second["tools"] == []
+    assert launches.read_text() == "1", "two requests should share one initialized process"
+    hark_mcp.shutdown_mcp_servers()
+    assert "reuse-test" not in hark_mcp._SESSIONS
+
+
+def test_stdio_timeout_discards_session_and_next_call_reconnects(tmp_path):
+    import hark_mcp
+
+    launches = tmp_path / "launches.txt"
+    script = tmp_path / "timeout_mcp.py"
+    script.write_text(
+        "import json, pathlib, sys, time\n"
+        + f"p = pathlib.Path({str(launches)!r})\n"
+        + "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+        + "p.write_text(str(n))\n"
+        + "for line in sys.stdin:\n"
+        + " m = json.loads(line); method = m.get('method'); mid = m.get('id')\n"
+        + " if method == 'initialize':\n"
+        + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2024-11-05','capabilities':{}}}), flush=True)\n"
+        + " elif method == 'tools/list':\n"
+        + "  time.sleep(1.0 if n == 1 else 0)\n"
+        + "  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'tools':[]}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    cfg = {"command": sys.executable, "args": [str(script)], "env": {}}
+
+    with pytest.raises(TimeoutError):
+        hark_mcp._rpc_exchange(cfg, "tools/list", timeout=0.4, server="timeout-test")
+    recovered = hark_mcp._rpc_exchange(cfg, "tools/list", timeout=2, server="timeout-test")
+
+    assert recovered["tools"] == []
+    assert launches.read_text() == "2", "a timed-out session must be discarded, not reused"
+    hark_mcp.shutdown_mcp_servers()

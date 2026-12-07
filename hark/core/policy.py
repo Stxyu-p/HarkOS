@@ -269,6 +269,18 @@ def _classify_segment(segment: str) -> tuple[AutonomyTier, str]:
     return AutonomyTier.TIER_2_WORKSPACE_WRITE, "Tier 2 Workspace Write: non-destructive workspace command"
 
 
+def _has_unsupported_shell_syntax(raw: str) -> bool:
+    """Fail closed for shell constructs this lightweight classifier cannot parse."""
+    return bool(re.search(
+        r"(?<![&>])&(?!&|\d)|[\r\n`]|\$\s*\(|[<>]\s*\(|"
+        r"(?:^|\s)(?:cmd(?:\.exe)?\s+/c|"
+        r"powershell(?:\.exe)?\s+-(?:command|c)|pwsh\s+-(?:command|c)|"
+        r"(?:bash|sh|zsh)\s+-c|python(?:\d+(?:\.\d+)?)?\s+-c|node\s+-e)\b",
+        raw,
+        re.IGNORECASE,
+    ))
+
+
 def classify_shell_command(cmd: str) -> dict[str, Any]:
     """Classify a shell command across chained segments and return tier, click_only, and reason."""
     raw = str(cmd or "").strip()
@@ -277,6 +289,14 @@ def classify_shell_command(cmd: str) -> dict[str, Any]:
             "tier": AutonomyTier.TIER_4_CLICK_ONLY,
             "click_only": True,
             "reason": "Empty command (fail-closed).",
+        }
+
+    # Reject shell constructs that this lightweight classifier cannot parse safely.
+    if _has_unsupported_shell_syntax(raw):
+        return {
+            "tier": AutonomyTier.TIER_4_CLICK_ONLY,
+            "click_only": True,
+            "reason": "Tier 4 Click-Only: unsupported shell syntax or nested execution (fail-closed)",
         }
 
     # Check download-and-execute pipelines across the whole command first.

@@ -234,8 +234,10 @@ class ToolPipeline:
 
         # 3. Tier Check (parks Tier 2/3/4; Tier 4 requires UI click_only)
         tier = spec.resolve_tier(call_args, call_ctx)
-        approved = bool(call_ctx.get("approved") or call_args.get("_approved"))
-        source = str(call_ctx.get("approval_source") or "ui_click")
+        # Approval is trusted context supplied by the host/ApprovalQueue only.
+        # Never accept a model-controlled tool argument as authorization.
+        approved = bool(call_ctx.get("approved"))
+        source = str(call_ctx.get("approval_source") or ("ui_click" if approved else "unknown"))
         if tier >= 4 and approved and source != "ui_click":
             err = "Tier 4 approvals require explicit UI click; voice approval is forbidden."
             self._notify_incident(spec.name, err, call_args, call_ctx)
@@ -300,8 +302,18 @@ class ToolPipeline:
             try:
                 if (vres := verify_hook(call_args, result, call_ctx)) is not None:
                     result = {**result, "verification": vres}
+                    # A failed postcondition is a failed tool call, not a successful
+                    # action with an informational warning. Propagate it to callers
+                    # and the progress bus so missions cannot report false success.
+                    if isinstance(vres, dict) and vres.get("ok") is False and not result.get("error"):
+                        result["error"] = str(vres.get("error") or "Post-action verification failed.")
+                        result["code"] = "verification_failed"
             except Exception as exc:
+                verify_error = f"Verification failed: {type(exc).__name__}: {exc}"
                 result = {**result, "verification": {"ok": False, "error": str(exc)}}
+                if not result.get("error"):
+                    result["error"] = verify_error
+                    result["code"] = "verification_failed"
 
         # 7. Optional Trimtok Fold (fail-open)
         tk_kind = spec.trimtok_kind or call_ctx.get("trimtok_kind")

@@ -154,12 +154,14 @@ def test_an_unchanged_window_after_a_click_says_so(tools, sent, monkeypatch):
     assert "unchanged" in out["note"], "the model must be told the click may not have landed"
 
 
-def test_a_dead_worker_falls_back_to_the_one_shot_script(tools, sent, monkeypatch):
+def test_a_failed_worker_click_is_not_replayed_by_a_one_shot_process(tools, sent, monkeypatch):
     monkeypatch.setattr(tools, "_uia", lambda: FakeWorker(ok=False))
 
     out = tools.desktop_click({"name": "Save"})
 
-    assert out["status"] == "clicked" and sent[-1][1]["name"] == "Save"
+    assert out["code"] == "desktop_action_not_confirmed"
+    assert out["retry_safe"] is False
+    assert sent == [], "an ambiguous click must not be replayed and risk a duplicate side effect"
 
 
 def test_a_point_or_an_index_never_uses_the_worker(tools, sent, monkeypatch):
@@ -275,3 +277,17 @@ def test_a_safe_click_runs_without_asking(core, monkeypatch):
     core.run_server_tool("act", {"action": "click", "name": "Save"})
 
     assert calls and calls[-1]["name"] == "Save"
+
+
+
+def test_a_worker_timeout_error_is_returned_without_fallback(tools, sent, monkeypatch):
+    class UncertainWorker:
+        def invoke(self, hwnd, name, role="", verify=False, element_id=""):
+            return {"ok": False, "error": "worker did not answer before timeout"}
+
+    monkeypatch.setattr(tools, "_uia", lambda: UncertainWorker())
+    out = tools.desktop_click({"name": "Submit"})
+
+    assert out["code"] == "desktop_action_not_confirmed"
+    assert "did not answer" in out["error"]
+    assert sent == []
