@@ -161,3 +161,24 @@ def test_stdio_timeout_discards_session_and_next_call_reconnects(tmp_path):
     assert recovered["tools"] == []
     assert launches.read_text() == "2", "a timed-out session must be discarded, not reused"
     hark_mcp.shutdown_mcp_servers()
+
+
+def test_mcp_env_expands_host_env_references_without_mutating_config(monkeypatch):
+    import hark_mcp
+
+    monkeypatch.setenv("TEST_NOTION_SECRET", "ntn_live_secret_value")
+    cfg = {
+        "command": sys.executable,
+        "args": ["-c", "pass"],
+        "env": {
+            "NOTION_TOKEN": "$TEST_NOTION_SECRET",
+            "ALT_TOKEN": "${TEST_NOTION_SECRET}",
+            "PLAIN_FLAG": "1",
+        },
+    }
+    session = hark_mcp._McpStdioSession(cfg)
+    built = session._build_env()
+    assert built["NOTION_TOKEN"] == "ntn_live_secret_value"
+    assert built["ALT_TOKEN"] == "ntn_live_secret_value"
+    assert built["PLAIN_FLAG"] == "1"
+    assert cfg["env"]["NOTION_TOKEN"] == "$TEST_NOTION_SECRET"

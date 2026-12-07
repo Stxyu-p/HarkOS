@@ -98,6 +98,7 @@ export function createPluginsView(ctx) {
     mcpName: $('mcpAddName'),
     mcpCmd: $('mcpAddCmd'),
     mcpArgs: $('mcpAddArgs'),
+    mcpEnv: $('mcpAddEnv'),
     mcpAddBtn: $('mcpAddBtn'),
     mcpList: $('mcpList'),
     toolsGrid: $('toolsGrid')
@@ -243,17 +244,52 @@ export function createPluginsView(ctx) {
     ctx.saveSettings({ [sw.dataset.toolKey]: sw.checked }, `${sw.dataset.toolKey} ${sw.checked ? 'enabled' : 'disabled'}`)
   })
 
+  function splitQuotedArgs(raw) {
+    const out = []
+    const re = /"([^"]*)"|'([^']*)'|(\S+)/g
+    let m
+    while ((m = re.exec(raw)) !== null) out.push(m[1] ?? m[2] ?? m[3])
+    return out
+  }
+
+  function parseEnvPairs(raw) {
+    const env = {}
+    const txt = String(raw || '').trim()
+    if (!txt) return env
+    if (txt.startsWith('{')) {
+      const obj = JSON.parse(txt)
+      if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          if (String(k).trim()) env[String(k).trim()] = String(v ?? '')
+        }
+      }
+      return env
+    }
+    for (const part of txt.split(/[\n,]+/)) {
+      const idx = part.indexOf('=')
+      if (idx <= 0) continue
+      const k = part.slice(0, idx).trim()
+      const v = part.slice(idx + 1).trim()
+      if (k) env[k] = v
+    }
+    return env
+  }
+
   el.mcpAddBtn.addEventListener('click', async () => {
     const name = (el.mcpName.value || '').trim()
     const command = (el.mcpCmd.value || '').trim()
     const argsRaw = (el.mcpArgs.value || '').trim()
+    const envRaw = el.mcpEnv ? (el.mcpEnv.value || '').trim() : ''
     if (!name || !command) return toast('Server name and command are required')
-    const args = argsRaw ? argsRaw.split(/\s+/).filter(Boolean) : []
+    const args = argsRaw ? splitQuotedArgs(argsRaw) : []
+    let env = {}
+    try { env = parseEnvPairs(envRaw) } catch { return toast('Invalid env format (use KEY=$ENV_VAR or JSON)') }
     try {
-      await api.mcpAdd({ name, command, args })
+      await api.mcpAdd({ name, command, args, env })
       el.mcpName.value = ''
       el.mcpCmd.value = ''
       el.mcpArgs.value = ''
+      if (el.mcpEnv) el.mcpEnv.value = ''
       toast(`Added MCP server "${name}"`)
       await refresh()
     } catch (err) { toast(err.message || 'Add MCP server failed') }

@@ -705,6 +705,14 @@ async def post_evolution_rollback(entry_id: str) -> dict[str, Any]:
 
 # ── v3 Dictate (OpenWhispr-Plus) Endpoints ──────────────────────────────────────────────────────
 
+def _dictate_hud():
+    try:
+        from hark.dictate_hud import DICTATE_HUD
+        return DICTATE_HUD
+    except Exception:
+        return None
+
+
 @router.get("/dictate/status")
 async def get_dictate_status() -> dict[str, Any]:
     core = _core()
@@ -712,9 +720,13 @@ async def get_dictate_status() -> dict[str, Any]:
     settings = await asyncio.to_thread(core.load_settings)
     dct = await asyncio.to_thread(eng.dictionary.load)
     history = await asyncio.to_thread(eng.search_history, "", None, 200)
+    hud = _dictate_hud()
+    hud_phase = str((hud.snapshot().get("phase") if hud is not None else "") or "")
+    phase = "recording" if eng.recorder.is_recording else (hud_phase if hud_phase in ("transcribing", "done", "error") else "idle")
     return {
         "ok": True,
         "recording": eng.recorder.is_recording,
+        "phase": phase,
         "mode": core._DICTATE_MODE,
         "default_mode": str(settings.get("dictate_default_mode") or "smart"),
         "app_mode": str(settings.get("app_mode") or "assistant"),
@@ -723,6 +735,7 @@ async def get_dictate_status() -> dict[str, Any]:
             "dictate": str(settings.get("hotkey_dictate") or "alt+shift+d"),
             "translate": str(settings.get("hotkey_translate") or "alt+shift+t"),
         },
+        "last_entry": history[0] if history else None,
         "history_count": len(history),
         "dictionary_count": len(dct.get("phonetic_map") or {}),
     }
@@ -735,6 +748,8 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
     with _DICTATE_LOCK:
         eng = core.get_dictate_engine()
         settings = core.load_settings()
+        hud = _dictate_hud()
+        hotkey_label = str(settings.get("hotkey_dictate") or "Alt+Shift+D")
         resolved = str(mode or core._DICTATE_MODE or settings.get("dictate_default_mode") or "smart").strip().lower()
         if resolved not in core.DICTATE_MODES:
             raise ValueError(f"Unsupported dictate mode '{resolved}'. Valid: {sorted(core.DICTATE_MODES)}")
@@ -743,13 +758,20 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
             try:
                 eng.recorder.start()
             except Exception as exc:
+                if hud is not None:
+                    hud.show_error(str(exc), mode=resolved)
                 return {"ok": False, "recording": False, "mode": resolved, "error": str(exc)}
+            if hud is not None:
+                hud.show_recording(resolved, hotkey=hotkey_label)
             core.PROGRESS_BUS.emit("dictate", "recording", f"Dictate started ({resolved})", status="working")
-            return {"ok": True, "recording": True, "mode": resolved}
+            return {"ok": True, "recording": True, "phase": "recording", "mode": resolved}
 
         wav_path: Optional[Path] = None
         try:
             wav_path, dur_ms = eng.recorder.stop()
+            if hud is not None:
+                hud.show_transcribing(resolved, duration_ms=dur_ms)
+            core.PROGRESS_BUS.emit("dictate", "transcribing", f"Transcribing ({resolved})…", pct=55, status="working")
             active_win = ""
             try:
                 active_win = core._tools().active_window({}).get("title", "")
@@ -758,11 +780,21 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
             entry = eng.dictate_from_wav(
                 wav_path, mode=resolved, active_window=active_win, auto_paste=auto_paste, duration_ms=dur_ms
             )
-            core.PROGRESS_BUS.emit("dictate", "done", entry.get("final_text", "")[:120], pct=100, status="done")
-            return {"ok": True, "recording": False, "mode": resolved, "entry": entry, "text": entry.get("final_text", "")}
+            final_text = str(entry.get("final_text") or "")
+            if hud is not None:
+                hud.show_result(
+                    final_text,
+                    mode=resolved,
+                    target_window=active_win,
+                    pasted=bool(entry.get("pasted")),
+                )
+            core.PROGRESS_BUS.emit("dictate", "done", final_text[:120], pct=100, status="done")
+            return {"ok": True, "recording": False, "phase": "done", "mode": resolved, "entry": entry, "text": final_text}
         except Exception as exc:
+            if hud is not None:
+                hud.show_error(str(exc), mode=resolved)
             core.PROGRESS_BUS.emit("dictate", "error", str(exc)[:120], status="error")
-            return {"ok": False, "recording": False, "mode": resolved, "error": str(exc)}
+            return {"ok": False, "recording": False, "phase": "error", "mode": resolved, "error": str(exc)}
         finally:
             if wav_path is not None:
                 try:

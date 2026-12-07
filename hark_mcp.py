@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import signal
 import subprocess
 import threading
@@ -137,12 +138,45 @@ class _McpStdioSession:
                 result = msg.get("result")
                 return result if isinstance(result, dict) else {"result": result}
 
+    def _resolve_command(self) -> str:
+        cmd = str(self.cfg["command"])
+        return shutil.which(cmd) or cmd
+
+    def _build_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        for key, raw_val in (self.cfg.get("env") or {}).items():
+            k, v = str(key).strip(), str(raw_val or "")
+            if not k:
+                continue
+            # Expand $VAR or ${VAR} from the host environment in-memory so secrets stay out of mcp.json.
+            if v.startswith("${") and v.endswith("}") and len(v) > 3:
+                v = os.environ.get(v[2:-1], "")
+            elif v.startswith("$") and len(v) > 1 and v[1:].replace("_", "").isalnum():
+                v = os.environ.get(v[1:], "")
+            env[k] = v
+        # Auto-hydrate GitHub MCP auth in-memory from logged-in `gh` CLI when no explicit token is set.
+        args_joined = " ".join(str(a) for a in (self.cfg.get("args") or [])).lower()
+        if "server-github" in args_joined and not env.get("GITHUB_PERSONAL_ACCESS_TOKEN"):
+            gh_bin = shutil.which("gh")
+            if gh_bin:
+                try:
+                    proc = subprocess.run(
+                        [gh_bin, "auth", "token"],
+                        capture_output=True, text=True, timeout=3.0, stdin=subprocess.DEVNULL,
+                    )
+                    token = (proc.stdout or "").strip()
+                    if proc.returncode == 0 and token:
+                        env["GITHUB_PERSONAL_ACCESS_TOKEN"] = token
+                except Exception:
+                    pass
+        return env
+
     def _start(self, timeout: float) -> None:
         if self.is_alive and self._initialized:
             return
         self.close()
-        argv = [self.cfg["command"], *self.cfg.get("args", [])]
-        env = {**os.environ, **(self.cfg.get("env") or {})}
+        argv = [self._resolve_command(), *self.cfg.get("args", [])]
+        env = self._build_env()
         kwargs: dict[str, Any] = {}
         if os.name != "nt":
             kwargs["start_new_session"] = True

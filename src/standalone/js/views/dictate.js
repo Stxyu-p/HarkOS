@@ -70,6 +70,7 @@ export function createDictateView(ctx) {
       ])
       if (st) {
         state.dictate.recording = Boolean(st.recording)
+        state.dictate.phase = st.phase || (st.recording ? 'recording' : 'idle')
         if (st.mode) state.dictate.mode = st.mode
         if (st.last_entry) state.dictate.lastEntry = st.last_entry
       }
@@ -194,12 +195,13 @@ export function createDictateView(ctx) {
   function render() {
     renderModes()
     const rec = state.dictate.recording
+    const transcribing = !rec && state.dictate.phase === 'transcribing'
     el.recordBtn.classList.toggle('btn--live', rec)
     el.recordBtn.classList.toggle('btn--primary', !rec)
-    el.recordLabel.textContent = rec ? 'Stop & Paste' : 'Start Dictation'
-    el.statusBadge.textContent = rec ? 'Recording' : 'Idle'
-    el.statusBadge.className = 'badge mono ' + (rec ? 'badge--error' : '')
-    el.waveWrap.classList.toggle('wave--live', rec)
+    el.recordLabel.textContent = rec ? 'Stop & Paste' : transcribing ? 'Transcribing…' : 'Start Dictation'
+    el.statusBadge.textContent = rec ? 'Recording' : transcribing ? 'Transcribing…' : 'Idle'
+    el.statusBadge.className = 'badge mono ' + (rec ? 'badge--error' : transcribing ? 'badge--warn' : '')
+    el.waveWrap.classList.toggle('wave--live', rec || transcribing)
     syncWaveLoop()
 
     const win = (state.ambient && state.ambient.window) || (state.dictate.lastEntry && state.dictate.lastEntry.active_window) || 'Active cursor window'

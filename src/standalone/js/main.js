@@ -338,8 +338,16 @@ export function bootApp(deps = {}) {
       state.progressLog.push(ev)
       if (state.progressLog.length > 60) state.progressLog.shift()
       if (ev && (ev.kind === 'dictate' || ev.scope === 'dictate')) {
-        if (ev.step === 'recording') state.dictate.recording = true
-        else if (ev.step === 'done' || ev.step === 'error') state.dictate.recording = false
+        if (ev.step === 'recording') {
+          state.dictate.recording = true
+          state.dictate.phase = 'recording'
+        } else if (ev.step === 'transcribing') {
+          state.dictate.recording = false
+          state.dictate.phase = 'transcribing'
+        } else if (ev.step === 'done' || ev.step === 'error') {
+          state.dictate.recording = false
+          state.dictate.phase = ev.step
+        }
         dictate.refresh()
         renderGlobalChrome()
       }

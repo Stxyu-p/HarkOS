@@ -1140,23 +1140,31 @@ def _clip(text: str, limit: int = _MAX_RESULT) -> str:
     return text if len(text) <= limit else text[:limit] + " …[truncated]"
 
 
+_SIBLING_LOCK = threading.RLock()
+
+
 def _load_sibling(module_name: str, filename: str):
     """Load a sibling .py beside this file, however hark_core itself was imported."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
-    module = sys.modules.get(module_name)
-    if module is not None and getattr(module, "__file__", None) == path:
+    with _SIBLING_LOCK:
+        module = sys.modules.get(module_name)
+        if module is not None and getattr(module, "__file__", None) == path:
+            if hasattr(module, "bind_core"):
+                module.bind_core(sys.modules[__name__])
+            return module
+        spec = importlib.util.spec_from_file_location(module_name, path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop(module_name, None)
+            raise
         if hasattr(module, "bind_core"):
             module.bind_core(sys.modules[__name__])
         return module
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    if hasattr(module, "bind_core"):
-        module.bind_core(sys.modules[__name__])
-    return module
 
 
 def _host():
