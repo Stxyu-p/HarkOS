@@ -124,7 +124,8 @@ class MissionRecord:
         return {"id": self.id, "goal": self.goal, "state": self.state.value, "steps": list(self.steps),
                 "result": self.result, "error": self.error, "playbook_loaded": bool(self.playbook),
                 "pending_approval": self.pending_approval, "files_touched": self.snapshot.files_touched,
-                "steering_notes": list(self.steering_notes), "created_at": self.created_at, "updated_at": self.updated_at}
+                "steering_notes": list(self.steering_notes), "cancel_requested": self._cancel_flag,
+                "created_at": self.created_at, "updated_at": self.updated_at}
 
 def _emit(bus: Any, kind: str, step: str, detail: str, pct: Optional[int] = None, status: str = "working", meta: Optional[dict[str, Any]] = None) -> None:
     if bus is not None:
