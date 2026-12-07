@@ -118,6 +118,7 @@ class MissionRecord:
     _resume_decision: dict[str, Any] = field(default_factory=dict, repr=False)
     _cancel_flag: bool = field(default=False, repr=False)
     _approval_queue: Any = field(default=None, repr=False)
+    _state_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "state": self.state.value, "steps": list(self.steps),
@@ -224,11 +225,14 @@ class MissionRunner:
     def cancel(self, mission_id: str) -> bool:
         """Request cooperative cancellation; completion is reported by the worker."""
         rec = self.get_mission(mission_id)
-        if rec is None or rec._done_ev.is_set() or rec.state in TERMINAL_STATES:
+        if rec is None:
             return False
-        rec._cancel_flag = True
-        rec._resume_decision = {"approved": False, "cancelled": True}
-        rec.updated_at = time.time()
+        with rec._state_lock:
+            if rec._done_ev.is_set() or rec.state in TERMINAL_STATES:
+                return False
+            rec._cancel_flag = True
+            rec._resume_decision = {"approved": False, "cancelled": True}
+            rec.updated_at = time.time()
         # Wake approval/pause waits. Never signal _done_ev here: an in-flight
         # brain/tool call may still be mutating external state.
         rec._resume_ev.set()
@@ -243,7 +247,12 @@ class MissionRunner:
         return rec.snapshot.rollback()
 
     def _set_state(self, rec: MissionRecord, state: MissionState, bus: Any, detail: str = "", pct: Optional[int] = None) -> None:
-        rec.state, rec.updated_at = state, time.time()
+        with rec._state_lock:
+            # Resolve the cancel-vs-completion race atomically: whichever
+            # transition acquires the lock first determines the terminal state.
+            if rec._cancel_flag and state in TERMINAL_STATES and state != MissionState.CANCELLED:
+                state, detail = MissionState.CANCELLED, "Cancelled"
+            rec.state, rec.updated_at = state, time.time()
         st = "done" if state == MissionState.DONE else ("error" if state == MissionState.FAILED else "working")
         _emit(bus, "mission", state.value, detail or rec.goal, pct=pct, status=st, meta={"mission_id": rec.id})
 
