@@ -203,10 +203,17 @@ class MissionRunner:
 
     def pause_human(self, mission_id: str, reason: str = "Paused for human input") -> bool:
         rec = self.get_mission(mission_id)
-        if rec is None or rec.state in TERMINAL_STATES:
+        if rec is None:
             return False
-        rec._resume_ev.clear()
-        rec.state, rec.pending_approval, rec.updated_at = MissionState.PAUSED_HUMAN, {"reason": reason, "tier": 0, "click_only": False}, time.time()
+        with rec._state_lock:
+            if rec._done_ev.is_set() or rec.state in TERMINAL_STATES or rec._cancel_flag:
+                return False
+            rec._resume_ev.clear()
+            rec.state, rec.pending_approval, rec.updated_at = (
+                MissionState.PAUSED_HUMAN,
+                {"reason": reason, "tier": 0, "click_only": False},
+                time.time(),
+            )
         return True
 
     def resume(self, mission_id: str, approved: bool = True, source: str = "ui_click", note: str = "") -> bool:
@@ -379,6 +386,8 @@ class MissionRunner:
                     if isinstance(out, dict) and (out.get("needs_approval") or out.get("status") == "needs_approval"):
                         out, err_msg, pre = self._handle_approval(rec, t_name, t_args, out, approval_queue, bus, pct, tool_executor)
                         if rec._cancel_flag:
+                            for ps in pre:
+                                rec.snapshot.commit_if_changed(ps)
                             return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled during approval")
                         if isinstance(out, dict) and out.get("approval_expired"):
                             rec.error = str(out.get("error") or f"Approval expired for {t_name}")
