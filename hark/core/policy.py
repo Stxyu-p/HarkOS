@@ -291,6 +291,14 @@ def classify_shell_command(cmd: str) -> dict[str, Any]:
             "reason": "Empty command (fail-closed).",
         }
 
+    # Reject shell constructs that this lightweight classifier cannot parse safely.
+    if _has_unsupported_shell_syntax(raw):
+        return {
+            "tier": AutonomyTier.TIER_4_CLICK_ONLY,
+            "click_only": True,
+            "reason": "Tier 4 Click-Only: unsupported shell syntax or nested execution (fail-closed)",
+        }
+
     # Check download-and-execute pipelines across the whole command first.
     if re.search(r"\b(?:curl|wget|irm|invoke-webrequest|invoke-restmethod)\b.*\|\s*(?:sh|bash|pwsh|powershell|iex|invoke-expression)\b", raw, re.IGNORECASE):
         return {
