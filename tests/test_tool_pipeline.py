@@ -20,6 +20,59 @@ def test_every_server_tool_call_goes_through_the_pipeline(home, core, monkeypatc
     assert out == {"spied": "read_file"}
 
 
+def test_pipeline_auto_captures_redacted_and_deduplicated_errors(home, core, monkeypatch):
+    from dataclasses import replace
+
+    from hark.agent.evolve import EvolutionEngine
+
+    tools = core._tools()
+    spec = tools.REGISTRY.get("read_file")
+    monkeypatch.setitem(tools.REGISTRY._tools, "read_file", replace(
+        spec, handler=lambda args, ctx: {
+            "error": "Request failed: Authorization: Bearer very-secret-token api_key=AIza123456789012345678901234",
+            "code": "network_error",
+        },
+    ))
+    evo = EvolutionEngine(base_dir=home.path / ".hark-evolution-test")
+    monkeypatch.setattr(core, "get_evolution_engine", lambda: evo)
+    monkeypatch.setattr(core, "load_settings", lambda: {
+        **core.DEFAULT_SETTINGS, "file_tools": True, "evolution_auto_capture": True,
+    })
+
+    first = core.run_server_tool("read_file", {"path": "ordinary.txt", "query": "health"})
+    second = core.run_server_tool("read_file", {"path": "ordinary.txt", "query": "health"})
+
+    assert first["code"] == second["code"] == "network_error"
+    rows = evo.list_incidents(tool="read_file")
+    assert len(rows) == 1 and rows[0]["count"] == 2
+    assert "very-secret-token" not in rows[0]["error"]
+    assert "AIza123456789012345678901234" not in rows[0]["error"]
+    assert rows[0]["context"]["source"] == "tool_pipeline"
+    assert rows[0]["context"]["argument_keys"] == ["path", "query"]
+    assert "ordinary.txt" not in str(rows[0]["context"])
+
+
+def test_pipeline_auto_capture_respects_the_user_setting(home, core, monkeypatch):
+    from dataclasses import replace
+
+    from hark.agent.evolve import EvolutionEngine
+
+    tools = core._tools()
+    spec = tools.REGISTRY.get("read_file")
+    monkeypatch.setitem(tools.REGISTRY._tools, "read_file", replace(
+        spec, handler=lambda args, ctx: {"error": "temporary failure"},
+    ))
+    evo = EvolutionEngine(base_dir=home.path / ".hark-evolution-disabled")
+    monkeypatch.setattr(core, "get_evolution_engine", lambda: evo)
+    monkeypatch.setattr(core, "load_settings", lambda: {
+        **core.DEFAULT_SETTINGS, "file_tools": True, "evolution_auto_capture": False,
+    })
+
+    core.run_server_tool("read_file", {"path": "ordinary.txt"})
+
+    assert evo.list_incidents() == []
+
+
 def test_the_secret_guard_runs_before_the_handler(home, core, monkeypatch):
     root = home.path / "proj"
     root.mkdir()
