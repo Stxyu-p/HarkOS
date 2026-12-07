@@ -1403,9 +1403,11 @@ def capture_evolution_incident(
     if not bool(settings.get("evolution_auto_capture", True)):
         return None
 
+    supplied_keys = (args or {}).get("__argument_keys") if isinstance(args, dict) else None
+    argument_keys = supplied_keys if isinstance(supplied_keys, list) else list((args or {}).keys())
     metadata: dict[str, Any] = {
         "source": str(ctx.get("source") or "tool_pipeline")[:40],
-        "argument_keys": sorted(str(key)[:80] for key in (args or {}).keys())[:40],
+        "argument_keys": sorted(str(key)[:80] for key in argument_keys)[:40],
     }
     for key in ("mission_id", "step", "call_index"):
         value = ctx.get(key)
