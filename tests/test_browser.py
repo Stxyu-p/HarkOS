@@ -242,3 +242,12 @@ def test_browser_requires_a_fresh_snapshot_after_an_action():
     session.click(0)
     with pytest.raises(RuntimeError, match="Snapshot is stale"):
         session.click(0)
+
+
+def test_browser_click_tier_never_downgrades_below_tier_2(monkeypatch):
+    import hark_tools
+    from hark.tools import browser as web
+
+    monkeypatch.setattr(web.SESSION, "label_for_ref", lambda ref: "Publish" if ref == 0 else "Delete account")
+    assert hark_tools._browser_tier({"action": "click", "ref": 0}, {}) == 2
+    assert hark_tools._browser_tier({"action": "click", "ref": 1}, {}) >= 4

@@ -1976,7 +1976,7 @@ def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
             if not label or label.lower().startswith(("control ", "button ", "link ")):
                 return 2  # Unknown target: keep the conservative approval gate.
             from hark.core import policy as policy_mod
-            return int(policy_mod.classify_desktop_action("click", label)["tier"])
+            return max(2, int(policy_mod.classify_desktop_action("click", label)["tier"]))
         except Exception:
             return 2
     return 1
