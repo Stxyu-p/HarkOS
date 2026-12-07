@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import signal
 import subprocess
 import threading
 import time
@@ -152,17 +153,21 @@ class _McpStdioSession:
         self._reader = threading.Thread(target=self._read_stdout, name="hark-mcp-stdout", daemon=True)
         self._reader.start()
         init_id = 1
-        self._send({
-            "jsonrpc": "2.0", "id": init_id, "method": "initialize",
-            "params": {
-                "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                "clientInfo": {"name": "hark-standalone", "version": "1.0"},
-            },
-        })
-        self._wait_for_id(init_id, timeout)
-        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        self._initialized = True
-        self._next_id = 2
+        try:
+            self._send({
+                "jsonrpc": "2.0", "id": init_id, "method": "initialize",
+                "params": {
+                    "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                    "clientInfo": {"name": "hark-standalone", "version": "1.0"},
+                },
+            })
+            self._wait_for_id(init_id, timeout)
+            self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            self._initialized = True
+            self._next_id = 2
+        except Exception:
+            self.close()
+            raise
 
     def request(self, method: str, params: Optional[dict[str, Any]] = None,
                 timeout: float = 15.0) -> dict[str, Any]:
@@ -214,11 +219,23 @@ class _McpStdioSession:
             try:
                 proc.wait(timeout=0.5)
             except subprocess.TimeoutExpired:
-                proc.terminate()
+                try:
+                    if os.name != "nt":
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    else:
+                        proc.terminate()
+                except (OSError, ProcessLookupError):
+                    pass
                 try:
                     proc.wait(timeout=0.5)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    try:
+                        if os.name != "nt":
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        else:
+                            proc.kill()
+                    except (OSError, ProcessLookupError):
+                        pass
                     proc.wait(timeout=0.5)
         finally:
             for stream in (proc.stdout, proc.stdin):
