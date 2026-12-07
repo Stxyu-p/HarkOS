@@ -167,13 +167,14 @@ class _McpStdioSession:
     def request(self, method: str, params: Optional[dict[str, Any]] = None,
                 timeout: float = 15.0) -> dict[str, Any]:
         with self._lock:
+            deadline = time.monotonic() + max(0.0, timeout)
             try:
-                self._start(timeout)
+                self._start(max(0.0, deadline - time.monotonic()))
                 request_id = self._next_id
                 self._next_id += 1
                 self._send({"jsonrpc": "2.0", "id": request_id,
                             "method": method, "params": params or {}})
-                return self._wait_for_id(request_id, timeout)
+                return self._wait_for_id(request_id, max(0.0, deadline - time.monotonic()))
             except TimeoutError:
                 self.close()
                 raise
