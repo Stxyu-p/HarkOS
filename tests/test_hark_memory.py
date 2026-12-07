@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import hark_memory
 
@@ -21,7 +22,6 @@ class FakeCore:
         return self.runner(*args)
 
     def _home(self):
-        from pathlib import Path
         return Path("/nonexistent-hark-test-home")
 
     def _host(self):
@@ -128,4 +128,4 @@ def test_memcore_search_uses_explicit_store_binding(monkeypatch):
     assert hark_memory.memcore_search("query", project="p") == ["result"]
 
     call = next(call for call in core.calls if call and "search" in call)
-    assert call[:3] == ("--db", str(__import__("pathlib").Path("~/isolated/memory.db").expanduser()), "search")
+    assert call[:3] == ("--db", str(Path("~/isolated/memory.db").expanduser().resolve()), "search")
