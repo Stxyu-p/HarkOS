@@ -472,9 +472,11 @@ class MissionRunner:
         strike_limit: int = 3,
         journal_path: Optional[Path] = None,
         restore_on_init: bool = True,
+        incident_callback: Optional[Callable[[str, str, dict[str, Any], dict[str, Any]], Any]] = None,
     ) -> None:
         self._snapshot_root = Path(snapshot_root) if snapshot_root is not None else None
         self._strike_limit = max(2, int(strike_limit))
+        self._incident_callback = incident_callback
         self._lock, self._missions = threading.Lock(), {}
         if journal_path is None:
             journal_base = self._snapshot_root.parent if self._snapshot_root is not None else _default_hark_home()
@@ -485,6 +487,24 @@ class MissionRunner:
 
     def _persist(self, rec: MissionRecord) -> None:
         self._journal.save(rec)
+
+    def _notify_incident(
+        self, rec: MissionRecord, tool_name: str, error: str,
+        args: dict[str, Any], step_idx: int, call_idx: int,
+    ) -> None:
+        """Forward failed mission tool calls using metadata only; callback failures stay fail-open."""
+        if self._incident_callback is None:
+            return
+        context = {
+            "source": "mission_runner",
+            "mission_id": rec.id,
+            "step": int(step_idx),
+            "call_index": int(call_idx),
+        }
+        try:
+            self._incident_callback(tool_name, error, args, context)
+        except Exception:
+            pass
 
     def _begin_tool_invocation(
         self, rec: MissionRecord, tool_name: str, args: dict[str, Any],
@@ -867,6 +887,22 @@ class MissionRunner:
                     except Exception as exc:
                         out, err_msg = {"error": str(exc)}, str(exc)
                         tool_exception = True
+
+                    verification = out.get("verification") if isinstance(out, dict) else None
+                    verification_failed = isinstance(verification, dict) and verification.get("ok") is False
+                    returned_failure = isinstance(out, dict) and (
+                        bool(out.get("error")) or out.get("ok") is False
+                    )
+                    if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected"))):
+                        if tool_exception or returned_failure or verification_failed:
+                            incident_error = (
+                                err_msg
+                                or (str(out.get("error")) if isinstance(out, dict) and out.get("error") else "")
+                                or (str(verification.get("error")) if verification_failed and verification.get("error") else "")
+                                or ("postcondition verification failed" if verification_failed else "tool returned ok=False")
+                            )
+                            self._notify_incident(rec, t_name, incident_error, t_args, step_idx, call_idx)
+
                     if rec._cancel_flag:
                         if isinstance(out, dict) and (out.get("needs_approval") or out.get("status") == "needs_approval"):
                             self._set_tool_invocation_state(rec, invocation, "not_executed", output=out)
