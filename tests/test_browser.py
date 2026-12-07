@@ -240,5 +240,5 @@ def test_browser_requires_a_fresh_snapshot_after_an_action():
     session.page = Page()
     session.snapshot()
     session.click(0)
-    with pytest.raises(ValueError, match="Unknown or stale ref"):
+    with pytest.raises(RuntimeError, match="Snapshot is stale"):
         session.click(0)
