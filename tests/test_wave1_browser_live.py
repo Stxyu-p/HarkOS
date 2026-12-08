@@ -104,3 +104,112 @@ def test_bsk_cli_flags_and_validate_http_url_unified():
     drv.media_tab("search_in_tab", query="lofi", site="youtube")
     open_after = len([c for c in calls if len(c) > 1 and c[1] == "open"])
     assert open_after == open_before
+
+
+
+def test_bsk_switch_tab_reports_error_when_borrow_and_select_fail():
+    calls = []
+
+    def fake_run(argv, **_kw):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps([{"id": "42", "scope": "user", "title": "Target tab"}]),
+                "",
+            )
+        if "tab" in argv and "borrow" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "borrow denied")
+        if "tab" in argv and "select" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "select denied")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.switch_tab("Target tab")
+
+    assert "error" in result and "select denied" in result["error"]
+    assert drv._active_tab_id is None
+    assert any("borrow" in call for call in calls)
+    assert any("select" in call for call in calls)
+
+
+def test_bsk_switch_tab_falls_back_to_select_after_borrow_failure():
+    def fake_run(argv, **_kw):
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps([{"id": "42", "scope": "user", "title": "Target tab"}]),
+                "",
+            )
+        if "tab" in argv and "borrow" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "borrow unavailable")
+        if "tab" in argv and "select" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.switch_tab("Target tab")
+
+    assert result == {"status": "switched", "driver": "bsk", "tab_id": "42"}
+    assert drv._active_tab_id == "42"
+
+
+def test_bsk_agent_tab_select_failure_is_not_reported_as_switched():
+    calls = []
+
+    def fake_run(argv, **_kw):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps([{"id": "agent-7", "scope": "agent", "title": "Agent tab"}]),
+                "",
+            )
+        if "tab" in argv and "select" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "agent select denied")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.switch_tab("Agent tab")
+
+    assert "error" in result and "agent select denied" in result["error"]
+    assert drv._active_tab_id is None
+    assert not any("borrow" in call for call in calls)
+
+
+def test_bsk_media_tab_stops_when_tab_selection_fails():
+    calls = []
+
+    def fake_run(argv, **_kw):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps([{
+                    "id": "media-1",
+                    "scope": "user",
+                    "title": "Lo-fi - YouTube",
+                    "url": "https://www.youtube.com/watch?v=abc",
+                }]),
+                "",
+            )
+        if "tab" in argv and "borrow" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "borrow denied")
+        if "tab" in argv and "select" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "select denied")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.media_tab("pause", site="youtube")
+
+    assert "error" in result and "select denied" in result["error"]
+    assert not any("evaluate" in call for call in calls)
+    assert drv._active_tab_id is None
