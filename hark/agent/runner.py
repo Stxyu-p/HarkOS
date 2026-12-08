@@ -36,6 +36,8 @@ TERMINAL_STATES = frozenset({
     MissionState.DONE, MissionState.FAILED, MissionState.CANCELLED, MissionState.INTERRUPTED,
 })
 _PATH_KEYS = ("path", "file_path", "target_file", "filename", "filepath")
+# These mutate without a path argument, so a snapshot cannot cover them.
+_UNCOVERED_TOOLS = frozenset({"shell", "act", "browser", "mission"})
 
 
 def _sha256(data: bytes) -> str:
@@ -792,6 +794,17 @@ class MissionRunner:
         if not rec._done_ev.is_set():
             return {"ok": False, "error": "Mission is still running; wait for worker completion before rollback"}
         result = rec.snapshot.rollback()
+        # A step that mutates outside a path argument (shell, act, browser) leaves no pre-state,
+        # so a green OK here would claim a revert nobody can prove.
+        uncovered = sorted({
+            str(step.get("tool") or "") for step in rec.steps
+            if str(step.get("tool") or "") in _UNCOVERED_TOOLS
+            and not any(p in (step.get("args") or {}) for p in _PATH_KEYS)
+        })
+        if uncovered:
+            result = {**result, "uncovered": uncovered,
+                      "warning": ("These tools may have changed files or apps without a snapshot: "
+                                  + ", ".join(uncovered) + ". Verify by hand before trusting this rollback.")}
         if result.get("ok"):
             rec.updated_at = time.time()
             self._persist(rec)

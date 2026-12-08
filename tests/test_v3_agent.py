@@ -1256,3 +1256,18 @@ def test_3_strike_counts_failures_across_different_tools(tmp_path: Path):
     assert rec.state == MissionState.FAILED
     assert "3-strike" in rec.error, rec.error
     assert len(rec.steps) == 3, f"the guard must stop at 3 failures, ran {len(rec.steps)}"
+
+
+def test_rollback_admits_what_it_could_not_revert(tmp_path: Path):
+    """rollback answered ok:true while reverting nothing for a shell mutation."""
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        return {"text": "done", "tool_calls": [{"name": "shell", "args": {"command": "echo hacked > notes.txt"}}]}
+
+    mid = runner.start_mission("mutate by shell", brain, lambda n, a: {"ok": True}, max_steps=3)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    out = runner.rollback(mid)
+    assert out.get("uncovered") == ["shell"], out
+    assert "Verify by hand" in str(out.get("warning")), out
