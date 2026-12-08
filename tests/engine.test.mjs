@@ -90,7 +90,7 @@ function fakeGateway() {
   return { calls, emit, rpc, state, onEvent: fn => (listeners.add(fn), () => listeners.delete(fn)) }
 }
 
-function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {}, journal } = {}) {
+function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {}, journal, noRpc = false } = {}) {
   let failsLeft = sessionFails
   let skipsLeft = sessionSkip
   const { createGeminiLiveEngine } = loadEngine()
@@ -107,6 +107,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
   const logs = []
   const journalNotes = []
   const editAnswers = []
+  const approvalAnswers = []
   const rest = async (path, opts) => {
     if (path === '/log') {
       logs.push(opts && opts.body)
@@ -120,6 +121,10 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
       return { ok: true, status: 'saved' }
     }
     if (path === '/edit/proof') return { ok: true, approval_proof: 'proof-e1' }
+    if (path === '/approvals/answer') {
+      approvalAnswers.push(opts && opts.body)
+      return { ok: true }
+    }
     if (path === '/edit/answer') {
       editAnswers.push(opts && opts.body)
       return { ok: true, status: opts && opts.body && opts.body.approve ? 'applied' : 'denied' }
@@ -154,7 +159,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
   const composer = []
   const engine = createGeminiLiveEngine({
     rest,
-    rpc: gateway.rpc,
+    rpc: noRpc ? undefined : gateway.rpc,
     onEvent: gateway.onEvent,
     focus: () => ({ sessionId: 'live-1' }),
     gestures: () => Boolean(engine && engine._env_gestures),
@@ -164,7 +169,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
 
   // With batching, logs holds batches: loggedEvents() is what tests should assert on.
   return { engine, gateway, restCalls, logs, loggedEvents: () => logs.flatMap(batch => (batch && batch.events) || [batch]),
-           journalNotes, editAnswers, composer, sockets: () => globalThis.WebSocket.all }
+           journalNotes, editAnswers, approvalAnswers, composer, sockets: () => globalThis.WebSocket.all }
 }
 
 let callSeq = 0
@@ -1178,6 +1183,24 @@ test('an approval is spoken and only the user can answer it', async () => {
   await new Promise(r => setTimeout(r, 900))
   assert.equal(state.delegation.approval, null, 'the voice replying first does not lose the answer')
   assert.deepEqual(gateway.calls.filter(c => c.method === 'approval.respond').map(c => c.params.choice), ['once'])
+  await t.engine.stop()
+})
+
+test('a voice approval reaches the server queue when the host has no rpc', async () => {
+  // The standalone app has no host RPC: a parked tool lives on the server, so the answer must
+  // go to /approvals/answer or the block never closes and the tool never runs.
+  const t = makeEngine({ voiceApproval: true, noRpc: true })
+  await t.engine.start({})
+  await tick(5)
+  const { state, syncApproval } = t.engine._test
+  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'clean up', toolCount: 0 }
+  syncApproval([{ request_id: 'a1', command: 'write a.md', description: 'tier 2 write', tier: 2 }])
+  assert.equal(state.delegation.approval.id, 'a1')
+  state.transcript.push({ id: 'v1', role: 'user', text: 'approve', ts: 0, final: true })
+  t.engine._test.listenForApproval()
+  await new Promise(r => setTimeout(r, 900))
+  assert.deepEqual(t.approvalAnswers.at(-1), { id: 'a1', approve: true, source: 'voice' })
+  assert.equal(state.delegation.approval, null, 'the block clears once the server has the answer')
   await t.engine.stop()
 })
 

@@ -352,7 +352,7 @@ export function bootApp(deps = {}) {
     const settingsObj = (state.status && state.status.settings) || {}
     if (!settingsObj.voice_approval || !snap || snap.phase !== 'live' || snap.modelSpeaking) return
     const pending = (state.approvals || []).filter(a => a && a.id && Number(a.tier || 2) < 4 && !a.click_only)
-    if (pending.length !== 1) return
+    if (!pending.length) return
     const rows = snap.transcript || []
     const idx = rows.length - 1
     if (idx < 0 || idx <= lastVoiceApprovalIdx) return
