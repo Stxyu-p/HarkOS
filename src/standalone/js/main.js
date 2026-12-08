@@ -575,6 +575,14 @@ export function bootApp(deps = {}) {
     state.orbSkin = localStorage.getItem(SKIN_KEY) || 'obsidian-mist'
   } catch { applyTheme('dark') }
 
+  // Sampled once at boot, so shrinking the window left the drawer as a click-blocking scrim.
+  let narrowNow = window.innerWidth <= 1120
+  window.addEventListener('resize', () => {
+    const narrow = window.innerWidth <= 1120
+    if (narrow && !narrowNow) applyFocusMode(true, false)
+    narrowNow = narrow
+  })
+
   if (urlMode === 'dictate' || urlMode === 'assistant') {
     setAppMode(urlMode, { persist: false, silent: true })
   }
