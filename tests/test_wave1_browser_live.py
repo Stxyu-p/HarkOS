@@ -633,7 +633,7 @@ def test_bsk_open_recovers_once_from_a_stale_session():
     assert "--session" not in calls[1]
 
 
-def test_bsk_click_timeout_consumes_snapshot_ref():
+def test_bsk_click_timeout_consumes_snapshot_ref_and_marks_action_unsafe_to_retry():
     calls = []
     def fake_run(argv, **_kwargs):
         if "snapshot" in argv:
@@ -648,8 +648,32 @@ def test_bsk_click_timeout_consumes_snapshot_ref():
     first = drv.click(1)
     second = drv.click(1)
     assert "timed out" in first.get("error", "").lower()
+    assert first.get("code") == "browser_action_outcome_unknown"
+    assert first.get("outcome") == "unknown"
+    assert first.get("retry_safe") is False
+    assert first.get("retryable") is False
+    assert first.get("recovery_action") == "snapshot_and_inspect"
     assert "fresh snapshot" in second.get("error", "").lower()
     assert len(calls) == 1
+
+
+def test_bsk_fill_timeout_marks_action_unsafe_to_retry():
+    def fake_run(argv, **_kwargs):
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Search"}]}', "")
+        if "fill" in argv:
+            raise subprocess.TimeoutExpired(argv, timeout=10.0)
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    result = drv.fill(1, "query")
+
+    assert result.get("code") == "browser_action_outcome_unknown"
+    assert result.get("outcome") == "unknown"
+    assert result.get("retry_safe") is False
+    assert result.get("retryable") is False
+    assert result.get("recovery_action") == "snapshot_and_inspect"
 
 
 def test_bsk_media_tab_requires_an_exact_allowed_host():

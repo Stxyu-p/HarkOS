@@ -97,6 +97,25 @@ def _is_stale_session_failure(data: Any, message: str = "") -> bool:
     return "session_window_closed" in lowered or ("session" in lowered and "has ended" in lowered)
 
 
+def _ambiguous_action_timeout(action: str, message: str) -> Optional[dict[str, Any]]:
+    """Describe a timed-out UI action whose side effect may already have landed."""
+    if "timed out" not in str(message or "").casefold():
+        return None
+    return {
+        "error": message,
+        "code": "browser_action_outcome_unknown",
+        "action": action,
+        "outcome": "unknown",
+        "retry_safe": False,
+        "retryable": False,
+        "recovery_action": "snapshot_and_inspect",
+        "recovery_hint": (
+            "The action may have completed before the timeout. Take a fresh snapshot and inspect "
+            "the current page state; do not repeat the action automatically."
+        ),
+    }
+
+
 def _parse_json_output(raw: str) -> Any:
     text = str(raw or "").strip()
     if not text:
@@ -572,7 +591,7 @@ class BskLiveDriver:
             message = err or (proc.stderr.strip() if proc else "bsk click failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
-            return expired or {"error": message}
+            return expired or _ambiguous_action_timeout("click", message) or {"error": message}
         data = _parse_json_output(proc.stdout)
         response_error = _bsk_response_error(data)
         if response_error:
@@ -610,7 +629,7 @@ class BskLiveDriver:
             message = err or (proc.stderr.strip() if proc else "bsk fill failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
-            return expired or {"error": message}
+            return expired or _ambiguous_action_timeout("fill", message) or {"error": message}
         data = _parse_json_output(proc.stdout)
         response_error = _bsk_response_error(data)
         if response_error:
