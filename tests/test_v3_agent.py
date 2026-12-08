@@ -621,6 +621,14 @@ def test_paste_at_cursor_preserves_clipboard_and_terminal_shortcut():
     assert cb.get_text() == "keep-my-clipboard"
 
 
+def test_paste_at_cursor_can_keep_the_dictated_text_on_the_clipboard():
+    cb = FakeClipboard(initial="old-clip")
+    res = paste_at_cursor("dictated", active_window="Notepad", delay_ms=0,
+                          clipboard=cb, sender=lambda _c: None, restore=False)
+    assert res["clipboard_restored"] is False
+    assert cb.get_text() == "dictated"
+
+
 def test_dictate_engine_modes_dictionary_rewrite_and_history(tmp_path: Path):
     cb = FakeClipboard(initial="saved-user-clip")
     combos: list[tuple[int, ...]] = []

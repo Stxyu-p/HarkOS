@@ -12,6 +12,24 @@ def test_tts_voice_selection_picks_thai_or_english(core):
     assert tts._pick_edge_voice("hello", "custom-voice") == "custom-voice"
 
 
+def test_the_chosen_tts_voice_reaches_the_speaker(home, core, monkeypatch):
+    """tts_voice is a real setting: 'auto' means language pick, anything else is passed through."""
+    tts = core._tts()
+    heard: list[str] = []
+    monkeypatch.setattr(tts.SPEAKER, "speak",
+                        lambda text, **kw: (heard.append(kw.get("voice", "")),
+                                            {"status": "speaking_local", "engine": "windows-sapi"})[1])
+    root = home.path / "novels"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "a.txt").write_text("hello there", encoding="utf-8")
+
+    for chosen, expected in (("auto", ""), ("en-US-GuyNeural", "en-US-GuyNeural")):
+        monkeypatch.setattr(core, "load_settings", lambda c=chosen: {
+            **core.DEFAULT_SETTINGS, "tts_voice": c, "project_root": str(root)})
+        core.run_server_tool("read_aloud", {"source": "a.txt", "speak": "local"})
+        assert heard[-1] == expected
+
+
 def test_read_aloud_local_tts_offload_and_stop(home, core, monkeypatch):
     tts = core._tts()
     spoken: list[str] = []

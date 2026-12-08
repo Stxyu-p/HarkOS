@@ -1072,6 +1072,7 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
                         duration_ms=dur_ms,
                         already_translated=bool(live_res.get("translated")),
                         source_text=str(live_res.get("source_text") or ""),
+                        restore_clipboard=bool(core.load_settings().get("dictate_restore_clipboard", True)),
                     )
                 elif live_res.get("pcm_bytes"):
                     try:
@@ -1151,7 +1152,8 @@ def _transcribe_dictate_sync(core: Any, body: dict[str, Any]) -> dict[str, Any]:
     audio_b64 = str(body.get("audio_b64") or "").strip()
 
     if raw_text is not None and str(raw_text).strip():
-        entry = eng.process_text(str(raw_text), mode=mode, active_window=active_win, auto_paste=auto_paste)
+        entry = eng.process_text(str(raw_text), mode=mode, active_window=active_win, auto_paste=auto_paste,
+                                 restore_clipboard=bool(core.load_settings().get("dictate_restore_clipboard", True)))
         return {"ok": True, "entry": entry, "text": entry["final_text"]}
     if not audio_b64:
         raise ValueError("audio_b64 or text is required")

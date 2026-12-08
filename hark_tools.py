@@ -101,6 +101,15 @@ def _core() -> Any:
     return sys.modules.get("hermes_hark_core") or sys.modules.get("hark_core")
 
 
+def _local_tts_voice() -> str:
+    """The chosen local TTS voice, or "" for language auto-pick."""
+    core = _core()
+    if core is None:
+        return ""
+    voice = str(core.load_settings().get("tts_voice") or "auto").strip()
+    return "" if voice in ("", "auto") else voice
+
+
 def register_core_tools(core: Any) -> None:
     """Register the built-in server tools (memory, system, shell, project files) once."""
     global _CORE_TOOLS_REGISTERED
@@ -954,7 +963,7 @@ def read_aloud(
         if source.lower() != "clipboard":
             _save_bookmark(source, title, start_idx, len(chunks), chunk_chars)
         if speak == "local":
-            tts_res = _core()._tts().SPEAKER.speak(chunks[start_idx])
+            tts_res = _core()._tts().SPEAKER.speak(chunks[start_idx], voice=_local_tts_voice())
             if "error" in tts_res:
                 return tts_res
             return {
@@ -1044,7 +1053,7 @@ def read_aloud(
     if src_name.lower() != "clipboard":
         _save_bookmark(src_name, title, idx, total, c_size)
     if speak == "local":
-        tts_res = _core()._tts().SPEAKER.speak(text)
+        tts_res = _core()._tts().SPEAKER.speak(text, voice=_local_tts_voice())
         if "error" in tts_res:
             return tts_res
         return {
@@ -1199,7 +1208,7 @@ def _notify_timer(label: str, seconds: float = 0) -> dict[str, Any]:
         pass
     try:
         # A reminder must never wait out the full reading retry budget.
-        tts_res = _core()._tts().SPEAKER.speak(spoken, attempts=1, timeout=8)
+        tts_res = _core()._tts().SPEAKER.speak(spoken, voice=_local_tts_voice(), attempts=1, timeout=8)
     except Exception as exc:
         tts_res = {"error": f"{type(exc).__name__}: {exc}"}
     if "error" in tts_res:
@@ -2383,63 +2392,6 @@ def v3_mission(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
     return {"error": "mission action must be start, status, steer, cancel, or rollback."}
 
 
-def v3_evolve(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Canonical v3 self-evolution tool: log_issue, learn_term, status, propose_fix."""
-    core = _core()
-    if core is None:
-        return {"error": "core unavailable"}
-    evo = core.get_evolution_engine()
-    action = str(args.get("action") or "status").strip().lower()
-    if action == "log_issue":
-        entry = evo.log_incident(
-            tool=str(args.get("tool") or "unknown"),
-            error=str(args.get("error") or args.get("detail") or ""),
-            context=args.get("context") or "",
-        )
-        return {"status": "logged", "incident": entry}
-    if action == "learn_term":
-        spoken = str(args.get("spoken") or "").strip()
-        canonical = str(args.get("canonical") or args.get("target") or "").strip()
-        # Model-supplied tool calls are observations, not proof of a user correction.
-        # Only repeated corroborating observations may promote a mapping.
-        explicit = False
-        if str(args.get("kind") or "term").strip().lower() == "alias":
-            return evo.learn_alias(spoken, canonical, explicit_fix=explicit)
-        return evo.learn_dictionary_term(spoken, canonical, explicit_fix=explicit)
-    if action == "status":
-        return {
-            "status": "ok",
-            "incidents": evo.list_incidents(limit=20),
-            "ledger": evo.ledger_entries(limit=30),
-            "dictionary": evo.load_dictionary(),
-        }
-    if action == "propose_fix":
-        target_file = str(args.get("target_file") or "").strip()
-        old_text = str(args.get("old_text") or "")
-        new_text = str(args.get("new_text") or "")
-        test_cmd = args.get("test_cmd") or "pytest"
-        if not target_file or not old_text:
-            return {"error": "target_file and old_text are required for propose_fix."}
-        try:
-            rec = evo.propose_code_patch(
-                incident_id=str(args.get("incident_id") or ""),
-                target_file=target_file,
-                old_text=old_text,
-                new_text=new_text,
-                test_cmd=test_cmd,
-                approval_queue=core.APPROVAL_QUEUE,
-                cwd=Path(core.__file__).resolve().parent,
-            )
-            if rec.get("approval_id"):
-                qitem = core.APPROVAL_QUEUE.get(rec["approval_id"])
-                if qitem is not None:
-                    _emit_progress("approval", "proposed", qitem.summary, status="waiting", meta=qitem.to_dict())
-            return rec
-        except Exception as exc:
-            return {"error": str(exc)}
-    return {"error": "evolve action must be log_issue, learn_term, status, or propose_fix."}
-
-
 def _parse_forge_params(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return dict(raw)
@@ -2979,21 +2931,6 @@ def _register_builtin_desktop_tools() -> None:
         required=("action",),
         tier=_forge_tier,
         handler=v3_forge,
-    ))
-    REGISTRY.register(ToolSpec(
-        name="evolve",
-        label="Self-evolution",
-        setting="desktop_tools",
-        default_enabled=True,
-        catalog_visible=False,
-        description="Internal self-evolution tool.",
-        properties={
-            "action": {**_S, "enum": ["log_issue", "learn_term", "status", "propose_fix"]},
-            "tool": {**_S}, "error": {**_S}, "spoken": {**_S}, "canonical": {**_S},
-            "incident_id": {**_S}, "target_file": {**_S}, "old_text": {**_S}, "new_text": {**_S},
-        },
-        required=("action",),
-        handler=v3_evolve,
     ))
 
 

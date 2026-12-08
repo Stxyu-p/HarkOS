@@ -168,7 +168,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "brain_api_key_env": "",
     "fs_access_mode": "user_home",
     "orb_skin": "obsidian-mist",
-    "auto_vision": True,
     "vision_crop": "window",
     "trinity_memcore": True,
     "trinity_skill_proof": True,

@@ -416,7 +416,6 @@ export function createSettingsView(ctx) {
       toggleRow('file_tools', 'Read & Search Files', 'Enable fs_list, fs_find, fs_read (.docx/.pdf), fs_grep.', s.file_tools !== false) +
       toggleRow('file_edits', 'Propose Guarded File Edits', 'Creates .bak snapshots before modifying files.', s.file_edits !== false) +
       toggleRow('screen_look', 'Smart Lazy Vision', 'Capture compressed screen context when needed.', s.screen_look === true) +
-      toggleRow('auto_vision', 'Auto-Glance Vision', 'Automatically glance at active window on visual questions.', s.auto_vision !== false) +
       selectRow('vision_crop', 'Default Vision Crop', 'Choose focused window, 800×600 cursor region, or full desktop.', s.vision_crop || 'window', [
         { id: 'window', label: 'Active Window' },
         { id: 'cursor', label: 'Around Cursor (800×600)' },

@@ -540,7 +540,7 @@ def test_every_writable_setting_has_a_field_on_the_screen(home, core):
     elsewhere = {
         "model", "voice", "persona", "custom_instructions", "custom_personas",
         "brain_mode", "brain_base_url", "brain_model", "brain_api_key", "brain_api_key_env",
-        "fs_access_mode", "orb_skin", "auto_vision", "vision_crop",
+        "fs_access_mode", "orb_skin", "vision_crop",
         "trinity_memcore", "trinity_skill_proof", "trinity_trimtok",
         "persona_warmth", "persona_pushback", "persona_verbosity", "persona_playfulness",
         "user_name", "agent_name", "primary_language", "ui_language",
