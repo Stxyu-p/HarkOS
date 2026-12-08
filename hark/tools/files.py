@@ -131,6 +131,12 @@ def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
 
 
 _TOKEN_SPLIT_RE = re.compile(r"[\s_\-./\\]+")
+# hark's own edit backups would otherwise drown a search for the real file.
+_BACKUP_RE = re.compile(r"\.(?:bak|redo)-\d+")
+
+
+def _is_backup(name: str) -> bool:
+    return bool(_BACKUP_RE.search(str(name or "")))
 
 
 def _norm(text: str) -> str:
@@ -190,6 +196,8 @@ def fs_find(pattern: str, root: str = "", limit: int = 40,
             if scanned > 20000:
                 capped = True
                 break
+            if _is_backup(fn):
+                continue
             low, rel = fn.lower(), fp.relative_to(base).as_posix()
             names.append(fn)
             if content and len(candidates) < 400:
@@ -327,7 +335,8 @@ def fs_grep(pattern: str, root: str = "", glob: str = "*", ignore_case: bool = T
         for dp, dirs, fns in os.walk(base):
             cur = Path(dp)
             dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_DIRS and not is_secret_path(cur / d)]
-            files.extend(cur / fn for fn in sorted(fns) if not (cur / fn).is_symlink() and not is_secret_path(cur / fn) and fnmatch.fnmatch(fn, glob))
+            files.extend(cur / fn for fn in sorted(fns) if not (cur / fn).is_symlink()
+                         and not is_secret_path(cur / fn) and not _is_backup(fn) and fnmatch.fnmatch(fn, glob))
     for fp in files:
         try:
             if fp.stat().st_size > _FILE_MAX_BYTES or b"\x00" in (raw := fp.read_bytes())[:2048]:

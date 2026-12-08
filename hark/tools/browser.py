@@ -221,11 +221,22 @@ class BrowserSession:
         self._clear_snapshot()
         try:
             handle.fill(str(text), timeout=timeout_ms)
-            value_observed = hasattr(handle, "input_value")
-            value = handle.input_value(timeout=2000) if value_observed else ""
         except Exception as exc:
             self._clear_snapshot()
             raise BrowserActionOutcomeUnknown("fill", str(exc), target=index) from exc
+        # A contenteditable div has no input_value(): the fill already succeeded, so a failed
+        # read-back must not turn it into "unknown" and invite a duplicate.
+        value, value_observed = "", False
+        try:
+            if hasattr(handle, "input_value"):
+                value = str(handle.input_value(timeout=2000) or "")
+                value_observed = True
+        except Exception:
+            try:
+                value = str(handle.evaluate("el => el.value ?? el.innerText ?? ''") or "")
+                value_observed = True
+            except Exception:
+                value, value_observed = "", False
         self._clear_snapshot()
         value_matches = value_observed and value == str(text)
         return action_completed_result(

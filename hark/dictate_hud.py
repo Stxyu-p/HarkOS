@@ -25,7 +25,8 @@ CHROMA_KEY = "#010203"
 HUD_WIDTH = 460
 HUD_HEIGHT = 104
 HUD_RADIUS = 18
-HUD_BOTTOM_MARGIN = 64
+HUD_BOTTOM_MARGIN = 190
+HUD_RIGHT_MARGIN = 24
 
 _DONE_TTL_SEC = 4.2
 _ERROR_TTL_SEC = 4.8
@@ -286,7 +287,8 @@ class DictateHUD:
                 except Exception:
                     pass
             sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-            win_x = max(12, (sw - HUD_WIDTH) // 2)
+            # Bottom-right, clear of the app's centred dock (the HUD used to sit on top of it).
+            win_x = max(12, sw - HUD_WIDTH - HUD_RIGHT_MARGIN)
             win_y = max(12, sh - HUD_HEIGHT - HUD_BOTTOM_MARGIN)
             root.geometry(f"{HUD_WIDTH}x{HUD_HEIGHT}+{win_x}+{win_y}")
             root.withdraw()
