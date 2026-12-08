@@ -647,6 +647,8 @@ def test_bsk_click_timeout_consumes_snapshot_ref_and_marks_action_unsafe_to_retr
     drv.snapshot()
     first = drv.click(1)
     second = drv.click(1)
+    click_call = next(call for call in calls if "click" in call)
+    assert "--expect" not in click_call  # name alone is not exact observed text
     assert "timed out" in first.get("error", "").lower()
     assert first.get("code") == "browser_action_outcome_unknown"
     assert first.get("outcome") == "unknown"
@@ -689,3 +691,89 @@ def test_bsk_media_tab_requires_an_exact_allowed_host():
     assert drv._find_media_tab(site="youtube") is None
     assert drv._find_media_tab(site="spotify") is None
     assert drv._find_media_tab(site="auto") == tabs[0]
+
+
+def test_bsk_click_success_distinguishes_command_ack_from_effect_confirmation():
+    def fake_run(argv, **_kwargs):
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Open details"}]}', "")
+        if "click" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    result = drv.click(1)
+
+    assert result["status"] == "clicked"
+    assert result["outcome"] == "command_completed_unverified"
+    assert result["retry_safe"] is False
+    assert result["retryable"] is False
+    assert result["recovery_action"] == "snapshot_and_inspect"
+    assert result["verification"] == {
+        "command_completed": True,
+        "reported_ok": True,
+        "effect_confirmed": False,
+        "verification_level": "command_acknowledged",
+    }
+
+
+def test_bsk_fill_success_distinguishes_command_ack_from_effect_confirmation():
+    def fake_run(argv, **_kwargs):
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Search"}]}', "")
+        if "fill" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    result = drv.fill(1, "query")
+
+    assert result["outcome"] == "command_completed_unverified"
+    assert result["verification"]["command_completed"] is True
+    assert result["verification"]["reported_ok"] is True
+    assert result["verification"]["effect_confirmed"] is False
+    assert result["retry_safe"] is False
+
+
+def test_bsk_click_pins_observed_target_text_as_precondition():
+    calls = []
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"nodes": [
+                {"ref": "@e4", "name": "Open details", "text": "Open details"},
+            ]}), "")
+        if "click" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    drv.click(4)
+
+    click_cmd = next(call for call in calls if "click" in call)
+    assert "--expect" in click_cmd
+    expected = json.loads(click_cmd[click_cmd.index("--expect") + 1])
+    assert expected == [{"target": "@e4", "field": "text", "equals": "Open details"}]
+
+
+def test_bsk_click_skips_oversized_text_precondition():
+    calls = []
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"nodes": [
+                {"ref": "@e2", "name": "Long content", "text": "x" * 257},
+            ]}), "")
+        if "click" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    drv.click(2)
+
+    click_cmd = next(call for call in calls if "click" in call)
+    assert "--expect" not in click_cmd

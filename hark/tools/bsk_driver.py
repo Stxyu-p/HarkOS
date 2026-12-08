@@ -28,6 +28,7 @@ _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
 
 _BSK_BORROW_CONFIRMATION_TIMEOUT = "60s"
 _BSK_BORROW_PROCESS_TIMEOUT_S = 85.0
+_MAX_EXPECTED_TEXT_CHARS = 256
 
 
 def normalize_http_url(raw: str) -> tuple[Optional[str], Optional[str]]:
@@ -116,6 +117,25 @@ def _ambiguous_action_timeout(action: str, message: str) -> Optional[dict[str, A
     }
 
 
+def _completed_action_result(action: str, target: str, data: Any) -> dict[str, Any]:
+    """Separate a successful CLI acknowledgement from proof of the page-level effect."""
+    return {
+        "status": "clicked" if action == "click" else "filled",
+        "driver": "bsk",
+        "ref": target,
+        "outcome": "command_completed_unverified",
+        "retry_safe": False,
+        "retryable": False,
+        "recovery_action": "snapshot_and_inspect",
+        "verification": {
+            "command_completed": True,
+            "reported_ok": data.get("ok") if isinstance(data, dict) else None,
+            "effect_confirmed": False,
+            "verification_level": "command_acknowledged",
+        },
+    }
+
+
 def _parse_json_output(raw: str) -> Any:
     text = str(raw or "").strip()
     if not text:
@@ -164,6 +184,7 @@ class BskLiveDriver:
         self._active_tab_id: Optional[str] = None
         self._active_tab_url: str = ""
         self._ref_labels: dict[int, str] = {}
+        self._ref_texts: dict[int, str] = {}
         self._snapshot_refs: set[int] = set()
 
     def _clear_session_state(self) -> None:
@@ -173,6 +194,7 @@ class BskLiveDriver:
             self._active_tab_id = None
             self._active_tab_url = ""
             self._ref_labels.clear()
+            self._ref_texts.clear()
             self._snapshot_refs.clear()
 
     def _session_expired_result(self, data: Any = None, message: str = "") -> Optional[dict[str, Any]]:
@@ -406,6 +428,7 @@ class BskLiveDriver:
         with self._lock:
             self._active_tab_url = str(matched_tab.get("url") or "").strip()
             self._ref_labels = {}
+            self._ref_texts = {}
             self._snapshot_refs = set()
         return {"status": "switched", "driver": "bsk", "tab_id": resolved}
 
@@ -417,6 +440,7 @@ class BskLiveDriver:
         with self._lock:
             session_id = self._session_id
             self._ref_labels.clear()
+            self._ref_texts.clear()
             self._snapshot_refs.clear()
 
         def run_open(active_session: Optional[str]):
@@ -503,6 +527,7 @@ class BskLiveDriver:
             return expired or {"error": response_error, "data": data}
         with self._lock:
             self._ref_labels.clear()
+            self._ref_texts.clear()
             self._snapshot_refs.clear()
         return {"status": "scrolled", "driver": "bsk", "direction": d}
 
@@ -514,6 +539,7 @@ class BskLiveDriver:
             return {"error": "snapshot limit must be an integer between 1 and 80."}
         with self._lock:
             self._ref_labels.clear()
+            self._ref_texts.clear()
             self._snapshot_refs.clear()
         proc, err = self._exec(["snapshot", *self._session_flags(), "--json"], timeout=12.0)
         if err or proc is None or proc.returncode != 0:
@@ -546,6 +572,7 @@ class BskLiveDriver:
             url = ""
             total = 0
         labels: dict[int, str] = {}
+        texts: dict[int, str] = {}
         refs: set[int] = set()
         for node in nodes:
             if not isinstance(node, dict):
@@ -558,9 +585,17 @@ class BskLiveDriver:
             lbl = str(node.get("name") or node.get("label") or node.get("text") or "").strip()
             if lbl:
                 labels[ref_id] = lbl[:160]
+            observed_text = node.get("text")
+            if (
+                isinstance(observed_text, str)
+                and observed_text.strip()
+                and len(observed_text) <= _MAX_EXPECTED_TEXT_CHARS
+            ):
+                texts[ref_id] = observed_text
         with self._lock:
             self._snapshot_refs = refs
             self._ref_labels = labels
+            self._ref_texts = texts
             if url:
                 self._active_tab_url = url
         return {
@@ -582,11 +617,18 @@ class BskLiveDriver:
             if ref_id not in self._snapshot_refs:
                 return {"error": "Unknown or stale ref; take a fresh snapshot before acting."}
         target = f"@e{ref_id}"
-        # Consume before dispatch: a CLI timeout may occur after the browser action landed.
+        # Preserve only the exact observed text as a precondition; never infer it from the label.
         with self._lock:
+            expected_text = self._ref_texts.get(ref_id)
             self._snapshot_refs.clear()
             self._ref_labels.clear()
-        proc, err = self._exec(["click", *self._session_flags(), target, "--json"], timeout=10.0)
+            self._ref_texts.clear()
+        cmd = ["click", *self._session_flags(), target]
+        if expected_text is not None:
+            expected = [{"target": target, "field": "text", "equals": expected_text}]
+            cmd.extend(["--expect", json.dumps(expected, ensure_ascii=False)])
+        cmd.append("--json")
+        proc, err = self._exec(cmd, timeout=10.0)
         if err or proc is None or proc.returncode != 0:
             message = err or (proc.stderr.strip() if proc else "bsk click failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
@@ -602,10 +644,7 @@ class BskLiveDriver:
             self._ref_labels.clear()
             if isinstance(data, dict) and (data.get("url") or data.get("current_url")):
                 self._active_tab_url = str(data.get("url") or data.get("current_url"))
-        return {
-            "status": "clicked", "driver": "bsk", "ref": target,
-            "verification": {"command_completed": True, "reported_ok": data.get("ok") if isinstance(data, dict) else None},
-        }
+        return _completed_action_result("click", target, data)
 
     @_serialized
     def fill(self, ref: Any, text: str) -> dict[str, Any]:
@@ -624,6 +663,7 @@ class BskLiveDriver:
         with self._lock:
             self._snapshot_refs.clear()
             self._ref_labels.clear()
+            self._ref_texts.clear()
         proc, err = self._exec(["fill", *self._session_flags(), "--value", str(text), target, "--json"], timeout=10.0)
         if err or proc is None or proc.returncode != 0:
             message = err or (proc.stderr.strip() if proc else "bsk fill failed")
@@ -640,10 +680,7 @@ class BskLiveDriver:
             self._ref_labels.clear()
             if isinstance(data, dict) and (data.get("url") or data.get("current_url")):
                 self._active_tab_url = str(data.get("url") or data.get("current_url"))
-        return {
-            "status": "filled", "driver": "bsk", "ref": target,
-            "verification": {"command_completed": True, "reported_ok": data.get("ok") if isinstance(data, dict) else None},
-        }
+        return _completed_action_result("fill", target, data)
 
     def _find_media_tab(self, site: str = "auto") -> Optional[dict[str, Any]]:
         listed = self.tabs()
@@ -699,6 +736,7 @@ class BskLiveDriver:
             with self._lock:
                 self._active_tab_url = str(tab.get("url") or "").strip()
                 self._ref_labels.clear()
+                self._ref_texts.clear()
                 self._snapshot_refs.clear()
         elif act == "search_in_tab" and query:
             target_url = (
@@ -735,6 +773,7 @@ class BskLiveDriver:
             with self._lock:
                 self._active_tab_url = target_url
                 self._ref_labels.clear()
+                self._ref_texts.clear()
                 self._snapshot_refs.clear()
             return {"ok": True, "status": "navigated", "driver": "bsk", "same_tab": True, "url": target_url, "tab_id": target_tid}
 
@@ -792,6 +831,7 @@ class BskLiveDriver:
             return {"error": "bsk media action returned no structured result.", "driver": "bsk", "raw": str(proc.stdout or "").strip()[:400]}
         with self._lock:
             self._ref_labels.clear()
+            self._ref_texts.clear()
             self._snapshot_refs.clear()
             if data.get("url") or data.get("current_url"):
                 self._active_tab_url = str(data.get("url") or data.get("current_url"))
