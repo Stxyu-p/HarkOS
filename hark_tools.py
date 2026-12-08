@@ -2359,11 +2359,13 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
         if isinstance(x, (int, float)) and isinstance(y, (int, float)):
             btn = "right" if action == "right_click" else "left"
             clicks = 2 if action == "double_click" else 1
+            MOUSE_GUARD.resume()  # a move before the request is the user moving on, not an override
             res = desk_mod.desktop_click_point(int(x), int(y), button=btn, clicks=clicks, guard=MOUSE_GUARD)
         else:
             res = desktop_click(args, context)
     elif action == "drag":
         try:
+            MOUSE_GUARD.resume()
             res = desk_mod.desktop_drag(
                 int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"]),
                 guard=MOUSE_GUARD,

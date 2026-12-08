@@ -622,3 +622,19 @@ def test_a_project_relative_path_heals_into_the_project_folder(core, tmp_path, m
     assert "beta" in out["text"], "the copy edited last wins"
     assert out["resolved_from"] == "src/unit.js"
     assert out["other_matches"], "the other copy is disclosed, not hidden"
+
+
+def test_mouse_guard_yield_is_a_window_not_a_latch() -> None:
+    """One mouse move used to disable every later coordinate click until the process restarted."""
+    now = [100.0]
+    pos = [(0, 0)]
+    guard = MouseGuard(threshold_px=40, quiet_ms=1000,
+                       cursor_provider=lambda: pos[0], escape_provider=lambda: False,
+                       clock=lambda: now[0])
+    pos[0] = (500, 500)
+    assert guard.check() is False and guard.yielded is True
+    now[0] += 0.5
+    assert guard.check() is False, "still inside the quiet window"
+    now[0] += 1.0
+    assert guard.check() is True, "the human stopped moving, the guard takes the wheel back"
+    assert guard.yielded is False
