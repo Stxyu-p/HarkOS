@@ -14,6 +14,28 @@ _ELEMENTS = "a, button, input, select, textarea, [role=button], [role=link], [ro
 _MAX_ELEMENTS = 80
 
 
+class BrowserActionOutcomeUnknown(RuntimeError):
+    """A UI action raised after dispatch, so its side effect may already have landed."""
+
+    def __init__(self, action: str, detail: str) -> None:
+        self.action = action
+        super().__init__(f"{action} outcome unknown: {detail}")
+
+    def as_result(self) -> dict[str, Any]:
+        return {
+            "code": "browser_action_outcome_unknown",
+            "action": self.action,
+            "outcome": "unknown",
+            "retry_safe": False,
+            "retryable": False,
+            "recovery_action": "snapshot_and_inspect",
+            "recovery_hint": (
+                "The action may have completed before the error. Take a fresh snapshot and inspect "
+                "the current page state; do not repeat the action automatically."
+            ),
+        }
+
+
 def _serialized(method):
     """Keep Playwright's sync page and snapshot refs safe across concurrent requests."""
     @wraps(method)
@@ -145,13 +167,17 @@ class BrowserSession:
         before_url, before_title = page.url, page.title()
         # Consume the snapshot before dispatch: a timeout may happen after the click landed.
         self._clear_snapshot()
-        handle.click(timeout=timeout_ms)
-        page.wait_for_timeout(150)
         try:
-            target_visible = bool(handle.is_visible())
-        except Exception:
-            target_visible = False
-        after_url, after_title = page.url, page.title()
+            handle.click(timeout=timeout_ms)
+            page.wait_for_timeout(150)
+            try:
+                target_visible = bool(handle.is_visible())
+            except Exception:
+                target_visible = False
+            after_url, after_title = page.url, page.title()
+        except Exception as exc:
+            self._clear_snapshot()
+            raise BrowserActionOutcomeUnknown("click", str(exc)) from exc
         self._clear_snapshot()
         url_changed, title_changed = after_url != before_url, after_title != before_title
         return {"status": "clicked", "ref": index, "url": after_url,
@@ -165,8 +191,12 @@ class BrowserSession:
         handle, index = self._handle_for_ref(ref)
         # Consume the ref before dispatch so an ambiguous timeout cannot replay the action.
         self._clear_snapshot()
-        handle.fill(str(text), timeout=timeout_ms)
-        value = handle.input_value(timeout=2000) if hasattr(handle, "input_value") else ""
+        try:
+            handle.fill(str(text), timeout=timeout_ms)
+            value = handle.input_value(timeout=2000) if hasattr(handle, "input_value") else ""
+        except Exception as exc:
+            self._clear_snapshot()
+            raise BrowserActionOutcomeUnknown("fill", str(exc)) from exc
         self._clear_snapshot()
         return {"status": "filled", "ref": index,
                 "verification": {"ok": value == str(text), "value": value}}

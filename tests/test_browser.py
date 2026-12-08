@@ -304,7 +304,7 @@ def test_browser_session_serializes_concurrent_page_operations():
 
 
 def test_browser_session_invalidates_ref_when_click_result_is_ambiguous():
-    from hark.tools.browser import BrowserSession
+    from hark.tools.browser import BrowserActionOutcomeUnknown, BrowserSession
 
     calls = []
     class Handle:
@@ -328,8 +328,75 @@ def test_browser_session_invalidates_ref_when_click_result_is_ambiguous():
     session = BrowserSession()
     session.page = Page()
     session.snapshot()
-    with pytest.raises(RuntimeError, match="after dispatch"):
+    with pytest.raises(BrowserActionOutcomeUnknown, match="after dispatch") as caught:
         session.click(0)
+    assert caught.value.action == "click"
     with pytest.raises(RuntimeError, match="Snapshot is stale"):
         session.click(0)
     assert calls == ["click"]
+
+
+def test_browser_tool_returns_non_retryable_unknown_outcome_for_playwright_click(monkeypatch):
+    import hark_tools
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        def click(self, timeout=8000):
+            raise RuntimeError("click timed out after dispatch")
+    class Node:
+        def get_attribute(self, name): return "Save" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Save"
+        def element_handle(self, timeout=500): return Handle()
+        def evaluate(self, _js): return "button"
+    class Locator:
+        def count(self): return 1
+        def nth(self, index): return Node()
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def locator(self, _selector): return Locator()
+
+    session = BrowserSession()
+    session.page = Page()
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: None)
+
+    assert hark_tools.v3_browser({"action": "snapshot"})["status"] == "snapshot"
+    result = hark_tools.v3_browser({"action": "click", "ref": 0})
+
+    assert result["code"] == "browser_action_outcome_unknown"
+    assert result["retry_safe"] is False
+    assert result["retryable"] is False
+    assert result["recovery_action"] == "snapshot_and_inspect"
+
+
+def test_browser_session_marks_fill_failure_as_unsafe_to_retry():
+    from hark.tools.browser import BrowserActionOutcomeUnknown, BrowserSession
+
+    class Handle:
+        def fill(self, text, timeout=8000):
+            raise RuntimeError("fill timed out after dispatch")
+    class Node:
+        def get_attribute(self, name): return "Search" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Search"
+        def element_handle(self, timeout=500): return Handle()
+        def evaluate(self, _js): return "input"
+    class Locator:
+        def count(self): return 1
+        def nth(self, index): return Node()
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def locator(self, _selector): return Locator()
+
+    session = BrowserSession()
+    session.page = Page()
+    session.snapshot()
+
+    with pytest.raises(BrowserActionOutcomeUnknown) as caught:
+        session.fill(0, "query")
+
+    assert caught.value.action == "fill"
+    with pytest.raises(RuntimeError, match="Snapshot is stale"):
+        session.fill(0, "query")
