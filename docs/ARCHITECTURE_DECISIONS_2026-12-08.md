@@ -1,10 +1,10 @@
 # HARK Architecture Decision Record — 2026-12-08
 
-**Status:** Decision record approved by the project owner in the HARK planning conversation  
-**Change type:** Documentation only  
-**Decision baseline:** `master` at `12887746c88528014ff96c3486c49757490e0191`  
-**Audit basis:** Static source review and repository metadata; no new local/runtime test execution was performed for this record  
-**Related open work:** [PR #23](https://github.com/Stxyu-p/hark/pull/23), [PR #24](https://github.com/Stxyu-p/hark/pull/24)
+- **Status:** Decision record approved by the project owner in the HARK planning conversation
+- **Change type:** Documentation only
+- **Decision baseline:** `master` at `12887746c88528014ff96c3486c49757490e0191`
+- **Audit basis:** Static source review and repository metadata; no new local/runtime test execution was performed for this record
+- **Related open work:** [PR #23](https://github.com/Stxyu-p/hark/pull/23), [PR #24](https://github.com/Stxyu-p/hark/pull/24)
 
 ---
 
