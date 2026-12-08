@@ -314,6 +314,8 @@ def fs_grep(pattern: str, root: str = "", glob: str = "*", ignore_case: bool = T
         base = resolve_scoped_path(root, ctx, for_write=False)
     except PermissionError as exc:
         return {"error": str(exc)}
+    if not base.is_file() and not base.is_dir():
+        return {"error": f"Search root is not a directory: {root or base}"}
     flags = re.IGNORECASE if ignore_case else 0
     try:
         rx = re.compile(pattern, flags)

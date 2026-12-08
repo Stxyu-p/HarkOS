@@ -1775,7 +1775,8 @@ textarea.field-input {
   position: fixed;
   top: 64px;
   right: 20px;
-  z-index: 140;
+  /* Below the command palette (120) so a toast never floats over its scrim. */
+  z-index: 110;
   padding: 9px 14px;
   border-radius: 10px;
   background: var(--bg-surface);
@@ -2125,4 +2126,9 @@ textarea.field-input {
 }
 @media (max-width: 780px) {
   .approval-pill { right: 12px; bottom: calc(60px + 12px); }
+}
+
+/* Keep the toast clear of the 380px transcript drawer on wide windows. */
+@media (min-width: 1121px) {
+  .toast { right: 400px; }
 }

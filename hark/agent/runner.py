@@ -853,6 +853,15 @@ class MissionRunner:
                         break
         rec.pending_approval = None
         if rec._cancel_flag:
+            # A cancelled mission must not leave a live card: answering it later would report
+            # 'approved' and run nothing.
+            if approval_queue is not None and aid:
+                answer_fn = getattr(approval_queue, "answer", None)
+                if callable(answer_fn):
+                    try:
+                        answer_fn(aid, False, source="cancel")
+                    except Exception:
+                        pass
             return {"cancelled": True}, "", []
         dec = rec._resume_decision
         self._set_state(rec, MissionState.EXECUTING, bus, f"Resumed ({dec.get('approved')})", pct=pct)
@@ -1059,7 +1068,7 @@ class MissionRunner:
                         rec.snapshot.commit_if_changed(ps)
                     if isinstance(out, dict) and (out.get("error") or out.get("ok") is False):
                         err_msg = err_msg or str(out.get("error") or "tool returned ok=False")
-                    fail_streak = ((fail_streak + 1) if t_name == last_fail_tool else 1) if err_msg else 0
+                    fail_streak = (fail_streak + 1) if err_msg else 0
                     last_fail_tool = t_name if err_msg else ""
                     rec.steps.append({"step": step_idx, "tool": t_name, "args": t_args, "output": out, "error": err_msg})
                     self._persist(rec)

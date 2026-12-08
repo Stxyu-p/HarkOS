@@ -229,6 +229,10 @@ def test_files_multi_root_discovery_docx_and_secret_blocklist(tmp_path: Path) ->
     ranked = fs_find("readme", root=str(workspace), ctx=ctx)
     assert ranked["matches"][0]["name"] == "README.md", ranked["matches"][:3]
 
+    # A grep root that does not exist is an error, not a clean zero-hit answer
+    bogus = fs_grep("needle", root=str(tmp_path / "does-not-exist"), ctx=ctx)
+    assert "error" in bogus, bogus
+
     # Nothing by name: offer near misses and say which file mentions it inside
     (project / "notes.txt").write_text("the secret codeword is zebracorn\n", encoding="utf-8")
     miss = fs_find("zebracorn", root=str(project), ctx=ctx)

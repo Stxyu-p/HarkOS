@@ -1214,3 +1214,45 @@ def test_a_second_brain_turn_sends_openai_shaped_tool_calls(tmp_path: Path):
     assert json.loads(call["function"]["arguments"]) == {"a": 1}
     tool_msg = [m for m in second if m.get("role") == "tool"][0]
     assert tool_msg["tool_call_id"] == "call_abc"
+
+
+def test_cancelling_a_parked_mission_leaves_no_live_approval(tmp_path: Path):
+    """The queue item stayed pending after cancel; answering it later reported 'approved' and ran nothing."""
+    aq = DummyApprovalQueue()
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        return {"text": "writing", "tool_calls": [{"name": "files", "args": {"path": "a.md"}}]}
+
+    def tool_executor(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"status": "needs_approval", "tier": 2}
+
+    mid = runner.start_mission("write a file", brain, tool_executor, approval_queue=aq, max_steps=4)
+    for _ in range(50):
+        rec = runner.get_mission(mid)
+        if rec is not None and rec.pending_approval:
+            break
+        time.sleep(0.05)
+    assert rec is not None and rec.pending_approval, "the mission must park on the approval"
+    aid = rec.pending_approval["approval_id"]
+    runner.cancel(mid)
+    runner.wait(mid, timeout=5.0)
+    assert aq.items[aid]["status"] != "pending", "a cancelled mission must not leave a live card"
+
+
+def test_3_strike_counts_failures_across_different_tools(tmp_path: Path):
+    """Alternating two failing tools reset the streak every turn, so the guard never fired."""
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps", strike_limit=3)
+    turns = {"n": 0}
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns["n"] += 1
+        name = "tool_a" if turns["n"] % 2 else "tool_b"
+        return {"text": "trying", "tool_calls": [{"name": name, "args": {}}]}
+
+    mid = runner.start_mission("spin", brain, lambda n, a: {"error": "broken"}, max_steps=10)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert rec.state == MissionState.FAILED
+    assert "3-strike" in rec.error, rec.error
+    assert len(rec.steps) == 3, f"the guard must stop at 3 failures, ran {len(rec.steps)}"
