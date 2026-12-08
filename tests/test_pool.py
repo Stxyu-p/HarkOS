@@ -332,3 +332,22 @@ def test_fetch_opener_disables_environment_proxies(monkeypatch):
     assert hark_tools._fetch_url_text("https://example.com/file.txt") == ("file.txt", "hello")
     assert any(isinstance(handler, hark_tools.urllib.request.ProxyHandler) and handler.proxies == {} for handler in captured["handlers"])
     assert any(isinstance(handler, hark_tools._PinnedHTTPSHandler) for handler in captured["handlers"])
+
+
+def test_ask_web_reports_search_fallback_failure_alongside_grounding_failure(home, core, monkeypatch):
+    pool_mod = core._pool()
+    tools_mod = core._tools()
+
+    def fail_grounding(prompt, **kwargs):
+        raise RuntimeError("grounding quota exhausted: 429")
+
+    def fail_search(query, limit=6):
+        raise OSError("DuckDuckGo connection reset")
+
+    monkeypatch.setattr(pool_mod, "generate_text", fail_grounding)
+    monkeypatch.setattr(tools_mod, "_search_snippets", fail_search)
+
+    result = core.run_server_tool("ask_web", {"query": "reliability test"})
+
+    assert "DuckDuckGo connection reset" in result["error"]
+    assert "grounding quota exhausted: 429" in result["error"]

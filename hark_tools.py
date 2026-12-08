@@ -1732,7 +1732,10 @@ def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> 
         hits = _search_snippets(query)
     except Exception as exc:
         _emit_progress("web", "❌ ค้นหาไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
-        return {"error": f"Web lookup failed: {grounded_error or exc}"}
+        details = [f"search fallback: {str(exc)[:240]}"]
+        if grounded_error:
+            details.append(f"grounding: {grounded_error[:240]}")
+        return {"error": "Web lookup failed (" + "; ".join(details) + ")."}
     if not hits:
         _emit_progress("web", "❌ ไม่พบข้อมูล", query, pct=100, status="error")
         return {"error": f"Web lookup failed: {grounded_error or 'no results'}"}
