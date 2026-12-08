@@ -213,3 +213,63 @@ def test_bsk_media_tab_stops_when_tab_selection_fails():
     assert "error" in result and "select denied" in result["error"]
     assert not any("evaluate" in call for call in calls)
     assert drv._active_tab_id is None
+
+
+def test_bsk_borrow_waits_for_user_confirmation_window():
+    calls = []
+    borrow_timeouts = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps([{"id": "42", "scope": "user", "title": "Target tab"}]),
+                "",
+            )
+        if "tab" in argv and "borrow" in argv:
+            borrow_timeouts.append(kwargs["timeout"])
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps({"ok": True, "session_id": "s9", "tab_id": "42"}),
+                "",
+            )
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.switch_tab("Target tab")
+
+    borrow_cmd = next(call for call in calls if "borrow" in call)
+    assert "--timeout=60s" in borrow_cmd
+    # BrowserSkill's 60s confirmation + 15s RPC grace + 2s cleanup + 5s
+    # CLI allowance needs 82s; leave a small process scheduling margin.
+    assert borrow_timeouts == [85.0]
+    assert result == {"status": "switched", "driver": "bsk", "tab_id": "42"}
+
+
+def test_bsk_borrow_process_timeout_does_not_fall_through_to_select():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps([{"id": "42", "scope": "user", "title": "Target tab"}]),
+                "",
+            )
+        if "tab" in argv and "borrow" in argv:
+            raise subprocess.TimeoutExpired(argv, timeout=85.0)
+        raise AssertionError(f"Unexpected command after borrow timeout: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.switch_tab("Target tab")
+
+    assert "error" in result and "timed out" in result["error"].lower()
+    assert any("borrow" in call for call in calls)
+    assert not any("select" in call for call in calls)
+    assert drv._active_tab_id is None
