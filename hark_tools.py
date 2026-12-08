@@ -2213,9 +2213,10 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
                 site=str(args.get("site") or "auto"),
             )
         elif action == "open":
-            url, uerr = normalize_http_url(str(args.get("url") or ""))
+            raw = str(args.get("url") or "").strip()
+            url, uerr = normalize_http_url(raw)
             if uerr or not url:
-                return {"error": uerr or "open needs an http(s) url."}
+                return {"error": f"{uerr or 'open needs an http(s) url.'} {_open_instead(raw)}"}
             res = bsk.open(url) if bsk is not None else web.SESSION.open(url)
         elif action == "read":
             lim = int(args.get("limit") or 4000)
@@ -2247,6 +2248,18 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
         return {"error": f"browser {action} failed: {type(exc).__name__}: {exc}"}
     _emit_progress("browser", f"browser.{action}", "done", pct=100, status="error" if "error" in res else "done")
     return res
+
+
+def _open_instead(raw: str) -> str:
+    """What to call when browser open is handed something that is not http(s)."""
+    text = str(raw or "").strip()
+    if not text:
+        return "browser open needs url=<http(s) url or bare domain>. To launch an app or a local file use act(action='open', target=<app name or path>)."
+    if re.match(r"^(file:|[a-zA-Z]:[\\/]|\\\\|/)", text):
+        return ("browser cannot open local paths. Use act(action='open', target=<path>) to open it in its app, "
+                "or files(action='read', path=<path>) to read the text here.")
+    return ("Pass a full http(s) url or a bare domain (example.com). "
+            "To launch a local app or file use act(action='open', target=<app name or path>).")
 
 
 def _act_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
@@ -2293,7 +2306,11 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
         res = media_control({"action": args.get("media_action") or args.get("command") or args.get("target") or "",
                              "steps": args.get("steps", 1)}, context)
     elif action == "focus":
-        res = desk_mod.focus_window(str(args.get("target") or args.get("title") or args.get("name") or ""))
+        query = str(args.get("target") or args.get("title") or args.get("name") or "").strip()
+        if not query:
+            return {"error": "focus needs target=<part of the window title>. "
+                             "Call screen(action='windows') to list open windows, then pass the title."}
+        res = desk_mod.focus_window(query)
     elif action in ("click", "double_click", "right_click"):
         x, y = args.get("x"), args.get("y")
         if isinstance(x, (int, float)) and isinstance(y, (int, float)):

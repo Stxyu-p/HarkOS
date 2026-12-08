@@ -20,6 +20,18 @@ def test_url_auto_heal_and_dangerous_scheme_rejection():
         assert u is None and e is not None
 
 
+def test_browser_open_refusal_names_the_tool_to_use_instead():
+    """A refusal that does not say what to do instead is why 'browser open file:' looped 78 times."""
+    for bad, needle in (
+        ("file:///C:/Windows/win.ini", "act(action='open'"),
+        ("C:/Users/x/page.html", "files(action='read'"),
+        ("", "url=<http(s) url"),
+    ):
+        res = hark_core.run_server_tool("browser", {"action": "open", "url": bad}, {})
+        assert "error" in res, res
+        assert needle in res["error"], res["error"]
+
+
 def test_browser_tiers_read_tier0_unlabeled_tier2_destructive_tier4(monkeypatch):
     assert hark_core.DEFAULT_SETTINGS["browser_tools"] is True
     for act in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot"):

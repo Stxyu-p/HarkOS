@@ -15,6 +15,7 @@ import datetime as _dt
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -289,6 +290,25 @@ def _event_ms(value: Any) -> Optional[int]:
         return None
 
 
+_EVENT_SECRET_RE = re.compile(
+    r"(?:AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}"
+    r"|Bearer\s+[A-Za-z0-9._\-]{12,}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY)",
+    re.I,
+)
+
+
+def _event_code(code: Any, detail: Any, status: str) -> str:
+    """A closed-set failure code. Caller text is classified and dropped, never stored."""
+    explicit = str(code or "").strip()
+    if explicit:
+        return re.sub(r"[^a-z_]", "", explicit.lower())[:40]
+    if status != "error":
+        return ""
+    from hark.core import policy as policy_mod
+
+    return policy_mod.error_code(str(detail or ""))
+
+
 def _privacy_activity_files(core):
     home = Path(core._home())
     continuity_path = Path(core._memory()._continuity_store_path())
@@ -329,9 +349,8 @@ async def delete_privacy_activity() -> dict[str, Any]:
 async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
     """Record events from a real call, so a call can be measured after the fact.
 
-    ``body`` is one event or a batch ``{"events": [...]}``. Legacy ``args`` and ``detail``
-    fields are accepted for compatibility but deliberately discarded; only operational metadata
-    lands in ``<profile>/hark/events.jsonl``, one JSON object per line.
+    ``body`` is one event or a batch ``{"events": [...]}``. Free text never lands in the log;
+    a failure is kept as a closed-set ``code`` so a broken tool stays diagnosable.
     """
     core = _core()
     body = body if isinstance(body, dict) else {}
@@ -341,11 +360,13 @@ async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
     for row in rows[:200]:
         row = row if isinstance(row, dict) else {}
         name = str(row.get("tool") or row.get("name") or "")[:60]
+        status = str(row.get("status") or "")[:40]
         events.append({
             "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
             "event": str(row.get("event") or ("tool.call" if name else "log"))[:40],
             "tool": name,
-            "status": str(row.get("status") or "")[:40],
+            "status": status,
+            "code": _event_code(row.get("code"), row.get("detail"), status),
             "ms": _event_ms(row.get("ms")),
             "first_audio_ms": _event_ms(row.get("first_audio_ms")),
             "tool_wait_ms": _event_ms(row.get("tool_wait_ms")),
