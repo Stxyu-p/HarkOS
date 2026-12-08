@@ -251,3 +251,85 @@ def test_browser_click_tier_never_downgrades_below_tier_2(monkeypatch):
     monkeypatch.setattr(web.SESSION, "label_for_ref", lambda ref: "Publish" if ref == 0 else "Delete account")
     assert hark_tools._browser_tier({"action": "click", "ref": 0}, {}) == 2
     assert hark_tools._browser_tier({"action": "click", "ref": 1}, {}) >= 4
+
+
+def test_browser_session_serializes_concurrent_page_operations():
+    import threading
+    import time
+    from hark.tools.browser import BrowserSession
+
+    guard = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def touch():
+        nonlocal active, max_active
+        with guard:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.03)
+        with guard:
+            active -= 1
+
+    class Handle:
+        def click(self, timeout=8000): pass
+
+    class Node:
+        def get_attribute(self, name): return "Save" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Save"
+        def element_handle(self, timeout=500): return Handle()
+        def evaluate(self, _js): return "button"
+
+    class Locator:
+        def count(self):
+            touch()
+            return 1
+        def nth(self, index): return Node()
+
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def evaluate(self, _js):
+            touch()
+            return "page text"
+        def locator(self, _selector): return Locator()
+
+    session = BrowserSession()
+    session.page = Page()
+    threads = [threading.Thread(target=session.read), threading.Thread(target=session.snapshot)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(timeout=2)
+    assert all(not thread.is_alive() for thread in threads)
+    assert max_active == 1
+
+
+def test_browser_session_invalidates_ref_when_click_result_is_ambiguous():
+    from hark.tools.browser import BrowserSession
+
+    calls = []
+    class Handle:
+        def click(self, timeout=8000):
+            calls.append("click")
+            raise RuntimeError("click timed out after dispatch")
+    class Node:
+        def get_attribute(self, name): return "Save" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Save"
+        def element_handle(self, timeout=500): return Handle()
+        def evaluate(self, _js): return "button"
+    class Locator:
+        def count(self): return 1
+        def nth(self, index): return Node()
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def locator(self, _selector): return Locator()
+        def wait_for_timeout(self, _ms): pass
+
+    session = BrowserSession()
+    session.page = Page()
+    session.snapshot()
+    with pytest.raises(RuntimeError, match="after dispatch"):
+        session.click(0)
+    with pytest.raises(RuntimeError, match="Snapshot is stale"):
+        session.click(0)
+    assert calls == ["click"]

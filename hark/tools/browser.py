@@ -6,10 +6,21 @@ returned. Re-snapshot after anything changes the page.
 
 from __future__ import annotations
 
+from functools import wraps
+import threading
 from typing import Any, Optional
 
 _ELEMENTS = "a, button, input, select, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [contenteditable=true]"
 _MAX_ELEMENTS = 80
+
+
+def _serialized(method):
+    """Keep Playwright's sync page and snapshot refs safe across concurrent requests."""
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._operation_lock:
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 class BrowserSession:
@@ -18,6 +29,7 @@ class BrowserSession:
     def __init__(self, headless: bool = True, profile_dir: Optional[str] = None) -> None:
         self.headless = bool(headless)
         self.profile_dir = profile_dir
+        self._operation_lock = threading.RLock()
         self._pw: Any = None
         self._browser: Any = None
         self._context: Any = None
@@ -53,10 +65,11 @@ class BrowserSession:
 
     def label_for_ref(self, ref: Any) -> str:
         """Return the label captured for a ref in the most recent snapshot."""
-        try:
-            return self._snapshot_labels.get(int(ref), "")
-        except (TypeError, ValueError):
-            return ""
+        with self._operation_lock:
+            try:
+                return self._snapshot_labels.get(int(ref), "")
+            except (TypeError, ValueError):
+                return ""
 
     def _handle_for_ref(self, ref: Any) -> tuple[Any, int]:
         try:
@@ -72,12 +85,14 @@ class BrowserSession:
             raise ValueError("Unknown or stale ref; take a new snapshot and use one of its refs.")
         return handle, index
 
+    @_serialized
     def open(self, url: str, timeout_ms: int = 20000) -> dict[str, Any]:
         page = self._ensure()
         self._clear_snapshot()
         page.goto(str(url), wait_until="domcontentloaded", timeout=timeout_ms)
         return {"status": "opened", "url": page.url, "title": page.title()}
 
+    @_serialized
     def read(self, limit: int = 4000) -> dict[str, Any]:
         page = self._ensure()
         raw = str(page.evaluate("() => (document.body && document.body.innerText) || ''") or "").strip()
@@ -85,6 +100,7 @@ class BrowserSession:
         clipped = raw[:cap] + (" …[truncated]" if len(raw) > cap else "")
         return {"status": "ok", "url": page.url, "title": page.title(), "text": clipped, "chars": len(raw)}
 
+    @_serialized
     def scroll(self, direction: str = "down", amount: int = 600) -> dict[str, Any]:
         page = self._ensure()
         d = str(direction or "down").strip().lower()
@@ -97,6 +113,7 @@ class BrowserSession:
             page.evaluate(f"(dy) => window.scrollBy(0, dy)", dy)
         return {"status": "scrolled", "direction": d, "url": page.url}
 
+    @_serialized
     def snapshot(self, limit: int = _MAX_ELEMENTS) -> dict[str, Any]:
         page = self._ensure()
         self._clear_snapshot()
@@ -121,10 +138,13 @@ class BrowserSession:
         self._snapshot_url = page.url
         return {"status": "snapshot", "url": page.url, "title": page.title(), "count": len(rows), "elements": rows}
 
+    @_serialized
     def click(self, ref: int, timeout_ms: int = 8000) -> dict[str, Any]:
         page = self._ensure()
         handle, index = self._handle_for_ref(ref)
         before_url, before_title = page.url, page.title()
+        # Consume the snapshot before dispatch: a timeout may happen after the click landed.
+        self._clear_snapshot()
         handle.click(timeout=timeout_ms)
         page.wait_for_timeout(150)
         try:
@@ -139,15 +159,19 @@ class BrowserSession:
                                  "title_changed": title_changed, "target_visible": target_visible,
                                  "observable_change": url_changed or title_changed or not target_visible}}
 
+    @_serialized
     def fill(self, ref: int, text: str, timeout_ms: int = 8000) -> dict[str, Any]:
         page = self._ensure()
         handle, index = self._handle_for_ref(ref)
+        # Consume the ref before dispatch so an ambiguous timeout cannot replay the action.
+        self._clear_snapshot()
         handle.fill(str(text), timeout=timeout_ms)
         value = handle.input_value(timeout=2000) if hasattr(handle, "input_value") else ""
         self._clear_snapshot()
         return {"status": "filled", "ref": index,
                 "verification": {"ok": value == str(text), "value": value}}
 
+    @_serialized
     def close(self) -> dict[str, Any]:
         for obj in (self._context, self._browser):
             try:
@@ -164,7 +188,8 @@ class BrowserSession:
 
     @property
     def is_open(self) -> bool:
-        return self.page is not None
+        with self._operation_lock:
+            return self.page is not None
 
 
 SESSION = BrowserSession()

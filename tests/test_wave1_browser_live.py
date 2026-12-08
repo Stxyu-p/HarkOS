@@ -2,6 +2,8 @@
 
 import json
 import subprocess
+import threading
+import time
 import hark_core
 import hark_tools
 from hark.tools.bsk_driver import BskLiveDriver, normalize_http_url
@@ -44,6 +46,8 @@ def test_bsk_driver_media_tab_and_playwright_fallback_error():
                 json.dumps([{"id": "t1", "title": "Lo-fi - YouTube", "url": "https://www.youtube.com/watch?v=abc"}]),
                 "",
             )
+        if "tab" in argv and "borrow" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "session_id": "s1"}), "")
         return subprocess.CompletedProcess(
             argv, 0,
             json.dumps({"ok": True, "currentTime": 90, "duration": 240, "paused": False}),
@@ -72,6 +76,8 @@ def test_bsk_cli_flags_and_validate_http_url_unified():
         calls.append(argv)
         if "status" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e3","name":"Input"}]}', "")
         if "tab" in argv and "list" in argv:
             return subprocess.CompletedProcess(
                 argv, 0,
@@ -83,6 +89,8 @@ def test_bsk_cli_flags_and_validate_http_url_unified():
         return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True}), "")
 
     drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    # Refs must come from a fresh snapshot before fill.
+    drv.snapshot()
     # fill must pass --value <text> [TARGET]
     drv.fill(3, "hello world")
     fill_cmd = [c for c in calls if "fill" in c][0]
@@ -129,11 +137,35 @@ def test_bsk_switch_tab_reports_error_when_borrow_and_select_fail():
     drv._active_tab_url = "https://previous.example"
     result = drv.switch_tab("Target tab")
 
-    assert "error" in result and "select denied" in result["error"]
+    assert "error" in result and "borrow denied" in result["error"]
     assert drv._active_tab_id is None
     assert drv.active_tab_url == "https://previous.example"
     assert any("borrow" in call for call in calls)
-    assert any("select" in call for call in calls)
+    assert not any("select" in call for call in calls)
+
+
+def test_bsk_switch_tab_does_not_fallback_after_unclassified_borrow_failure():
+    calls = []
+
+    def fake_run(argv, **_kw):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0,
+                json.dumps([{"id": "42", "scope": "user", "title": "Target tab", "url": "https://example.com"}]),
+                "",
+            )
+        if "tab" in argv and "borrow" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "bridge internal error")
+        raise AssertionError(f"Unexpected command after failed borrow: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.switch_tab("Target tab")
+    assert "error" in result and "bridge internal error" in result["error"]
+    assert any("borrow" in call for call in calls)
+    assert not any("select" in call for call in calls)
 
 
 def test_bsk_switch_tab_falls_back_to_select_after_borrow_failure():
@@ -212,7 +244,8 @@ def test_bsk_media_tab_stops_when_tab_selection_fails():
     drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
     result = drv.media_tab("pause", site="youtube")
 
-    assert "error" in result and "select denied" in result["error"]
+    assert "error" in result and "borrow denied" in result["error"]
+    assert not any("select" in call for call in calls)
     assert not any("evaluate" in call for call in calls)
     assert drv._active_tab_id is None
 
@@ -269,7 +302,366 @@ def test_bsk_borrow_process_timeout_does_not_fall_through_to_select():
     drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
     result = drv.switch_tab("Target tab")
 
+
     assert "error" in result and "timed out" in result["error"].lower()
     assert any("borrow" in call for call in calls)
     assert not any("select" in call for call in calls)
     assert drv._active_tab_id is None
+
+
+def test_bsk_unknown_tab_is_not_selected():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps([{"id": "42", "title": "Known"}]), "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.switch_tab("not-listed")
+    assert "error" in result and "No matching tab" in result["error"]
+    assert not any("select" in call for call in calls)
+
+
+def test_bsk_snapshot_caps_refs_and_clears_old_labels():
+    snapshots = [
+        {"nodes": [{"ref": "@e1", "name": "Save"}, {"ref": "@e2", "name": "Delete"}, {"ref": "@e3", "name": "Cancel"}]},
+        {"nodes": []},
+    ]
+
+    def fake_run(argv, **_kwargs):
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(snapshots.pop(0)), "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    first = drv.snapshot(limit=2)
+    assert len(first["data"]["nodes"]) == 2
+    assert drv.label_for_ref(1) == "Save"
+    assert drv.label_for_ref(2) == "Delete"
+    assert drv.label_for_ref(3) == ""
+
+    second = drv.snapshot(limit=2)
+    assert second["data"]["nodes"] == []
+    assert drv.label_for_ref(1) == ""
+    assert drv.label_for_ref(2) == ""
+
+
+def test_bsk_refs_are_invalidated_after_click_and_require_new_snapshot():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Save"}]}', "")
+        if "click" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true,"status":"clicked"}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    assert drv.label_for_ref(1) == "Save"
+    clicked = drv.click(1)
+    assert clicked["status"] == "clicked"
+    assert drv.label_for_ref(1) == ""
+    before = len(calls)
+    stale = drv.click(1)
+    assert "error" in stale and "fresh snapshot" in stale["error"].lower()
+    assert len(calls) == before
+
+
+def test_bsk_failed_json_click_is_not_reported_as_success():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Delete"}]}', "")
+        if "click" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":false,"error":"stale element"}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    result = drv.click(1)
+    assert result.get("error") == "stale element"
+
+
+def test_bsk_commands_are_serialized():
+    guard = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def fake_run(argv, **_kwargs):
+        nonlocal active, max_active
+        with guard:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.03)
+        with guard:
+            active -= 1
+        return subprocess.CompletedProcess(argv, 0, '{"ok":true,"text":"ok"}', "")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    threads = [
+        threading.Thread(target=drv.read),
+        threading.Thread(target=drv.scroll),
+        threading.Thread(target=drv.snapshot),
+    ]
+    for thread in threads:
+        thread.start()
+
+    for thread in threads:
+        thread.join(timeout=2)
+    assert max_active == 1
+
+
+def test_bsk_ambiguous_tab_target_requires_exact_id():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps([
+                {"id": "a", "title": "GitHub Issues", "url": "https://github.com/a/issues"},
+                {"id": "b", "title": "GitHub Pull Requests", "url": "https://github.com/b/pulls"},
+            ]), "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.switch_tab("github")
+    assert "error" in result and "ambiguous" in result["error"].lower()
+    assert not any("borrow" in call or "select" in call for call in calls)
+
+
+def test_bsk_scroll_invalidates_snapshot_refs():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Save"}]}', "")
+        if "wheel" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    assert drv.label_for_ref(1) == "Save"
+    assert drv.scroll("down")["status"] == "scrolled"
+    assert drv.label_for_ref(1) == ""
+    assert "error" in drv.click(1)
+
+
+def test_bsk_snapshot_without_node_array_does_not_add_null_key():
+    def fake_run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, '{"url":"https://example.com","title":"Example"}', "")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.snapshot()
+    assert "error" not in result
+    assert None not in result["data"]
+    assert result["returned_count"] == 0
+
+
+def test_bsk_media_action_invalidates_refs_and_surfaces_failure():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(argv)
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps([
+                {"id": "m1", "scope": "user", "title": "YouTube", "url": "https://www.youtube.com/watch?v=1"}
+            ]), "")
+        if "tab" in argv and "borrow" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true,"session_id":"s1"}', "")
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Pause"}]}', "")
+        if "evaluate" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":false,"error":"No video/audio element found in tab."}', "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    assert drv.label_for_ref(1) == "Pause"
+    result = drv.media_tab("pause", site="youtube")
+    assert result.get("error") == "No video/audio element found in tab."
+    assert drv.label_for_ref(1) == ""
+
+
+
+def test_bsk_status_json_false_is_not_available():
+    def fake_run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, '{"ok":false,"error":"bridge disconnected"}', "")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    assert drv.available(force=True) is False
+
+
+def test_bsk_tabs_preserves_expired_session_diagnostic():
+    def fake_run(argv, **_kwargs):
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"daemon_version":"0.6.0"}', "")
+        return subprocess.CompletedProcess(
+            argv, 0,
+            json.dumps({"code": "not_found", "message": "session 'bchr' has ended (session_window_closed); run bsk open first"}),
+            "",
+        )
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.tabs()
+    assert result.get("error_type") == "session_expired"
+    assert result.get("retryable") is False
+    assert result.get("recovery_action") == "open_url"
+    assert "session_window_closed" in result.get("error", "")
+
+
+def test_bsk_expired_session_invalidates_cached_state_and_returns_recovery_guidance():
+    def fake_run(argv, **_kwargs):
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"daemon_version":"0.6.0"}', "")
+        return subprocess.CompletedProcess(
+            argv, 0,
+            json.dumps({"code": "not_found", "message": "session 'bchr' has ended (session_window_closed); run bsk open first"}),
+            "",
+        )
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv._session_id = "expired"
+    drv._active_tab_id = "42"
+    drv._active_tab_url = "https://stale.example"
+    drv._snapshot_refs = {1, 2}
+    drv._ref_labels = {1: "Submit"}
+
+    result = drv.tabs()
+
+    assert result["error_type"] == "session_expired"
+    assert result["retryable"] is False
+    assert result["recovery_action"] == "open_url"
+    assert drv._session_id is None
+    assert drv._active_tab_id is None
+    assert drv.active_tab_url == ""
+    assert drv._snapshot_refs == set()
+    assert drv._ref_labels == {}
+
+
+def test_bsk_read_propagates_expired_session_as_non_retryable():
+    def fake_run(argv, **_kwargs):
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"daemon_version":"0.6.0"}', "")
+        return subprocess.CompletedProcess(
+            argv, 0,
+            json.dumps({"code": "not_found", "message": "session has ended (session_window_closed)"}),
+            "",
+        )
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.read()
+
+    assert result["error_type"] == "session_expired"
+    assert result["retryable"] is False
+    assert result["recovery_action"] == "open_url"
+
+
+def test_bsk_media_tab_propagates_expired_session_instead_of_claiming_no_media_tab():
+    def fake_run(argv, **_kwargs):
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"daemon_version":"0.6.0"}', "")
+        return subprocess.CompletedProcess(
+            argv, 0,
+            json.dumps({"code": "not_found", "message": "session has ended (session_window_closed)"}),
+            "",
+        )
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    result = drv.media_tab("pause", site="youtube")
+
+    assert result["error_type"] == "session_expired"
+    assert result["retryable"] is False
+
+
+def test_bsk_open_reports_expired_session_when_fresh_session_also_fails():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(
+            argv, 0,
+            json.dumps({"code": "not_found", "message": "session has ended (session_window_closed)"}),
+            "",
+        )
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv._session_id = "old"
+    result = drv.open("https://example.com")
+
+    assert result["error_type"] == "session_expired"
+    assert result["retryable"] is False
+    assert result["recovery_action"] == "open_url"
+    assert len(calls) == 2
+    assert drv._session_id is None
+
+
+def test_bsk_open_recovers_once_from_a_stale_session():
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        if "--session" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps({"code": "not_found", "message": "session 'old' has ended (session_window_closed)"}), "",
+            )
+        return subprocess.CompletedProcess(
+            argv, 0, json.dumps({"ok": True, "session_id": "fresh", "url": "https://example.com/"}), "",
+        )
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv._session_id = "old"
+    result = drv.open("https://example.com")
+    assert result["status"] == "opened"
+    assert result["session_recovered"] is True
+    assert drv._session_id == "fresh"
+    assert len(calls) == 2
+    assert "--session" in calls[0]
+    assert "--session" not in calls[1]
+
+
+def test_bsk_click_timeout_consumes_snapshot_ref():
+    calls = []
+    def fake_run(argv, **_kwargs):
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Submit"}]}', "")
+        if "click" in argv:
+            calls.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout=10.0)
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    first = drv.click(1)
+    second = drv.click(1)
+    assert "timed out" in first.get("error", "").lower()
+    assert "fresh snapshot" in second.get("error", "").lower()
+    assert len(calls) == 1
+
+
+def test_bsk_media_tab_requires_an_exact_allowed_host():
+    tabs = [{"id": "bad", "title": "Fake YouTube", "url": "https://youtube.com.attacker.example/watch", "audible": True}]
+    def fake_run(argv, **_kwargs):
+        if "status" in argv:
+            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+        if "tab" in argv and "list" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(tabs), "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    assert drv._find_media_tab(site="youtube") is None
+    assert drv._find_media_tab(site="spotify") is None
+    assert drv._find_media_tab(site="auto") == tabs[0]
