@@ -121,10 +121,11 @@ class BskLiveDriver:
             if sid:
                 self._session_id = sid
 
-    def _ensure_tab_in_session(self, tab: dict[str, Any]) -> str:
+    def _ensure_tab_in_session(self, tab: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
         tid = str(tab.get("id") or tab.get("tabId") or "").strip()
         if not tid:
-            return ""
+            return None, "Matched tab has no id."
+
         scope = str(tab.get("scope") or "").strip().lower()
         in_agent = scope == "agent" or bool(tab.get("in_agent_window"))
         if not in_agent:
@@ -136,14 +137,21 @@ class BskLiveDriver:
             if err is None and proc is not None and proc.returncode == 0:
                 self._capture_session(_parse_json_output(proc.stdout))
                 self._active_tab_id = tid
-                return tid
+                return tid, None
+
         sel_cmd = ["tab", "select", tid]
         if self._session_id:
             sel_cmd += ["--session", self._session_id]
         sel_cmd.append("--json")
-        self._exec(sel_cmd, timeout=6.0)
+        proc, err = self._exec(sel_cmd, timeout=6.0)
+        if err or proc is None or proc.returncode != 0:
+            detail = err or (proc.stderr.strip() if proc else "") or (
+                f"bsk tab select failed (exit code {proc.returncode})" if proc else "bsk tab select failed"
+            )
+            return None, detail
+
         self._active_tab_id = tid
-        return tid
+        return tid, None
 
     def binary_path(self) -> Optional[str]:
         if self._binary_override is not None:
@@ -216,8 +224,10 @@ class BskLiveDriver:
                 matched_tab = row
                 break
         if matched_tab is not None:
-            resolved = self._ensure_tab_in_session(matched_tab)
-            return {"status": "switched", "driver": "bsk", "tab_id": resolved or tab_id}
+            resolved, selection_error = self._ensure_tab_in_session(matched_tab)
+            if selection_error:
+                return {"error": f"Unable to select tab '{tab_id}': {selection_error}"}
+            return {"status": "switched", "driver": "bsk", "tab_id": resolved}
         proc, err = self._exec(["tab", "select", str(tab_id), "--json"])
         if err or proc is None or proc.returncode != 0:
             return {"error": err or (proc.stderr.strip() if proc else "bsk tab select failed")}
@@ -321,7 +331,9 @@ class BskLiveDriver:
         tab = self._find_media_tab(site=site)
         target_tid = ""
         if tab is not None:
-            target_tid = self._ensure_tab_in_session(tab)
+            target_tid, selection_error = self._ensure_tab_in_session(tab)
+            if selection_error:
+                return {"error": f"Unable to select media tab: {selection_error}"}
         elif act == "search_in_tab" and query:
             target_url = (
                 f"https://open.spotify.com/search/{urllib.parse.quote(query)}"
