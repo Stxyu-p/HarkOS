@@ -66,6 +66,35 @@ class _WAVEHDR(ctypes.Structure):
     ]
 
 
+def _configure_win32_wavein_apis(winmm: Any, kernel32: Any) -> None:
+    """Declare pointer-sized HANDLE/DWORD_PTR prototypes for Win64 ABI safety."""
+    kernel32.CreateEventW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateEventW.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    lp_wavehdr = ctypes.POINTER(_WAVEHDR)
+    winmm.waveInOpen.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.UINT,
+        ctypes.POINTER(_WAVEFORMATEX),
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        wintypes.DWORD,
+    ]
+    winmm.waveInOpen.restype = wintypes.UINT
+    for fn_name in ("waveInPrepareHeader", "waveInAddBuffer", "waveInUnprepareHeader"):
+        fn = getattr(winmm, fn_name)
+        fn.argtypes = [wintypes.HANDLE, lp_wavehdr, wintypes.UINT]
+        fn.restype = wintypes.UINT
+    for fn_name in ("waveInStart", "waveInStop", "waveInReset", "waveInClose"):
+        fn = getattr(winmm, fn_name)
+        fn.argtypes = [wintypes.HANDLE]
+        fn.restype = wintypes.UINT
+
+
 def compute_pcm16_rms(pcm_bytes: bytes) -> float:
     """Return normalized RMS amplitude (0.0..1.0) for 16-bit signed little-endian PCM."""
     n_samples = len(pcm_bytes) // 2
@@ -215,6 +244,7 @@ class WaveInPCMRecorder:
     def _capture_loop(self) -> None:
         winmm = ctypes.windll.winmm
         kernel32 = ctypes.windll.kernel32
+        _configure_win32_wavein_apis(winmm, kernel32)
         hwi = wintypes.HANDLE()
         event_handle = kernel32.CreateEventW(None, False, False, None)
         if not event_handle:
@@ -231,11 +261,12 @@ class WaveInPCMRecorder:
             wBitsPerSample=_BITS_PER_SAMPLE,
             cbSize=0,
         )
+        cb_ptr = ctypes.c_size_t(int(getattr(event_handle, "value", event_handle) or 0)).value
         rc = int(winmm.waveInOpen(
             ctypes.byref(hwi),
             _WAVE_MAPPER,
             ctypes.byref(wfx),
-            event_handle,
+            cb_ptr,
             0,
             _CALLBACK_EVENT,
         ))

@@ -126,3 +126,95 @@ def test_process_text_skips_retranslation_when_already_translated(tmp_path):
     assert entry["mode"] == "translate_en"
     assert entry["final_text"] == "Live translated output."
     assert entry["raw_text"] == "คำพูดต้นฉบับ"
+
+
+def test_wavein_configures_pointer_sized_win32_handle_signatures_and_lifecycle(monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+    import os
+    from hark.agent import dictate_live
+
+    assert hasattr(dictate_live, "_configure_win32_wavein_apis")
+
+    class _Fn:
+        def __init__(self, impl):
+            self._impl = impl
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            return self._impl(*args)
+
+    high_event = 0x000001A2000003B4
+    high_hwi = 0x000002B3000004C5
+    seen = {"wait": [], "close": [], "open_cb": [], "stopped": False, "unprepared": 0, "closed_hwi": []}
+    captured_pcm = b"\x10\x00" * 160
+
+    class FakeKernel32:
+        def __init__(self):
+            self.CreateEventW = _Fn(lambda *_a: high_event)
+            self.WaitForSingleObject = _Fn(lambda h, ms: (seen["wait"].append(h), 0)[1])
+            self.CloseHandle = _Fn(lambda h: (seen["close"].append(h), 1)[1])
+
+    class FakeWinMM:
+        def __init__(self):
+            def _open(p_hwi, _dev, _wfx, cb, _inst, _flags):
+                seen["open_cb"].append(cb)
+                ctypes.cast(p_hwi, ctypes.POINTER(wintypes.HANDLE))[0] = high_hwi
+                return 0
+
+            def _add(_hwi, p_hdr, _sz):
+                hdr = ctypes.cast(p_hdr, ctypes.POINTER(dictate_live._WAVEHDR)).contents
+                if not seen["stopped"]:
+                    lp_addr = ctypes.c_void_p.from_buffer(hdr, dictate_live._WAVEHDR.lpData.offset).value
+                    ctypes.memmove(lp_addr, captured_pcm, len(captured_pcm))
+                    hdr.dwBytesRecorded = len(captured_pcm)
+                    hdr.dwFlags = dictate_live._WHDR_DONE
+                return 0
+
+            self.waveInOpen = _Fn(_open)
+            self.waveInPrepareHeader = _Fn(lambda *_a: 0)
+            self.waveInAddBuffer = _Fn(_add)
+            self.waveInStart = _Fn(lambda *_a: 0)
+            self.waveInStop = _Fn(lambda *_a: (seen.__setitem__("stopped", True), 0)[1])
+            self.waveInReset = _Fn(lambda *_a: 0)
+            self.waveInUnprepareHeader = _Fn(lambda *_a: (seen.__setitem__("unprepared", seen["unprepared"] + 1), 0)[1])
+            self.waveInClose = _Fn(lambda h: (seen["closed_hwi"].append(h), 0)[1])
+
+    fk = FakeKernel32()
+    fw = FakeWinMM()
+    dictate_live._configure_win32_wavein_apis(fw, fk)
+    assert fk.CreateEventW.restype == wintypes.HANDLE
+    assert fk.WaitForSingleObject.argtypes == [wintypes.HANDLE, wintypes.DWORD]
+    assert fk.CloseHandle.argtypes == [wintypes.HANDLE]
+    assert fw.waveInOpen.argtypes[0] == ctypes.POINTER(wintypes.HANDLE)
+    assert fw.waveInClose.argtypes == [wintypes.HANDLE]
+
+    monkeypatch.setattr(os, "name", "nt", raising=False)
+    monkeypatch.setattr(ctypes, "windll", type("Windll", (), {"kernel32": fk, "winmm": fw})(), raising=False)
+    chunks = []
+    rec = dictate_live.WaveInPCMRecorder(on_chunk=lambda c, rms: chunks.append((len(c), rms)))
+    rec.start()
+    assert rec.is_recording is True
+    pcm, dur_ms = rec.stop()
+    assert len(pcm) >= len(captured_pcm)
+    assert dur_ms >= 0
+    assert seen["open_cb"] == [high_event]
+    assert high_event in seen["wait"]
+    assert seen["close"] == [high_event]
+    assert [getattr(h, "value", h) for h in seen["closed_hwi"]] == [high_hwi]
+    assert seen["unprepared"] == dictate_live._NUM_BUFFERS
+    assert chunks
+
+    # Error path: waveInOpen non-zero still closes the full 64-bit event handle
+    seen["close"].clear()
+    fw_err = FakeWinMM()
+    fw_err.waveInOpen = _Fn(lambda *_a: 4)
+    monkeypatch.setattr(ctypes, "windll", type("Windll", (), {"kernel32": fk, "winmm": fw_err})(), raising=False)
+    rec_err = dictate_live.WaveInPCMRecorder()
+    try:
+        rec_err.start()
+        raise AssertionError("Expected waveInOpen failure")
+    except RuntimeError as exc:
+        assert "waveInOpen failed" in str(exc)
+    assert seen["close"] == [high_event]
