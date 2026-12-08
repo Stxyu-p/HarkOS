@@ -183,3 +183,152 @@ def test_condense_carry_over_summarises_long_transcripts_and_falls_back(home, co
     assert len(fallback) == 1500
     assert fallback.endswith("tools.")
 
+
+
+def test_fetch_url_rejects_private_and_loopback_destinations(monkeypatch):
+    import hark_tools
+
+    for url in (
+        "http://127.0.0.1/admin",
+        "http://10.0.0.8/",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost/",
+    ):
+        try:
+            hark_tools._validate_public_fetch_url(url)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Private destination was accepted: {url}")
+
+
+def test_fetch_url_resolves_public_hosts_and_rejects_private_dns(monkeypatch):
+    import socket
+    import hark_tools
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
+    assert hark_tools._validate_public_fetch_url("https://example.com/path") == "https://example.com/path"
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))])
+    try:
+        hark_tools._validate_public_fetch_url("https://rebind.example/path")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("A hostname resolving to loopback was accepted")
+
+
+def test_fetch_url_rejects_credentials_and_nonstandard_ports():
+    import hark_tools
+
+    for url in ("https://user:pass@example.com/", "https://example.com:8443/"):
+        try:
+            hark_tools._validate_public_fetch_url(url)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Unsafe URL was accepted: {url}")
+
+
+def test_fetch_redirect_rejects_private_network_target(monkeypatch):
+    import socket
+    import urllib.request
+    import hark_tools
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))])
+    handler = hark_tools._PublicFetchRedirectHandler({})
+    request = urllib.request.Request("https://example.com/start")
+    try:
+        handler.redirect_request(request, None, 302, "Found", {}, "http://internal.example/admin")
+    except ValueError as exc:
+        assert "private network" in str(exc).lower() or "local" in str(exc).lower()
+    else:
+        raise AssertionError("Redirect to a private network destination was accepted")
+
+
+def test_fetch_resolves_once_and_returns_pinned_ip(monkeypatch):
+    import socket
+    import hark_tools
+
+    calls = []
+    def fake_resolve(host, port, **kwargs):
+        calls.append((host, port))
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.35", port)),
+        ]
+    monkeypatch.setattr(socket, "getaddrinfo", fake_resolve)
+    resolved = hark_tools._resolve_public_fetch_target("https://example.com/article")
+    assert resolved == ("https://example.com/article", "example.com", 443, "93.184.216.34")
+    assert calls == [("example.com", 443)]
+
+
+def test_fetch_rejects_mixed_public_and_private_dns_answers(monkeypatch):
+    import socket
+    import hark_tools
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.8", 443)),
+    ])
+    with pytest.raises(ValueError, match="private network"):
+        hark_tools._resolve_public_fetch_target("https://mixed-dns.example/")
+
+
+def test_pinned_http_connection_connects_to_validated_ip(monkeypatch):
+    import hark_tools
+
+    calls = []
+    class FakeSocket:
+        pass
+    fake_socket = FakeSocket()
+    monkeypatch.setattr(hark_tools.socket, "create_connection", lambda address, timeout, source: calls.append((address, timeout, source)) or fake_socket)
+    conn = hark_tools._PinnedHTTPConnection("example.com", timeout=7, pinned_ip="93.184.216.34")
+    conn.connect()
+    assert calls == [(("93.184.216.34", 80), 7, None)]
+    assert conn.sock is fake_socket
+
+
+def test_pinned_https_preserves_hostname_for_tls_sni(monkeypatch):
+    import hark_tools
+
+    calls = []
+    class FakeSocket:
+        pass
+    class FakeContext:
+        def wrap_socket(self, sock, server_hostname):
+            calls.append((sock, server_hostname))
+            return "tls-socket"
+    raw_socket = FakeSocket()
+    monkeypatch.setattr(hark_tools.socket, "create_connection", lambda *a, **k: raw_socket)
+    conn = hark_tools._PinnedHTTPSConnection(
+        "example.com", timeout=7, pinned_ip="93.184.216.34", context=FakeContext(),
+    )
+    conn.connect()
+    assert calls == [(raw_socket, "example.com")]
+    assert conn.sock == "tls-socket"
+
+
+def test_fetch_opener_disables_environment_proxies(monkeypatch):
+    import hark_tools
+    captured = {}
+    class Response:
+        headers = {"Content-Type": "text/plain"}
+        def geturl(self): return "https://example.com/file.txt"
+        def read(self, size): return b"hello"
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+    class Opener:
+        def open(self, request, timeout):
+            captured["url"] = request.full_url
+            return Response()
+    def build_opener(*handlers):
+        captured["handlers"] = handlers
+        return Opener()
+    monkeypatch.setattr(hark_tools.urllib.request, "build_opener", build_opener)
+    monkeypatch.setattr(hark_tools, "_resolve_public_fetch_target", lambda url: (url, "example.com", 443, "93.184.216.34"))
+    assert hark_tools._fetch_url_text("https://example.com/file.txt") == ("file.txt", "hello")
+    assert any(isinstance(handler, hark_tools.urllib.request.ProxyHandler) and handler.proxies == {} for handler in captured["handlers"])
+    assert any(isinstance(handler, hark_tools._PinnedHTTPSHandler) for handler in captured["handlers"])

@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import ctypes
 import html as _html
+import http.client
+import ipaddress
 from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -618,17 +622,130 @@ def _split_chunks(text: str, chunk_chars: int) -> list[str]:
     return chunks
 
 
+def _resolve_public_fetch_target(raw: str) -> tuple[str, str, int, str]:
+    """Validate and resolve a public target once; the returned IP is used for the socket."""
+    url = _validate_http_url(raw)
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host or parsed.username is not None or parsed.password is not None:
+        raise ValueError("Web fetch requires a public http(s) URL without embedded credentials.")
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("Web fetch URL has an invalid port.") from exc
+    if port not in (80, 443):
+        raise ValueError("Web fetch only allows standard HTTP/HTTPS ports (80 and 443).")
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".lan", ".home")):
+        raise ValueError("Web fetch cannot access local or private network hosts.")
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise ValueError(f"Web fetch could not resolve the public host: {host}") from exc
+        addresses = list(dict.fromkeys(
+            ipaddress.ip_address(item[4][0].split("%", 1)[0]) for item in resolved
+        ))
+    if not addresses or any(not address.is_global for address in addresses):
+        raise ValueError("Web fetch cannot access local or private network addresses.")
+    # Pin the validated address. The HTTP Host header and TLS SNI still use the hostname.
+    return url, host, port, addresses[0].compressed
+
+
+def _validate_public_fetch_url(raw: str) -> str:
+    return _resolve_public_fetch_target(raw)[0]
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, *args, pinned_ip: str, **kwargs):
+        self._pinned_ip = pinned_ip
+        super().__init__(host, *args, **kwargs)
+
+    def connect(self):
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, *args, pinned_ip: str, **kwargs):
+        self._pinned_ip = pinned_ip
+        super().__init__(host, *args, **kwargs)
+
+    def connect(self):
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self.sock = sock
+            self._tunnel()
+            sock = self.sock
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    handler_order = 490
+
+    def __init__(self, pins):
+        super().__init__()
+        self._pins = pins
+
+    def http_open(self, req):
+        def connection(host, **kwargs):
+            parsed = urllib.parse.urlsplit("//" + host)
+            key = ((parsed.hostname or "").lower(), parsed.port or 80)
+            return _PinnedHTTPConnection(host, pinned_ip=self._pins[key], **kwargs)
+        return self.do_open(connection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    handler_order = 490
+
+    def __init__(self, pins):
+        super().__init__(context=ssl.create_default_context())
+        self._pins = pins
+
+    def https_open(self, req):
+        def connection(host, **kwargs):
+            parsed = urllib.parse.urlsplit("//" + host)
+            key = ((parsed.hostname or "").lower(), parsed.port or 443)
+            return _PinnedHTTPSConnection(host, pinned_ip=self._pins[key], **kwargs)
+        return self.do_open(connection, req, context=self._context, check_hostname=self._check_hostname)
+
+
+class _PublicFetchRedirectHandler(urllib.request.HTTPRedirectHandler):
+    handler_order = 490
+
+    def __init__(self, pins):
+        super().__init__()
+        self._pins = pins
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        _, host, port, pinned_ip = _resolve_public_fetch_target(target)
+        self._pins[(host, port)] = pinned_ip
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 def _fetch_url_text(url: str) -> tuple[str, str]:
-    req = urllib.request.Request(url, headers={"User-Agent": "hark-reader/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    safe_url, host, port, pinned_ip = _resolve_public_fetch_target(url)
+    pins = {(host, port): pinned_ip}
+    req = urllib.request.Request(safe_url, headers={"User-Agent": "hark-reader/1.0"})
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _PublicFetchRedirectHandler(pins),
+        _PinnedHTTPHandler(pins),
+        _PinnedHTTPSHandler(pins),
+    )
+    with opener.open(req, timeout=15) as resp:
         ctype = str(resp.headers.get("Content-Type") or "").lower()
+        final_url = resp.geturl()
         data = resp.read(_READER_MAX_BYTES + 1)
     if len(data) > _READER_MAX_BYTES:
         data = data[:_READER_MAX_BYTES]
     text = data.decode("utf-8", errors="replace")
     if "html" in ctype or "<html" in text[:400].lower() or "<body" in text[:1000].lower():
         return _strip_html(text)
-    return urllib.parse.urlparse(url).path.rsplit("/", 1)[-1] or url, text
+    return urllib.parse.urlsplit(final_url).path.rsplit("/", 1)[-1] or final_url, text
 
 
 def _load_story_source(source: str, project_root: Optional[Path]) -> tuple[str, str]:
