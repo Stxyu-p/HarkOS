@@ -921,6 +921,7 @@ class MissionRunner:
                 text, tool_calls = str(reply.get("text") or "").strip(), list(reply.get("tool_calls") or [])
                 if not tool_calls:
                     self._set_state(rec, MissionState.VERIFYING, bus, "Verifying result", pct=90)
+                    rec.result = text
                     if verifier is not None:
                         ok, note = verifier(rec)
                         if rec._cancel_flag:
@@ -943,7 +944,11 @@ class MissionRunner:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                     rec.result = text
                     return self._set_state(rec, MissionState.DONE, bus, text[:160] or "Mission complete", pct=100)
-                messages.append({"role": "assistant", "content": text, "tool_calls": tool_calls})
+                messages.append({"role": "assistant", "content": text, "tool_calls": [
+                    {"id": str(tc.get("id") or f"call_{i}"), "type": "function",
+                     "function": {"name": str(tc.get("name") or ""),
+                                  "arguments": json.dumps(tc.get("arguments") or {}, ensure_ascii=False, default=str)}}
+                    for i, tc in enumerate(tool_calls, start=1)]})
                 for call_idx, tc in enumerate(tool_calls, start=1):
                     if rec._cancel_flag:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
@@ -1059,7 +1064,8 @@ class MissionRunner:
                     rec.steps.append({"step": step_idx, "tool": t_name, "args": t_args, "output": out, "error": err_msg})
                     self._persist(rec)
                     tool_content = json.dumps(out, ensure_ascii=False, default=str) if isinstance(out, (dict, list)) else str(out)
-                    messages.append({"role": "tool", "name": t_name, "content": tool_content})
+                    messages.append({"role": "tool", "tool_call_id": str(tc.get("id") or f"call_{call_idx}"),
+                                     "name": t_name, "content": tool_content})
                     if fail_streak >= self._strike_limit:
                         rec.error = f"3-strike stuck guard triggered on '{t_name}': {err_msg}"
                         return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)

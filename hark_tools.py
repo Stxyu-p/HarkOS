@@ -1999,6 +1999,40 @@ def _files_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
     return 4
 
 
+def _heal_into_project(raw_path: str, ctx: dict[str, Any]) -> tuple[str, list[str]]:
+    """A project-relative path that misses at the root is tried inside each project folder."""
+    root = str(ctx.get("project_root") or "").strip()
+    if not root or Path(raw_path).is_absolute():
+        return "", []
+    base = Path(root)
+    try:
+        if not base.is_dir():
+            return "", []
+    except OSError:
+        return "", []
+    hits: list[str] = []
+    for child in sorted(base.iterdir()):
+        try:
+            if not child.is_dir() or child.is_symlink():
+                continue
+            cand = child / raw_path
+            if cand.exists():
+                hits.append(str(cand))
+        except OSError:
+            continue
+    if not hits:
+        return "", []
+    # Several projects carry the same relative path (review copies): take the one edited last.
+    def _mtime(p: str) -> float:
+        try:
+            return Path(p).stat().st_mtime
+        except OSError:
+            return 0.0
+
+    hits.sort(key=_mtime, reverse=True)
+    return hits[0], hits[1:5]
+
+
 def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Canonical v3 multi-root file tool backed by hark.tools.files."""
     _ensure_hark_pkg()
@@ -2026,6 +2060,12 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             if resolved is not None:
                 healed_from = raw_path
                 raw_path = str(resolved)
+            else:
+                healed, options = _heal_into_project(raw_path, ctx)
+                if healed:
+                    healed_from = raw_path
+                    raw_path = healed
+                    fuzzy_suggestions = options
     _emit_progress("files", f"files.{action}", str(raw_path or args.get("pattern") or ""), pct=30)
 
     if action == "list":
@@ -2086,6 +2126,8 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     if isinstance(res, dict):
         if healed_from and "error" not in res:
             res = {**res, "resolved_from": healed_from}
+            if fuzzy_suggestions:
+                res["other_matches"] = fuzzy_suggestions
         elif "error" in res and fuzzy_suggestions:
             res = {**res, "suggestions": fuzzy_suggestions, "error": f"{res['error']} Did you mean: {', '.join(fuzzy_suggestions)}?"}
 

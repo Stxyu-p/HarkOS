@@ -1168,3 +1168,49 @@ def test_mission_verification_status_respects_effect_confirmation():
         "command_completed": False, "effect_confirmed": False,
         "verification_level": "precondition_rejected",
     }}) == "failed"
+
+
+def test_mission_verifier_sees_the_final_answer(tmp_path: Path):
+    """The verifier ran before rec.result was assigned, so every verified mission ended FAILED."""
+    seen: list[str] = []
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        return {"text": "All three slides are rebuilt and the deck is exported.", "tool_calls": []}
+
+    def verifier(rec: Any) -> tuple[bool, str]:
+        seen.append(str(getattr(rec, "result", "")))
+        return (bool(rec.result), "" if rec.result else "The mission ended without a written result.")
+
+    mid = runner.start_mission("rebuild the deck", brain, lambda n, a: {"ok": True},
+                               max_steps=3, verifier=verifier)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert seen == ["All three slides are rebuilt and the deck is exported."]
+    assert rec.state.value == "done", (rec.state, rec.error)
+    assert rec.result.startswith("All three slides")
+
+
+def test_a_second_brain_turn_sends_openai_shaped_tool_calls(tmp_path: Path):
+    """The assistant tool_calls had no type/function and the tool reply had no tool_call_id, so
+    every openai_compat mission died with 'tool calls and tool results do not match' (code 11148)."""
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    turns: list[list[dict[str, Any]]] = []
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns.append([dict(m) for m in messages])
+        if len(turns) == 1:
+            return {"text": "checking", "tool_calls": [{"id": "call_abc", "name": "probe", "arguments": {"a": 1}}]}
+        return {"text": "done", "tool_calls": []}
+
+    mid = runner.start_mission("probe twice", brain, lambda n, a: {"ok": True}, max_steps=3)
+    runner.wait(mid, timeout=5.0)
+    assert len(turns) == 2, turns
+    second = turns[1]
+    assistant = [m for m in second if m.get("role") == "assistant" and m.get("tool_calls")][0]
+    call = assistant["tool_calls"][0]
+    assert call["type"] == "function" and call["id"] == "call_abc"
+    assert call["function"]["name"] == "probe"
+    assert json.loads(call["function"]["arguments"]) == {"a": 1}
+    tool_msg = [m for m in second if m.get("role") == "tool"][0]
+    assert tool_msg["tool_call_id"] == "call_abc"

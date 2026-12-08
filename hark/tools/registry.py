@@ -175,14 +175,14 @@ def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
     name = str(tool_name or "").strip().lower()
     a = args if isinstance(args, dict) else {}
     if name == "files":
-        raw_path = str(a.get("path") or "").replace("\\", "/").strip("/")
-        if not raw_path:
-            proj = "workspace"
-        elif "/" in raw_path:
-            proj = raw_path.split("/", 1)[0]
-        else:
-            proj = "_root_"
-        return f"files:{str(a.get('action') or 'write').lower()}:{proj}"
+        raw = str(a.get("path") or "").replace("\\", "/").strip()
+        action = str(a.get("action") or "write").lower()
+        if not raw:
+            return f"files:{action}:workspace"
+        parts = [p for p in raw.split("/") if p and not re.fullmatch(r"[A-Za-z]:", p)]
+        # Scope to the file's own folder: one grant must never cover a whole drive.
+        folder = "/".join(parts[:-1]) or "_root_"
+        return f"files:{action}:{folder[-80:]}"
     if name == "browser":
         url = str(a.get("url") or "").strip()
         if not url:

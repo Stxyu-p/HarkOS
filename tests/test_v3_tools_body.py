@@ -600,3 +600,25 @@ def test_memcore_dictionary_expansion_and_skill_proof() -> None:
     assert sel["selected"]["name"] == "memcore"
     assert sp.evolve_queue()["ok"] is True
     assert sp.evolve_digest()["ok"] is True
+
+
+def test_a_project_relative_path_heals_into_the_project_folder(core, tmp_path, monkeypatch):
+    """project_root is the workspace, so 'src/x.js' missed one level up and every read failed."""
+    import os
+
+    ws = tmp_path / "Workspace"
+    (ws / "alpha" / "src").mkdir(parents=True)
+    (ws / "beta" / "src").mkdir(parents=True)
+    old = ws / "alpha" / "src" / "unit.js"
+    new = ws / "beta" / "src" / "unit.js"
+    old.write_text("export const alpha = 1\n", encoding="utf-8")
+    new.write_text("export const beta = 1\n", encoding="utf-8")
+    os.utime(old, (1_000_000, 1_000_000))
+
+    monkeypatch.setattr(core, "load_settings", lambda: {
+        **core.DEFAULT_SETTINGS, "project_root": str(ws), "fs_access_mode": "workspace"})
+    out = core.run_server_tool("files", {"action": "read", "path": "src/unit.js"}, {})
+    assert "error" not in out, out
+    assert "beta" in out["text"], "the copy edited last wins"
+    assert out["resolved_from"] == "src/unit.js"
+    assert out["other_matches"], "the other copy is disclosed, not hidden"
