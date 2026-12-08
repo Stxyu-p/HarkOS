@@ -37,7 +37,13 @@ def _standalone_client(tmp_path: Path, monkeypatch):
     core = api._core()
     core.APPROVAL_QUEUE.clear()
     core.PROGRESS_BUS.clear()
-    return TestClient(app), core, serve
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    index = client.get("/")
+    import re
+    token = re.search(r'<meta\s+name="hark-ui-token"\s+content="([^"]+)"', index.text)
+    assert token is not None
+    client.headers.update({"X-Hark-UI-Token": token.group(1), "Origin": "http://127.0.0.1:7865"})
+    return client, core, serve
 
 
 def test_v3_status_settings_thinking_guard_and_thai_memory(tmp_path, monkeypatch):
@@ -178,8 +184,15 @@ def test_tier4_approval_rejects_voice_with_http_403_and_allows_ui_click(tmp_path
     r_t2 = client.post("/api/plugins/hark/approvals/answer", json={"id": t2.id, "approve": True, "source": "voice"})
     assert r_t2.status_code == 200 and r_t2.json()["approval"]["status"] == "approved"
 
-    # Tier 4 succeeds ONLY with source="ui_click"
-    r_click = client.post("/api/plugins/hark/approvals/answer", json={"id": t4.id, "approve": True, "source": "ui_click"})
+    # Tier 4 succeeds ONLY with a server-issued proof from this browser session
+    r_proof = client.post(
+        f"/api/plugins/hark/approvals/{t4.id}/proof", headers={"X-Hark-UI-Action": "click"}
+    )
+    assert r_proof.status_code == 200
+    r_click = client.post(
+        "/api/plugins/hark/approvals/answer",
+        json={"id": t4.id, "approve": True, "source": "ui_click", "approval_proof": r_proof.json()["approval_proof"]},
+    )
     assert r_click.status_code == 200 and r_click.json()["approval"]["status"] == "approved"
     assert applied == [True]
 
@@ -268,8 +281,19 @@ def test_brain_test_trinity_mcp_crud_and_evolution(tmp_path, monkeypatch):
     )
     assert rec["status"] == "verified" and rec["approval_id"]
 
-    # Approve via UI click applies the evolution patch!
-    r_app = client.post("/api/plugins/hark/approvals/answer", json={"id": rec["approval_id"], "approve": True, "source": "ui_click"})
+    # Approve via a server-issued UI click proof to apply the evolution patch.
+    r_proof = client.post(
+        f"/api/plugins/hark/approvals/{rec['approval_id']}/proof",
+        headers={"X-Hark-UI-Action": "click"},
+    )
+    assert r_proof.status_code == 200
+    r_app = client.post(
+        "/api/plugins/hark/approvals/answer",
+        json={
+            "id": rec["approval_id"], "approve": True, "source": "ui_click",
+            "approval_proof": r_proof.json()["approval_proof"],
+        },
+    )
     assert r_app.status_code == 200
     assert src_file.read_text(encoding="utf-8") == "VALUE = 2\n"
 

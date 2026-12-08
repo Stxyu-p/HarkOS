@@ -88,6 +88,22 @@ async def get_status() -> dict[str, Any]:
     return await asyncio.to_thread(_core().status)
 
 
+def _require_ui_session(request: Request, core: Any = None) -> str:
+    """Return the verified browser UI session or reject the request."""
+    core = core or _core()
+    session_id = str(request.cookies.get("hark_ui_session") or "").strip()
+    ui_token = str(request.headers.get("X-Hark-UI-Token") or "").strip()
+    if not core.UI_SESSIONS.verify(session_id, ui_token):
+        raise HTTPException(status_code=403, detail="A verified HARK UI session is required.")
+    return session_id
+
+
+def _require_ui_click(request: Request, core: Any = None) -> str:
+    if str(request.headers.get("X-Hark-UI-Action") or "").strip().lower() != "click":
+        raise HTTPException(status_code=403, detail="An explicit UI click is required.")
+    return _require_ui_session(request, core)
+
+
 def _require_loopback_credential_write(request: Request) -> None:
     """Secret writes are accepted only from a local browser on the same machine."""
     client_host = request.client.host if request.client else ""
@@ -190,12 +206,47 @@ async def get_look(mode: Optional[str] = None) -> dict[str, Any]:
     return await asyncio.to_thread(_core().capture_screen)
 
 
+@router.post("/edit/proof")
+async def post_edit_proof(body: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Issue a single-use proof bound to the parked edit and verified UI session."""
+    core = _core()
+    session_id = _require_ui_click(request, core)
+    payload = body if isinstance(body, dict) else {}
+    try:
+        issued = await asyncio.to_thread(
+            core.issue_edit_proof, str(payload.get("id") or ""), session_id=session_id,
+            approve=bool(payload.get("approve", True)),
+        )
+        return {"ok": True, "approval_proof": issued["proof"], "expires_at": issued["expires_at"]}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
 @router.post("/edit/answer")
-async def post_edit_answer(body: dict[str, Any]) -> dict[str, Any]:
-    """The user's answer to the one edit waiting on screen: apply it, or drop it."""
-    body = body or {}
-    return {"ok": True, **await asyncio.to_thread(
-        _core().answer_edit, bool(body.get("approve")), str(body.get("id") or ""))}
+async def post_edit_answer(body: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Apply or deny the parked edit; Tier 2 keeps voice approval, click-only edits require proof."""
+    core = _core()
+    payload = body if isinstance(body, dict) else {}
+    approve = bool(payload.get("approve"))
+    edit_id = str(payload.get("id") or "")
+    source = str(payload.get("source") or "").strip().lower()
+    click_only = await asyncio.to_thread(core.edit_requires_click, edit_id)
+    if click_only and source != "ui_click":
+        raise HTTPException(status_code=403, detail="This file edit requires an explicit UI click.")
+    if source == "ui_click":
+        session_id = _require_ui_session(request, core)
+        try:
+            await asyncio.to_thread(
+                core.verify_edit_proof, edit_id, payload.get("approval_proof"),
+                session_id=session_id, approve=approve,
+            )
+        except (PermissionError, KeyError, ValueError) as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from None
+    elif source != "voice":
+        raise HTTPException(status_code=403, detail="File edit decision must come from voice or a verified UI click.")
+    return {"ok": True, **await asyncio.to_thread(core.answer_edit, approve, edit_id)}
 
 
 @router.get("/models/registry")
@@ -544,6 +595,8 @@ def _answer_approval_sync(
     source: str,
     *,
     scope_grant: bool = False,
+    proof: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> dict[str, Any]:
     queue = core.APPROVAL_QUEUE
     item = queue.get(approval_id)
@@ -551,36 +604,56 @@ def _answer_approval_sync(
         raise KeyError(f"Unknown approval id: {approval_id}")
     if item.tier >= 4 and source != "ui_click":
         raise PermissionError("Tier 4 approvals require explicit UI click; voice approval is forbidden.")
-    if scope_grant and (item.tier >= 4 or source != "ui_click"):
-        raise PermissionError("Scope approval grants require explicit UI click and are forbidden for Tier 4.")
+    if (item.tier >= 4 or scope_grant) and (not proof or not session_id):
+        raise PermissionError("A server-verifiable UI click proof is required for this approval.")
+    if scope_grant and (item.tier >= 4 or source != "ui_click" or not approve):
+        raise PermissionError("Scope grants require an approved Tier 2–3 action and a verified UI click.")
 
     scope_granted_key = ""
     payload = item.payload if isinstance(item.payload, dict) else {}
-    if approve and scope_grant:
+    scopes = getattr(core, "APPROVAL_SCOPES", None)
+    if scope_grant and scopes is None:
+        raise PermissionError("Approval scope store is unavailable; the approval was not applied.")
+    scope_key = ""
+    if scope_grant:
         raw_scope = payload.get("scope_key") if "scope_key" in payload else f"{item.action}:tier{item.tier}"
         scope_key = str(raw_scope or "").strip()
         if not scope_key:
             raise PermissionError("Scope approval grant is unavailable when target scope is unknown.")
-        scopes = getattr(core, "APPROVAL_SCOPES", None)
-        if scopes is not None:
-            scope_granted_key = scopes.grant(scope_key, tier=item.tier, source=source)
-
-    # Check if a running mission is paused on this approval_id
     mission_id = str(payload.get("mission_id") or "")
+    resolved = None
     if mission_id:
         rec = core.MISSION_RUNNER.get_mission(mission_id)
         if rec is not None and (rec.pending_approval or {}).get("approval_id") == approval_id:
-            core.MISSION_RUNNER.resume(mission_id, approved=approve, source=source)
-            updated = queue.get(approval_id)
-            out = updated.to_dict() if updated else item.to_dict()
-            meta = {
-                **out, "approved": bool(approve), "tool": str(payload.get("tool") or out.get("action") or ""),
-                "scope_granted": scope_granted_key, "mission_id": mission_id,
-            }
-            core.PROGRESS_BUS.emit("approval", "resolved", f"{out['action']}: {out['status']}", status="done", meta=meta)
-            return {"ok": True, "approval": out, "mission_id": mission_id, "scope_granted": scope_granted_key}
+            resumed = core.MISSION_RUNNER.resume(
+                mission_id, approved=approve, source=source, proof=proof, session_id=session_id
+            )
+            if not resumed:
+                raise ValueError("Mission is no longer waiting on this approval.")
+            resolved = queue.get(approval_id)
+            if resolved is None or resolved.status not in ("approved", "rejected"):
+                raise ValueError("Mission approval did not resolve the pending queue item.")
+    if resolved is None:
+        resolved = queue.answer(
+            approval_id, approve, source=source, proof=proof, session_id=session_id
+        )
 
-    resolved = queue.answer(approval_id, approve, source=source)
+    if approve and scope_grant:
+        scopes = getattr(core, "APPROVAL_SCOPES", None)
+        if scopes is not None:
+            scope_granted_key = scopes.grant(
+                scope_key, tier=item.tier, source=source, approval_receipt=resolved.approval_receipt
+            )
+
+    if mission_id and resolved is not None:
+        out = resolved.to_dict()
+        meta = {
+            **out, "approved": bool(approve), "tool": str(payload.get("tool") or out.get("action") or ""),
+            "scope_granted": scope_granted_key, "mission_id": mission_id,
+        }
+        core.PROGRESS_BUS.emit("approval", "resolved", f"{out['action']}: {out['status']}", status="done", meta=meta)
+        return {"ok": True, "approval": out, "mission_id": mission_id, "scope_granted": scope_granted_key}
+
     extra: dict[str, Any] = {}
     resumed_result = getattr(resolved, "callback_result", None)
     if approve and resolved.action == "dev_evolution_patch":
@@ -608,8 +681,25 @@ def _answer_approval_sync(
     return {"ok": True, "approval": out, "scope_granted": scope_granted_key, **extra}
 
 
+@router.post("/approvals/{approval_id}/proof")
+async def post_approval_proof(approval_id: str, request: Request, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    core = _core()
+    session_id = _require_ui_click(request, core)
+    payload = body if isinstance(body, dict) else {}
+    try:
+        issued = await asyncio.to_thread(
+            core.APPROVAL_QUEUE.issue_proof, approval_id, session_id=session_id,
+            approve=bool(payload.get("approve", True)),
+        )
+        return {"ok": True, "approval_proof": issued["proof"], "expires_at": issued["expires_at"]}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
 @router.post("/approvals/answer")
-async def post_approvals_answer(body: dict[str, Any]) -> dict[str, Any]:
+async def post_approvals_answer(body: dict[str, Any], request: Request) -> dict[str, Any]:
     body = body if isinstance(body, dict) else {}
     approval_id = str(body.get("id") or body.get("approval_id") or "").strip()
     if not approval_id:
@@ -618,9 +708,14 @@ async def post_approvals_answer(body: dict[str, Any]) -> dict[str, Any]:
     scope_grant = bool(body.get("scope_grant"))
     # Never default missing source to 'ui_click': Tier 4 and scope_grant MUST explicitly prove UI click origin.
     source = str(body.get("source") or "").strip() or "unknown"
+    proof = str(body.get("approval_proof") or "").strip() or None
+    session_id = None
+    if proof or scope_grant or source == "ui_click":
+        session_id = _require_ui_session(request, _core())
     try:
         return await asyncio.to_thread(
-            _answer_approval_sync, _core(), approval_id, approve, source, scope_grant=scope_grant
+            _answer_approval_sync, _core(), approval_id, approve, source,
+            scope_grant=scope_grant, proof=proof, session_id=session_id,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from None

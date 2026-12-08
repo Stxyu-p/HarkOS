@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import ipaddress
+import hmac
 import os
 from pathlib import Path
 import shutil
@@ -31,8 +33,8 @@ if DEVDEPS.is_dir() and str(DEVDEPS) not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, JSONResponse
 
 
 def _load_hotkey_mod():
@@ -152,19 +154,77 @@ def launch_desktop_app(
     return "browser"
 
 
-def create_app(api_mod: Any = None) -> FastAPI:
-    """Build the standalone FastAPI application sharing dashboard/plugin_api.py."""
+def create_app(
+    api_mod: Any = None, *, host: str = "127.0.0.1", auth_token: Optional[str] = None
+) -> FastAPI:
+    """Build the standalone app with a loopback-only UI trust boundary by default."""
     os.environ.setdefault("HARK_STANDALONE", "1")
     api = api_mod if api_mod is not None else _load_plugin_api()
     core = api._core()
     core.COMMAND_BUS = COMMAND_BUS
 
+    bind_host = str(host or "127.0.0.1").strip()
+    bearer_token = str(auth_token if auth_token is not None else os.environ.get("HARK_AUTH_TOKEN") or "").strip()
+    try:
+        bind_address = ipaddress.ip_address(bind_host)
+        mapped_bind = getattr(bind_address, "ipv4_mapped", None)
+        host_loopback = bind_address.is_loopback or bool(mapped_bind and mapped_bind.is_loopback)
+    except ValueError:
+        host_loopback = bind_host.lower() == "localhost"
+    if not host_loopback and len(bearer_token) < 24:
+        raise RuntimeError("non-loopback HARK binding requires HARK_AUTH_TOKEN with at least 24 characters.")
+
     app = FastAPI(title="hark standalone", docs_url=None, redoc_url=None)
+
+    @app.middleware("http")
+    async def enforce_standalone_write_boundary(request, call_next):
+        method = request.method.upper()
+        client_host = request.client.host if request.client else ""
+        try:
+            client_address = ipaddress.ip_address(client_host)
+            mapped_client = getattr(client_address, "ipv4_mapped", None)
+            client_loopback = client_address.is_loopback or bool(mapped_client and mapped_client.is_loopback)
+        except ValueError:
+            client_loopback = False
+        if not client_loopback:
+            if host_loopback:
+                return JSONResponse({"detail": "This HARK server accepts requests from this device only."}, status_code=403)
+            if method == "OPTIONS":
+                return await call_next(request)
+            supplied = request.headers.get("authorization", "")
+            expected = f"Bearer {bearer_token}"
+            if not hmac.compare_digest(supplied, expected):
+                return JSONResponse({"detail": "A valid bearer token is required for remote access."}, status_code=401)
+            return await call_next(request)
+        if method in {"GET", "HEAD", "OPTIONS"}:
+            return await call_next(request)
+        origin = request.headers.get("origin", "")
+        if origin:
+            from urllib.parse import urlsplit
+            origin_host = (urlsplit(origin).hostname or "").lower()
+            if origin_host not in {"localhost", "127.0.0.1", "::1"}:
+                return JSONResponse({"detail": "Cross-origin writes are forbidden."}, status_code=403)
+        session_id = request.cookies.get("hark_ui_session")
+        ui_token = request.headers.get("X-Hark-UI-Token")
+        if not core.UI_SESSIONS.verify(session_id, ui_token):
+            return JSONResponse({"detail": "A verified HARK UI session is required."}, status_code=403)
+        return await call_next(request)
+
     app.include_router(api.router, prefix="/api/plugins/hark")
 
     @app.get("/", response_class=HTMLResponse)
-    async def index() -> str:
-        return _standalone_asset("index.html")
+    async def index(request: Request) -> HTMLResponse:
+        session_id, ui_token, _ = core.UI_SESSIONS.ensure_session(request.cookies.get("hark_ui_session"))
+        html = _standalone_asset("index.html")
+        html = html.replace("</head>", f'<meta name="hark-ui-token" content="{ui_token}"></head>', 1)
+        response = HTMLResponse(html)
+        response.set_cookie(
+            "hark_ui_session", session_id, httponly=True, secure=request.url.scheme == "https",
+            samesite="strict", path="/", max_age=60 * 60 * 24 * 30,
+        )
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        response.headers["Pragma"] = "no-cache"
+        return response
 
     @app.get("/overlay", response_class=HTMLResponse)
     async def overlay_page() -> str:
@@ -314,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("HARK_STANDALONE", "1")
     url = f"http://{args.host}:{args.port}"
     api_mod = _load_plugin_api()
-    app = create_app(api_mod=api_mod)
+    app = create_app(api_mod=api_mod, host=args.host, auth_token=os.environ.get("HARK_AUTH_TOKEN"))
     core = api_mod._core()
     settings = core.load_settings()
 

@@ -14,7 +14,11 @@ def test_scope_store_click_only_and_never_tier4():
         store.grant("files:write:hark", tier=2, source="voice")
     with pytest.raises(PermissionError):
         store.grant("shell:destructive", tier=4, source="ui_click")
-    store.grant("files:write:hark", tier=2, source="ui_click")
+    queue = ApprovalQueue()
+    item = queue.propose("files", "Write a file", tier=2, payload={"path": "a.py"})
+    proof = queue.issue_proof(item.id, session_id="ui-session")
+    receipt_item = queue.answer(item.id, True, source="ui_click", proof=proof["proof"], session_id="ui-session")
+    store.grant("files:write:hark", tier=2, source="ui_click", approval_receipt=receipt_item.approval_receipt)
     assert store.is_allowed("files:write:hark", tier=2) is True
     assert store.is_allowed("files:write:hark", tier=4) is False
     assert store.clear() == 1
@@ -46,7 +50,11 @@ def test_direct_parked_tool_auto_resumes_and_emits_sse(monkeypatch):
     monkeypatch.setattr(hark_core, "run_server_tool", lambda n, a, c=None: pipe.execute(n, a, c or {}))
     monkeypatch.setattr(hark_core.PROGRESS_BUS, "emit", lambda *a, **kw: emitted.append((a, kw)))
 
-    res = hark_api._answer_approval_sync(hark_core, aid, True, "ui_click", scope_grant=True)
+    proof = q.issue_proof(aid, session_id="ui-session")
+    res = hark_api._answer_approval_sync(
+        hark_core, aid, True, "ui_click", scope_grant=True,
+        proof=proof["proof"], session_id="ui-session",
+    )
     assert res["ok"] is True
     assert res["resumed_result"]["status"] == "applied"
     assert len(executed) == 1

@@ -310,13 +310,70 @@ def edit_project_file(args: dict[str, Any]) -> dict[str, Any]:
         _EDIT_PENDING[scope] = {
             "id": token, "path": path, "rel": str(args.get("path")), "op": op,
             "before": before, "after": after, "line": line, "text": updated,
-            "digest": digest, "at": time.time(),
+            "digest": digest, "tier": 2, "click_only": False, "at": time.time(),
         }
-    change = {"id": token, "path": str(args.get("path")), "op": op, "line": line,
-              "before": before[:400], "after": after[:400]}
+    change = {
+        "id": token, "path": str(args.get("path")), "op": op, "line": line,
+        "before": before[:400], "after": after[:400], "tier": 2, "click_only": False,
+    }
     return {"status": "needs_approval", **change, "edit_approval": change,
             "note": "Nothing was written. Say what will change in one sentence and ask the user to "
                     "approve it on screen; only the tool result says it was applied."}
+
+
+def edit_requires_click(edit_id: str = "") -> bool:
+    """Whether the current parked edit is explicitly classified as click-only Tier 4."""
+    scope = edit_scope_key()
+    with _EDIT_LOCK:
+        pending = _EDIT_PENDING.get(scope)
+        if not pending or (edit_id and edit_id != pending["id"]):
+            return False
+        return bool(pending.get("click_only") or int(pending.get("tier") or 0) >= 4)
+
+
+def issue_edit_proof(edit_id: str, *, session_id: str, approve: bool = True, ttl: float = 60.0) -> dict[str, Any]:
+    """Mint a server-verifiable single-use UI click proof for the currently parked file edit."""
+    from hark.core.approvals import EDIT_PROOFS
+
+    scope = edit_scope_key()
+    with _EDIT_LOCK:
+        pending = _EDIT_PENDING.get(scope)
+        if not pending or (edit_id and edit_id != pending["id"]):
+            raise KeyError("No matching pending file edit.")
+        if time.time() - float(pending["at"]) > _EDIT_TTL:
+            _EDIT_PENDING.pop(scope, None)
+            raise ValueError("Pending file edit has expired.")
+        payload = {
+            "path": pending["rel"],
+            "op": pending["op"],
+            "digest": pending["digest"],
+            "tier": int(pending.get("tier") or 0),
+            "click_only": bool(pending.get("click_only")),
+            "__approval_decision__": bool(approve),
+        }
+        tid = str(pending["id"])
+    return EDIT_PROOFS.issue(tid, "edit_project_file", payload, session_id=session_id, ttl=ttl)
+
+
+def verify_edit_proof(edit_id: str, proof: Optional[str], *, session_id: Optional[str], approve: bool = True) -> Any:
+    """Verify and consume a single-use UI click proof for the currently parked file edit."""
+    from hark.core.approvals import EDIT_PROOFS
+
+    scope = edit_scope_key()
+    with _EDIT_LOCK:
+        pending = _EDIT_PENDING.get(scope)
+        if not pending or (edit_id and edit_id != pending["id"]):
+            raise PermissionError("No matching pending file edit for approval proof.")
+        payload = {
+            "path": pending["rel"],
+            "op": pending["op"],
+            "digest": pending["digest"],
+            "tier": int(pending.get("tier") or 0),
+            "click_only": bool(pending.get("click_only")),
+            "__approval_decision__": bool(approve),
+        }
+        tid = str(pending["id"])
+    return EDIT_PROOFS.verify_and_consume(tid, "edit_project_file", payload, proof, session_id=session_id)
 
 
 def answer_edit(approve: bool, edit_id: str = "") -> dict[str, Any]:

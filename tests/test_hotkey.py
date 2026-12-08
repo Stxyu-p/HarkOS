@@ -47,7 +47,12 @@ def test_command_bus_monotonic_seq_and_serve_endpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("HARK_KEYS_PATH", str(keys_file))
 
     serve = _load("hark_serve_hk_t", "hark_serve.py")
-    client = TestClient(serve.create_app())
+    client = TestClient(serve.create_app(), client=("127.0.0.1", 50010))
+    import re
+    index = client.get("/")
+    token = re.search(r'<meta\s+name="hark-ui-token"\s+content="([^"]+)"', index.text)
+    assert token is not None
+    client.headers.update({"X-Hark-UI-Token": token.group(1), "Origin": "http://127.0.0.1:7865"})
 
     r0 = client.get("/api/plugins/hark/commands?since=0").json()
     base = r0["seq"]

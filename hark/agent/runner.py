@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
+import inspect
 import json
 import os
 import queue
@@ -358,13 +359,29 @@ def _call_brain(
         resp = fn(messages, system=system)
     return resp if isinstance(resp, dict) else {"text": str(resp or ""), "tool_calls": []}
 
-def _call_tool(executor: Callable[..., Any], name: str, args: dict[str, Any], approved: bool = False) -> Any:
+def _call_tool(
+    executor: Callable[..., Any], name: str, args: dict[str, Any], approved: bool = False,
+    approval_source: Optional[str] = None,
+) -> Any:
     if not approved:
         return executor(name, args)
     try:
-        return executor(name, args, approved=True)
-    except TypeError:
+        parameters = inspect.signature(executor).parameters
+    except (TypeError, ValueError):
         return executor(name, {**args, "_approved": True})
+    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    kwargs: dict[str, Any] = {}
+    approved_param = parameters.get("approved")
+    if accepts_kwargs or (approved_param and approved_param.kind != inspect.Parameter.POSITIONAL_ONLY):
+        kwargs["approved"] = True
+    source_param = parameters.get("approval_source")
+    if approval_source is not None and (
+        accepts_kwargs or (source_param and source_param.kind != inspect.Parameter.POSITIONAL_ONLY)
+    ):
+        kwargs["approval_source"] = approval_source
+    if kwargs:
+        return executor(name, args, **kwargs)
+    return executor(name, {**args, "_approved": True})
 
 
 class MissionJournal:
@@ -713,16 +730,28 @@ class MissionRunner:
         self._persist(rec)
         return True
 
-    def resume(self, mission_id: str, approved: bool = True, source: str = "ui_click", note: str = "") -> bool:
+    def resume(
+        self, mission_id: str, approved: bool = True, source: str = "ui_click", note: str = "",
+        *, proof: Optional[str] = None, session_id: Optional[str] = None,
+    ) -> bool:
         """Resume a mission waiting on Tier 2/4 approval or human pause."""
         rec = self.get_mission(mission_id)
         if rec is None or rec.state not in (MissionState.WAITING_APPROVAL, MissionState.PAUSED_HUMAN):
             return False
         pending = rec.pending_approval or {}
-        if int(pending.get("tier") or 0) >= 4 and source != "ui_click":
-            raise PermissionError("Tier 4 approvals require explicit UI click; voice approval is forbidden.")
-        if rec._approval_queue is not None and pending.get("approval_id"):
-            rec._approval_queue.answer(pending["approval_id"], approved, source=source)
+        tier = int(pending.get("tier") or 0)
+        approval_id = str(pending.get("approval_id") or "").strip()
+        if tier >= 4:
+            if source != "ui_click":
+                raise PermissionError("Tier 4 approvals require explicit UI click; voice approval is forbidden.")
+            if not approval_id or not proof or not session_id:
+                raise PermissionError("Tier 4 mission approvals require a server-verifiable UI click proof.")
+        if approval_id:
+            if rec._approval_queue is None:
+                raise PermissionError("Approval requires its server-verifiable approval queue.")
+            rec._approval_queue.answer(
+                pending["approval_id"], approved, source=source, proof=proof, session_id=session_id
+            )
         rec._resume_decision, rec.updated_at = {"approved": bool(approved), "source": source, "note": note}, time.time()
         self._persist(rec)
         rec._resume_ev.set()
@@ -827,7 +856,7 @@ class MissionRunner:
         if invocation is not None:
             self._set_tool_invocation_state(rec, invocation, "in_progress", increment_attempt=True)
         try:
-            return _call_tool(tool_executor, t_name, t_args, approved=True), "", pre
+            return _call_tool(tool_executor, t_name, t_args, approved=True, approval_source=dec.get("source")), "", pre
         except Exception as exc:
             error_result = {"error": str(exc)}
             if invocation is not None:

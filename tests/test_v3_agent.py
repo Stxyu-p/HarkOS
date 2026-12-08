@@ -22,7 +22,29 @@ from hark.agent import (
     paste_at_cursor,
 )
 from hark.agent.dictate import VK_C, VK_CONTROL, VK_SHIFT, VK_V
+from hark.agent.runner import _call_tool
 from hark.core.approvals import ApprovalQueue
+
+
+def test_approved_tool_dispatch_forwards_source_without_retrying_internal_typeerror():
+    calls = []
+
+    def executor(name, args, *, approved=False, approval_source=None):
+        calls.append((name, args, approved, approval_source))
+        raise TypeError("executor implementation failed")
+
+    with pytest.raises(TypeError, match="executor implementation failed"):
+        _call_tool(executor, "shell", {"cmd": "safe"}, approved=True, approval_source="ui_click")
+    assert calls == [("shell", {"cmd": "safe"}, True, "ui_click")]
+
+    legacy_calls = []
+
+    def legacy_executor(name, args):
+        legacy_calls.append((name, args))
+        return {"ok": True}
+
+    assert _call_tool(legacy_executor, "files", {"path": "a.txt"}, approved=True) == {"ok": True}
+    assert legacy_calls == [("files", {"path": "a.txt", "_approved": True})]
 
 
 # --- Lightweight duck-typed test doubles ---
@@ -56,10 +78,18 @@ class DummyApprovalQueue:
         self.items[aid] = item
         return item
 
-    def answer(self, approval_id: str, approve: bool, source: str = "ui_click"):
+    def issue_proof(self, approval_id: str, *, session_id: str, approve: bool = True):
+        return {"proof": f"{approval_id}:{session_id}:{int(bool(approve))}"}
+
+    def answer(
+        self, approval_id: str, approve: bool, source: str = "ui_click",
+        *, proof: str | None = None, session_id: str | None = None,
+    ):
         item = self.items[approval_id]
-        if item["tier"] >= 4 and source != "ui_click":
-            raise PermissionError("Tier 4 approvals require explicit UI click; voice approval is forbidden.")
+        if item["tier"] >= 4:
+            expected = f"{approval_id}:{session_id}:{int(bool(approve))}"
+            if source != "ui_click" or not session_id or proof != expected:
+                raise PermissionError("Tier 4 approvals require a server-verifiable UI click proof.")
         item["status"] = "approved" if approve else "denied"
         item["source"] = source
         return item
@@ -247,8 +277,12 @@ def test_mission_runner_tier4_approval_pause_resume_and_voice_rejection(tmp_path
     with pytest.raises(PermissionError):
         runner.resume(mid, approved=True, source="voice")
 
-    # Explicit UI click resumes and executes the approved tool
-    assert runner.resume(mid, approved=True, source="ui_click") is True
+    # Explicit UI click proof resumes and executes the approved tool
+    aid = m.pending_approval["approval_id"]
+    proof = aq.issue_proof(aid, session_id="test-ui-session")
+    assert runner.resume(
+        mid, approved=True, source="ui_click", proof=proof["proof"], session_id="test-ui-session"
+    ) is True
     rec = runner.wait(mid, timeout=5.0)
     assert rec is not None and rec.state == MissionState.DONE
     assert approved_calls == [False, True]

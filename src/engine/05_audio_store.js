@@ -574,12 +574,19 @@ function createGeminiLiveEngine(env) {
       return
     }
 
-    set({ editApproval: null })
     const approved = choice === true || choice === 'approve'
     try {
-      const out = await env.rest('/edit/answer', {
-        method: 'POST', body: { id: pending.id, approve: approved, source: resolvedSource }
-      })
+      let approval_proof
+      if (resolvedSource === 'ui_click') {
+        const issued = await env.rest('/edit/proof', {
+          method: 'POST', body: { id: pending.id, approve: approved }, headers: { 'X-Hark-UI-Action': 'click' }
+        })
+        approval_proof = issued.approval_proof
+      }
+      const answerBody = { id: pending.id, approve: approved, source: resolvedSource }
+      if (approval_proof) answerBody.approval_proof = approval_proof
+      const out = await env.rest('/edit/answer', { method: 'POST', body: answerBody })
+      set({ editApproval: null })
       const said = out && out.status === 'applied'
         ? `The user approved the change to ${pending.path}; it is written.`
         : out && out.status === 'denied'

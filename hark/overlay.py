@@ -224,7 +224,9 @@ class FloatingOrbOverlay:
         queue = getattr(sys.modules.get("hark.core.approvals"), "APPROVAL_QUEUE", None)
         try:
             if queue is not None:
-                queue.answer(aid, approve=approve, source="ui_click")
+                sid = "native_overlay"
+                issued = queue.issue_proof(aid, session_id=sid, approve=approve)
+                queue.answer(aid, approve=approve, source="ui_click", proof=issued["proof"], session_id=sid)
         except Exception:
             pass
 

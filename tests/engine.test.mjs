@@ -119,6 +119,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
       journalNotes.push(opts && opts.body)
       return { ok: true, status: 'saved' }
     }
+    if (path === '/edit/proof') return { ok: true, approval_proof: 'proof-e1' }
     if (path === '/edit/answer') {
       editAnswers.push(opts && opts.body)
       return { ok: true, status: opts && opts.body && opts.body.approve ? 'applied' : 'denied' }
@@ -609,7 +610,7 @@ test('a file edit waits on screen, and the click is what applies it', async () =
   assert.equal(t.engine.snapshot().editApproval.after, 'moon')
   await t.engine.answerEdit('approve')
   assert.equal(state.editApproval, null, 'the card goes away once answered')
-  assert.deepEqual(t.editAnswers.at(-1), { id: 'e1', approve: true, source: 'ui_click' })
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e1', approve: true, source: 'ui_click', approval_proof: 'proof-e1' })
   await t.engine.stop()
 })
 
@@ -1781,7 +1782,7 @@ test('Tier 4 / click_only edit strictly ignores voice approval and only accepts 
   // Explicit ui_click succeeds.
   await t.engine.answerEdit('approve', 'ui_click')
   assert.equal(state.editApproval, null)
-  assert.deepEqual(t.editAnswers.at(-1), { id: 'e-t4', approve: true, source: 'ui_click' })
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e-t4', approve: true, source: 'ui_click', approval_proof: 'proof-e1' })
 
   // Case 2: click_only === true (even with lower tier)
   state.editApproval = { id: 'e-co', path: 'secret.txt', op: 'replace', line: 1, before: 'x', after: 'y', tier: 2, click_only: true }
@@ -1792,7 +1793,7 @@ test('Tier 4 / click_only edit strictly ignores voice approval and only accepts 
 
   await t.engine.answerEdit('deny', 'ui_click')
   assert.equal(state.editApproval, null)
-  assert.deepEqual(t.editAnswers.at(-1), { id: 'e-co', approve: false, source: 'ui_click' })
+  assert.deepEqual(t.editAnswers.at(-1), { id: 'e-co', approve: false, source: 'ui_click', approval_proof: 'proof-e1' })
   await t.engine.stop()
 })
 

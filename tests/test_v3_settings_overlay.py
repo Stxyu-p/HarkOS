@@ -40,7 +40,13 @@ def _standalone_client(tmp_path: Path, monkeypatch):
     core.APPROVAL_QUEUE.clear()
     core.PROGRESS_BUS.clear()
     api.register_hotkey_hooks(rebind_fn=None, status_fn=None)
-    return TestClient(app), core, api, serve
+    client = TestClient(app, client=("127.0.0.1", 50020))
+    import re
+    index = client.get("/")
+    token = re.search(r'<meta\s+name="hark-ui-token"\s+content="([^"]+)"', index.text)
+    assert token is not None
+    client.headers.update({"X-Hark-UI-Token": token.group(1), "Origin": "http://127.0.0.1:7865"})
+    return client, core, api, serve
 
 
 # ── 1. GlobalHotkeyListener.rebind() (mocked Win32) ─────────────────────────────────────────────

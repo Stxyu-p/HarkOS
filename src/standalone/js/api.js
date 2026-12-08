@@ -4,6 +4,12 @@ export const API_BASE = '/api/plugins/hark'
 
 export async function rest(path, init) {
   const opts = Object.assign({ method: 'GET', headers: {} }, init || {})
+  opts.headers = Object.assign({}, opts.headers || {})
+  const method = String(opts.method || 'GET').toUpperCase()
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const meta = document.querySelector('meta[name="hark-ui-token"]')
+    if (meta && meta.content) opts.headers['X-Hark-UI-Token'] = meta.content
+  }
   if (opts.body && typeof opts.body !== 'string') {
     opts.headers['Content-Type'] = 'application/json'
     opts.body = JSON.stringify(opts.body)
@@ -32,11 +38,19 @@ export const api = {
   saveSettings: patch => rest('/settings', { method: 'POST', body: patch }),
   ambient: () => rest('/ambient'),
   approvals: () => rest('/approvals'),
-  answerApproval: (id, approve, { scopeGrant = false, source = 'ui_click' } = {}) =>
-    rest('/approvals/answer', {
+  answerApproval: async (id, approve, { scopeGrant = false, source = 'ui_click' } = {}) => {
+    let approval_proof
+    if (source === 'ui_click') {
+      const issued = await rest('/approvals/' + encodeURIComponent(id) + '/proof', {
+        method: 'POST', headers: { 'X-Hark-UI-Action': 'click' }, body: { approve: Boolean(approve) }
+      })
+      approval_proof = issued.approval_proof
+    }
+    return rest('/approvals/answer', {
       method: 'POST',
-      body: { id, approve: Boolean(approve), scope_grant: Boolean(scopeGrant), source }
-    }),
+      body: { id, approve: Boolean(approve), scope_grant: Boolean(scopeGrant), source, approval_proof }
+    })
+  },
   clearApprovalScopes: () => rest('/approvals/scopes/clear', { method: 'POST' }),
   missions: () => rest('/missions'),
   startMission: goal => rest('/missions', { method: 'POST', body: { goal } }),

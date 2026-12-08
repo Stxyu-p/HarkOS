@@ -42,7 +42,7 @@ if _existing_hark is not None and hasattr(_existing_hark, "__path__") and _HARK_
     _existing_hark.__path__.append(_HARK_SUBPKG)
 
 from hark.core.events import PROGRESS_BUS  # noqa: E402
-from hark.core.approvals import APPROVAL_QUEUE, APPROVAL_SCOPES  # noqa: E402
+from hark.core.approvals import APPROVAL_QUEUE, APPROVAL_SCOPES, UI_SESSIONS  # noqa: E402
 from hark.agent.runner import MissionRunner  # noqa: E402
 from hark.agent.evolve import EvolutionEngine  # noqa: E402
 from hark.agent.dictate import DictateEngine, VALID_MODES as DICTATE_MODES  # noqa: E402
@@ -1001,6 +1001,9 @@ def read_project_file(args: dict[str, Any]) -> dict[str, Any]: return _files().r
 def grep_project(args: dict[str, Any]) -> dict[str, Any]: return _files().grep_project(args)
 def edit_project_file(args: dict[str, Any]) -> dict[str, Any]: return _files().edit_project_file(args)
 def answer_edit(approve: bool, edit_id: str = "") -> dict[str, Any]: return _files().answer_edit(approve, edit_id)
+def edit_requires_click(edit_id: str = "") -> bool: return _files().edit_requires_click(edit_id)
+def issue_edit_proof(edit_id: str, *, session_id: str, approve: bool = True, ttl: float = 60.0) -> dict[str, Any]: return _files().issue_edit_proof(edit_id, session_id=session_id, approve=approve, ttl=ttl)
+def verify_edit_proof(edit_id: str, proof: Optional[str], *, session_id: Optional[str], approve: bool = True) -> Any: return _files().verify_edit_proof(edit_id, proof, session_id=session_id, approve=approve)
 def undo_project_file(args: dict[str, Any]) -> dict[str, Any]: return _files().undo_project_file(args)
 def _capture_windows(out: Path, max_width: int) -> None: return _files().capture_windows(out, max_width)
 def capture_screen(max_width: int = 1280, mode: Optional[str] = None) -> dict[str, Any]: return _files().capture_screen(max_width, mode=mode)

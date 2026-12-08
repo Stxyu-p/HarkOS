@@ -217,8 +217,11 @@ def test_approval_queue_tier4_forbids_voice_and_requires_ui_click():
         # Item must remain pending after rejected attempt
         assert q.get(t4.id).status == "pending"
 
-    # Explicit UI click succeeds and fires callback
-    res_t4 = q.answer(t4.id, approve=True, source="ui_click")
+    # Explicit UI click proof succeeds and fires callback
+    proof = q.issue_proof(t4.id, session_id="test-ui-session")
+    res_t4 = q.answer(
+        t4.id, approve=True, source="ui_click", proof=proof["proof"], session_id="test-ui-session"
+    )
     assert res_t4.status == "approved"
     assert res_t4.decision_source == "ui_click"
     assert res_t4.test_proof == {"pytest": "10 passed"}
