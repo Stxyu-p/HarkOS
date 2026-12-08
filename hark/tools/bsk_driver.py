@@ -24,6 +24,9 @@ _FORBIDDEN_SCHEMES = frozenset({"javascript", "file", "data", "vbscript", "about
 _DOMAIN_LIKE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9-]+)+(?:[:/?#].*)?$")
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
 
+_BSK_BORROW_CONFIRMATION_TIMEOUT = "60s"
+_BSK_BORROW_PROCESS_TIMEOUT_S = 85.0
+
 
 def normalize_http_url(raw: str) -> tuple[Optional[str], Optional[str]]:
     """Auto-prepend https:// to bare domains; strictly reject dangerous non-http(s) schemes."""
@@ -132,8 +135,13 @@ class BskLiveDriver:
             borrow_cmd = ["tab", "borrow", tid]
             if self._session_id:
                 borrow_cmd += ["--session", self._session_id]
-            borrow_cmd.append("--json")
-            proc, err = self._exec(borrow_cmd, timeout=8.0)
+            borrow_cmd += [f"--timeout={_BSK_BORROW_CONFIRMATION_TIMEOUT}", "--json"]
+            proc, err = self._exec(borrow_cmd, timeout=_BSK_BORROW_PROCESS_TIMEOUT_S)
+            if err and "timed out" in err.lower():
+                # Do not try tab select after a borrow timeout: BrowserSkill may
+                # still be waiting for user confirmation and the tab is not yet
+                # guaranteed to belong to the Agent Window.
+                return None, err
             if err is None and proc is not None and proc.returncode == 0:
                 self._capture_session(_parse_json_output(proc.stdout))
                 self._active_tab_id = tid
