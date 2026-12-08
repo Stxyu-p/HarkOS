@@ -53,14 +53,23 @@ def _canonical_digest(value: Any) -> str:
 
 
 def _verification_status(output: Any) -> str:
-    """Keep tool execution success separate from postcondition verification."""
+    """Keep command acknowledgement separate from independently confirmed effects."""
     if not isinstance(output, dict) or not isinstance(output.get("verification"), dict):
         return "not_provided"
-    ok = output["verification"].get("ok")
-    if ok is True:
-        return "passed"
+    verification = output["verification"]
+    ok = verification.get("ok")
     if ok is False:
         return "failed"
+    if verification.get("effect_confirmed") is False and verification.get("command_completed") is True:
+        return "unverified"
+    if ok is True or verification.get("effect_confirmed") is True:
+        return "passed"
+    if verification.get("verification_level") in {"precondition_rejected", "validation_rejected"}:
+        return "failed"
+    if verification.get("command_completed") is True or output.get("outcome") in {
+        "unknown", "command_completed_unverified",
+    }:
+        return "unverified"
     return "unverified"
 
 
@@ -574,6 +583,7 @@ class MissionRunner:
             "result_digest": "",
             "result_keys": [],
             "verification_status": "not_provided",
+            "outcome": "",
             "error_code": "",
         }
         rec.tool_invocations.append(invocation)
@@ -600,6 +610,7 @@ class MissionRunner:
             invocation["result_digest"] = _canonical_digest(output)
             invocation["result_keys"] = sorted(str(key)[:80] for key in output)[:40]
             invocation["verification_status"] = _verification_status(output)
+            invocation["outcome"] = str(output.get("outcome") or "")[:80]
             invocation["error_code"] = str(output.get("code") or "")[:80]
         self._persist(rec)
 
@@ -871,7 +882,13 @@ class MissionRunner:
             if rec._cancel_flag:
                 return
             self._set_state(rec, MissionState.PLANNING, bus, f"Planning: {rec.goal}", pct=5)
-            sys_prompt = "You are hark MissionRunner executing a multi-step autonomous mission."
+            sys_prompt = (
+                "You are hark MissionRunner executing a multi-step autonomous mission. "
+                "Never treat browser actions with outcome unknown or command_completed_unverified as success. "
+                "Do not replay a side-effecting action after an ambiguous result; inspect with a fresh snapshot. "
+                "If the effect cannot be independently verified by an explicit mission postcondition verifier, "
+                "report it as unverified and do not claim completion."
+            )
             if skill_loader is not None:
                 try:
                     loaded = skill_loader(rec.goal)
@@ -911,6 +928,17 @@ class MissionRunner:
                         if not ok:
                             rec.error = note or "Verification failed"
                             return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
+                    unresolved_actions = [
+                        item for item in rec.tool_invocations
+                        if item.get("outcome") in {"unknown", "command_completed_unverified"}
+                    ]
+                    if unresolved_actions and verifier is None:
+                        rec.error = (
+                            f"Mission cannot be marked done: {len(unresolved_actions)} browser action "
+                            "outcome(s) remain unverified. An independent mission postcondition verifier "
+                            "is required before claiming completion."
+                        )
+                        return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
                     if rec._cancel_flag:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                     rec.result = text
@@ -958,7 +986,10 @@ class MissionRunner:
                         if isinstance(out, dict) and (out.get("needs_approval") or out.get("status") == "needs_approval"):
                             self._set_tool_invocation_state(rec, invocation, "not_executed", output=out)
                         else:
-                            cancelled_state = "unknown" if tool_exception else (
+                            uncertain_outcome = isinstance(out, dict) and out.get("outcome") in {
+                                "unknown", "command_completed_unverified",
+                            }
+                            cancelled_state = "unknown" if tool_exception or uncertain_outcome else (
                                 "failed" if isinstance(out, dict) and (out.get("error") or out.get("ok") is False)
                                 else "succeeded"
                             )
@@ -1006,7 +1037,10 @@ class MissionRunner:
                             bool(err_msg) or
                             (isinstance(out, dict) and (bool(out.get("error")) or out.get("ok") is False))
                         )
-                        call_state = "unknown" if tool_exception else (
+                        uncertain_outcome = isinstance(out, dict) and out.get("outcome") in {
+                            "unknown", "command_completed_unverified",
+                        }
+                        call_state = "unknown" if tool_exception or uncertain_outcome else (
                             "failed" if call_failed else "succeeded"
                         )
                         self._set_tool_invocation_state(rec, invocation, call_state, output=out)

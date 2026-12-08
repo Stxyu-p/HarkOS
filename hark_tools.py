@@ -2889,7 +2889,9 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         group="web",
         routing_hint="Read logged-in web pages (Tier 0), switch tabs, click/fill refs, or control YouTube/Spotify in the same tab (media_tab).",
-        description="Live browser & same-tab media control: open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, close.",
+        description="Live browser & same-tab media control: open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, close. "
+                    "Click/fill results distinguish rejected, unknown, command-completed-unverified, and effect-confirmed outcomes. "
+                    "Only effect_confirmed proves the page-level effect; inspect with a fresh snapshot after unknown/unverified results and never blindly retry.",
         properties={
             "action": {**_S, "enum": ["open", "read", "scroll", "tabs", "switch_tab", "snapshot", "click", "fill", "media_tab", "close"]},
             "url": {**_S},

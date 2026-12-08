@@ -999,3 +999,164 @@ def test_mission_tool_exception_is_unknown_not_definite_failure(tmp_path: Path):
     assert rec is not None
     assert rec.tool_invocations[0]["state"] == "unknown"
     assert "connection dropped" in rec.steps[0]["error"]
+
+
+
+def test_mission_does_not_claim_done_for_unverified_browser_action(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    prompts = []
+
+    def brain(messages, system=""):
+        prompts.append(system)
+        if not any(m.get("role") == "tool" for m in messages):
+            return {
+                "text": "Click the Save button",
+                "tool_calls": [{"name": "browser", "args": {"action": "click", "ref": 1}}],
+            }
+        return {"text": "The save completed successfully", "tool_calls": []}
+
+    def tool(name, args):
+        return {
+            "status": "clicked",
+            "driver": "bsk",
+            "outcome": "command_completed_unverified",
+            "dispatch_state": "dispatched",
+            "retry_safe": False,
+            "retryable": False,
+            "recovery_action": "snapshot_and_inspect",
+            "verification": {
+                "command_completed": True,
+                "reported_ok": True,
+                "effect_confirmed": False,
+                "verification_level": "command_acknowledged",
+            },
+        }
+
+    mid = runner.start_mission("Save the record in the browser", brain, tool)
+    rec = runner.wait(mid, timeout=3.0)
+
+    assert rec is not None
+    assert rec.state == MissionState.FAILED
+    invocation = rec.tool_invocations[0]
+    assert invocation["state"] == "unknown"
+    assert invocation["outcome"] == "command_completed_unverified"
+    assert invocation["verification_status"] == "unverified"
+    assert "unverified" in rec.error.lower()
+    assert any("never treat browser actions" in prompt.lower() for prompt in prompts)
+
+
+def test_mission_verifier_can_confirm_objective_after_unverified_browser_command(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {
+                "text": "Perform browser save",
+                "tool_calls": [{"name": "browser", "args": {"action": "click", "ref": 1}}],
+            }
+        return {"text": "Objective verified independently", "tool_calls": []}
+
+    def tool(name, args):
+        return {
+            "status": "clicked",
+            "outcome": "command_completed_unverified",
+            "verification": {"command_completed": True, "effect_confirmed": False},
+        }
+
+    mid = runner.start_mission(
+        "Save and verify record", brain, tool,
+        verifier=lambda _rec: (True, "The saved record is present."),
+    )
+    rec = runner.wait(mid, timeout=3.0)
+
+    assert rec is not None and rec.state == MissionState.DONE
+    assert rec.tool_invocations[0]["state"] == "unknown"
+    assert rec.tool_invocations[0]["verification_status"] == "unverified"
+
+
+
+def test_mission_browser_read_then_url_fetch_reaches_agent_with_sources(tmp_path: Path, monkeypatch):
+    import hark_tools
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class Page:
+        url = "https://example.com/release-notes"
+        def title(self): return "Release Notes"
+        def evaluate(self, _js): return "The page says version 2 adds voice mode."
+
+    class Pool:
+        FAST_TEXT_LADDER = []
+        def generate_text(self, prompt, **_kwargs):
+            assert "Version 2 adds voice mode." in prompt
+            return {"text": "Version 2 adds voice mode.", "model": "test-model"}
+
+    class Core:
+        PROGRESS_BUS = None
+        def _pool(self): return Pool()
+        def resolve_api_key(self): return "", None
+
+    session = BrowserSession()
+    session.page = Page()
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: None)
+    monkeypatch.setattr(hark_tools, "_core", lambda: Core())
+    monkeypatch.setattr(
+        hark_tools, "_fetch_url_text",
+        lambda _url: ("Release Notes", "Version 2 adds voice mode."),
+    )
+
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    dispatched = []
+
+    def tool(name, args):
+        dispatched.append(name)
+        if name == "browser":
+            return hark_tools.v3_browser(args)
+        if name == "ask_web":
+            return hark_tools.ask_web(args)
+        raise AssertionError(f"Unexpected tool: {name}")
+
+    def brain(messages, system=""):
+        tool_messages = [message for message in messages if message.get("role") == "tool"]
+        if not tool_messages:
+            return {"text": "Read the current release page", "tool_calls": [
+                {"name": "browser", "args": {"action": "read"}},
+            ]}
+        if len(tool_messages) == 1:
+            browser_output = json.loads(tool_messages[0]["content"])
+            assert "version 2 adds voice mode" in browser_output["text"].lower()
+            return {"text": "Fetch and summarize the same release URL", "tool_calls": [
+                {"name": "ask_web", "args": {
+                    "url": "https://example.com/release-notes",
+                    "query": "What changed?",
+                }},
+            ]}
+        fetched = json.loads(tool_messages[1]["content"])
+        assert fetched["sources"] == ["Release Notes"]
+        assert fetched["model"] == "test-model"
+        return {"text": "Version 2 adds voice mode, according to the release notes.", "tool_calls": []}
+
+    mid = runner.start_mission("Read and summarize the release notes", brain, tool)
+    rec = runner.wait(mid, timeout=3.0)
+
+    assert rec is not None and rec.state == MissionState.DONE, rec.error
+    assert dispatched == ["browser", "ask_web"]
+    assert "Version 2 adds voice mode" in rec.result
+    assert [item["state"] for item in rec.tool_invocations] == ["succeeded", "succeeded"]
+
+
+
+def test_mission_verification_status_respects_effect_confirmation():
+    from hark.agent.runner import _verification_status
+
+    assert _verification_status({"verification": {
+        "command_completed": True, "effect_confirmed": False,
+    }}) == "unverified"
+    assert _verification_status({"verification": {
+        "command_completed": True, "effect_confirmed": True,
+    }}) == "passed"
+    assert _verification_status({"verification": {
+        "command_completed": False, "effect_confirmed": False,
+        "verification_level": "precondition_rejected",
+    }}) == "failed"
