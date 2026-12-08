@@ -2231,7 +2231,7 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
         else:
             return {"error": "browser action must be open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, or close."}
     except Exception as exc:
-        if isinstance(exc, web.BrowserActionOutcomeUnknown):
+        if isinstance(exc, (web.BrowserActionRejected, web.BrowserActionOutcomeUnknown)):
             result = exc.as_result()
             result["error"] = f"browser {action} failed: {type(exc).__name__}: {exc}"
             return result

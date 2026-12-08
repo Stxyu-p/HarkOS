@@ -372,6 +372,10 @@ def test_bsk_refs_are_invalidated_after_click_and_require_new_snapshot():
     before = len(calls)
     stale = drv.click(1)
     assert "error" in stale and "fresh snapshot" in stale["error"].lower()
+    assert stale["code"] == "browser_action_rejected_before_dispatch"
+    assert stale["outcome"] == "rejected_before_dispatch"
+    assert stale["dispatch_state"] == "not_dispatched"
+    assert stale["action_dispatched"] is False
     assert len(calls) == before
 
 
@@ -654,6 +658,10 @@ def test_bsk_click_timeout_consumes_snapshot_ref_and_marks_action_unsafe_to_retr
     assert "timed out" in first.get("error", "").lower()
     assert first.get("code") == "browser_action_outcome_unknown"
     assert first.get("outcome") == "unknown"
+    assert first.get("dispatch_state") == "unknown"
+    assert first.get("driver") == "bsk"
+    assert first.get("ref") == "@e1"
+    assert first.get("verification", {}).get("verification_level") == "unknown"
     assert first.get("retry_safe") is False
     assert first.get("retryable") is False
     assert first.get("recovery_action") == "snapshot_and_inspect"
@@ -675,6 +683,8 @@ def test_bsk_fill_timeout_marks_action_unsafe_to_retry():
 
     assert result.get("code") == "browser_action_outcome_unknown"
     assert result.get("outcome") == "unknown"
+    assert result.get("dispatch_state") == "unknown"
+    assert result.get("verification", {}).get("verification_level") == "unknown"
     assert result.get("retry_safe") is False
     assert result.get("retryable") is False
     assert result.get("recovery_action") == "snapshot_and_inspect"
@@ -709,6 +719,7 @@ def test_bsk_click_success_distinguishes_command_ack_from_effect_confirmation():
 
     assert result["status"] == "clicked"
     assert result["outcome"] == "command_completed_unverified"
+    assert result["dispatch_state"] == "dispatched"
     assert result["retry_safe"] is False
     assert result["retryable"] is False
     assert result["recovery_action"] == "snapshot_and_inspect"
@@ -736,6 +747,7 @@ def test_bsk_fill_success_distinguishes_command_ack_from_effect_confirmation():
     assert result["verification"]["command_completed"] is True
     assert result["verification"]["reported_ok"] is True
     assert result["verification"]["effect_confirmed"] is False
+    assert result["dispatch_state"] == "dispatched"
     assert result["retry_safe"] is False
 
 
@@ -808,6 +820,8 @@ def test_bsk_click_precondition_rejection_requires_fresh_observation(code, retur
 
     assert result["code"] == code
     assert result["outcome"] == "rejected_before_dispatch"
+    assert result["dispatch_state"] == "not_dispatched"
+    assert result["verification"]["verification_level"] == "precondition_rejected"
     assert result["action_dispatched"] is False
     assert result["retry_safe"] is False
     assert result["retryable"] is False

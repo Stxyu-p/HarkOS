@@ -369,6 +369,13 @@ def test_browser_tool_returns_non_retryable_unknown_outcome_for_playwright_click
     assert result["retry_safe"] is False
     assert result["retryable"] is False
     assert result["recovery_action"] == "snapshot_and_inspect"
+    assert result["dispatch_state"] == "unknown"
+    assert result["verification"] == {
+        "command_completed": False,
+        "reported_ok": None,
+        "effect_confirmed": False,
+        "verification_level": "unknown",
+    }
 
 
 def test_browser_session_marks_fill_failure_as_unsafe_to_retry():
@@ -398,5 +405,135 @@ def test_browser_session_marks_fill_failure_as_unsafe_to_retry():
         session.fill(0, "query")
 
     assert caught.value.action == "fill"
+    failure = caught.value.as_result()
+    assert failure["dispatch_state"] == "unknown"
+    assert failure["driver"] == "playwright"
+    assert failure["ref"] == 0
     with pytest.raises(RuntimeError, match="Snapshot is stale"):
         session.fill(0, "query")
+
+
+
+def test_browser_session_completed_click_uses_shared_action_contract():
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        def click(self, timeout=8000): pass
+        def is_visible(self): return True
+    class Node:
+        def get_attribute(self, name): return "Save" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Save"
+        def element_handle(self, timeout=500): return Handle()
+        def evaluate(self, _js): return "button"
+    class Locator:
+        def count(self): return 1
+        def nth(self, index): return Node()
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def locator(self, _selector): return Locator()
+        def wait_for_timeout(self, _ms): pass
+
+    session = BrowserSession()
+    session.page = Page()
+    session.snapshot()
+    result = session.click(0)
+
+    assert result["driver"] == "playwright"
+    assert result["url"] == "https://example.com/"
+    assert result["outcome"] == "command_completed_unverified"
+    assert result["dispatch_state"] == "dispatched"
+    assert result["retry_safe"] is False
+    assert result["verification"]["command_completed"] is True
+    assert result["verification"]["effect_confirmed"] is False
+    assert result["verification"]["dispatched"] is True
+
+
+def test_browser_session_completed_fill_confirms_observed_value():
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        value = ""
+        def fill(self, text, timeout=8000): self.value = text
+        def input_value(self, timeout=2000): return self.value
+    handle = Handle()
+    class Node:
+        def get_attribute(self, name): return "Search" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Search"
+        def element_handle(self, timeout=500): return handle
+        def evaluate(self, _js): return "input"
+    class Locator:
+        def count(self): return 1
+        def nth(self, index): return Node()
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def locator(self, _selector): return Locator()
+
+    session = BrowserSession()
+    session.page = Page()
+    session.snapshot()
+    result = session.fill(0, "query")
+
+    assert result["driver"] == "playwright"
+    assert result["outcome"] == "effect_confirmed"
+    assert result["dispatch_state"] == "dispatched"
+    assert result["verification"]["command_completed"] is True
+    assert result["verification"]["effect_confirmed"] is True
+    assert result["verification"]["verification_level"] == "effect_confirmed"
+    assert result["verification"]["value"] == "query"
+
+
+
+def test_browser_fill_does_not_confirm_empty_value_without_readback_support():
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        def fill(self, text, timeout=8000): pass
+    handle = Handle()
+    class Node:
+        def get_attribute(self, name): return "Search" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Search"
+        def element_handle(self, timeout=500): return handle
+        def evaluate(self, _js): return "input"
+    class Locator:
+        def count(self): return 1
+        def nth(self, index): return Node()
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def locator(self, _selector): return Locator()
+
+    session = BrowserSession()
+    session.page = Page()
+    session.snapshot()
+    result = session.fill(0, "")
+
+    assert result["outcome"] == "command_completed_unverified"
+    assert result["verification"]["effect_confirmed"] is False
+    assert result["verification"]["value_observed"] is False
+
+
+
+def test_browser_tool_reports_stale_playwright_ref_as_pre_dispatch_rejection(monkeypatch):
+    import hark_tools
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+
+    session = BrowserSession()
+    session.page = Page()
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: None)
+
+    result = hark_tools.v3_browser({"action": "click", "ref": 0})
+
+    assert result["code"] == "browser_action_rejected_before_dispatch"
+    assert result["outcome"] == "rejected_before_dispatch"
+    assert result["dispatch_state"] == "not_dispatched"
+    assert result["action_dispatched"] is False
+    assert result["driver"] == "playwright"
+    assert result["recovery_action"] == "snapshot_and_inspect"

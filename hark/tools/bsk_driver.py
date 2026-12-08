@@ -20,6 +20,10 @@ from functools import wraps
 from typing import Any, Callable, Optional
 import urllib.parse
 
+from .browser_contract import (
+    action_completed_result, action_rejected_result, action_unknown_result,
+)
+
 RunnerFn = Callable[..., subprocess.CompletedProcess[str]]
 
 _FORBIDDEN_SCHEMES = frozenset({"javascript", "file", "data", "vbscript", "about", "chrome", "edge", "blob"})
@@ -99,26 +103,13 @@ def _precondition_rejection_result(action: str, target: str, data: Any) -> Optio
         return None
 
     detail = str(data.get("message") or data.get("error") or code.replace("_", " "))
-    result: dict[str, Any] = {
-        "error": (
-            f"BSK rejected {action} before dispatch: {detail}. Take a fresh snapshot, "
-            "inspect the target, and make a new decision before acting again."
-        ),
-        "code": code,
-        "action": action,
-        "target": target,
-        "outcome": "rejected_before_dispatch",
-        "action_dispatched": False,
-        "retry_safe": False,
-        "retryable": False,
-        "recovery_action": "snapshot_and_inspect",
-        "recovery_hint": (
-            "The precondition was checked before input. Take a fresh snapshot, compare "
-            "the expected and actual values, then reconsider the action. Do not replay "
-            "the action using the old snapshot ref."
-        ),
-        "data": data,
-    }
+    result = action_rejected_result(
+        action,
+        f"BSK rejected {action} before dispatch: {detail}. Take a fresh snapshot, "
+        "inspect the target, and make a new decision before acting again.",
+        driver="bsk", target=target, code=code, verification_level="precondition_rejected",
+    )
+    result["data"] = data
     precondition = {
         key: data[key]
         for key in ("target", "field", "expected", "actual")
@@ -137,42 +128,22 @@ def _is_stale_session_failure(data: Any, message: str = "") -> bool:
     return "session_window_closed" in lowered or ("session" in lowered and "has ended" in lowered)
 
 
-def _ambiguous_action_timeout(action: str, message: str) -> Optional[dict[str, Any]]:
+def _ambiguous_action_timeout(
+    action: str, message: str, target: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
     """Describe a timed-out UI action whose side effect may already have landed."""
     if "timed out" not in str(message or "").casefold():
         return None
-    return {
-        "error": message,
-        "code": "browser_action_outcome_unknown",
-        "action": action,
-        "outcome": "unknown",
-        "retry_safe": False,
-        "retryable": False,
-        "recovery_action": "snapshot_and_inspect",
-        "recovery_hint": (
-            "The action may have completed before the timeout. Take a fresh snapshot and inspect "
-            "the current page state; do not repeat the action automatically."
-        ),
-    }
+    return action_unknown_result(action, message, driver="bsk", target=target)
 
 
 def _completed_action_result(action: str, target: str, data: Any) -> dict[str, Any]:
     """Separate a successful CLI acknowledgement from proof of the page-level effect."""
-    return {
-        "status": "clicked" if action == "click" else "filled",
-        "driver": "bsk",
-        "ref": target,
-        "outcome": "command_completed_unverified",
-        "retry_safe": False,
-        "retryable": False,
-        "recovery_action": "snapshot_and_inspect",
-        "verification": {
-            "command_completed": True,
-            "reported_ok": data.get("ok") if isinstance(data, dict) else None,
-            "effect_confirmed": False,
-            "verification_level": "command_acknowledged",
-        },
-    }
+    return action_completed_result(
+        action, target, driver="bsk",
+        reported_ok=data.get("ok") if isinstance(data, dict) else None,
+        effect_confirmed=False,
+    )
 
 
 def _parse_json_output(raw: str) -> Any:
@@ -648,14 +619,23 @@ class BskLiveDriver:
         if raw_ref.startswith("@e"):
             raw_ref = raw_ref[2:]
         elif raw_ref.startswith("@"):
-            return {"error": "Invalid ref; take a fresh snapshot and use one of its refs."}
+            return action_rejected_result(
+                "click", "Invalid ref; take a fresh snapshot and use one of its refs.",
+                driver="bsk", target=ref, verification_level="validation_rejected",
+            )
         if not raw_ref.isdigit() or int(raw_ref) < 1:
-            return {"error": "Invalid ref; take a fresh snapshot and use one of its refs."}
+            return action_rejected_result(
+                "click", "Invalid ref; take a fresh snapshot and use one of its refs.",
+                driver="bsk", target=ref, verification_level="validation_rejected",
+            )
         ref_id = int(raw_ref)
+        target = f"@e{ref_id}"
         with self._lock:
             if ref_id not in self._snapshot_refs:
-                return {"error": "Unknown or stale ref; take a fresh snapshot before acting."}
-        target = f"@e{ref_id}"
+                return action_rejected_result(
+                    "click", "Unknown or stale ref; take a fresh snapshot before acting.",
+                    driver="bsk", target=target, verification_level="stale_observation",
+                )
         # Preserve only the exact observed text as a precondition; never infer it from the label.
         with self._lock:
             expected_text = self._ref_texts.get(ref_id)
@@ -673,7 +653,7 @@ class BskLiveDriver:
             data = _parse_json_output(proc.stdout) if proc is not None else None
             precondition = _precondition_rejection_result("click", target, data)
             expired = self._session_expired_result(data, message)
-            return precondition or expired or _ambiguous_action_timeout("click", message) or {"error": message}
+            return precondition or expired or _ambiguous_action_timeout("click", message, target) or {"error": message}
         data = _parse_json_output(proc.stdout)
         precondition = _precondition_rejection_result("click", target, data)
         if precondition:
@@ -695,14 +675,23 @@ class BskLiveDriver:
         if raw_ref.startswith("@e"):
             raw_ref = raw_ref[2:]
         elif raw_ref.startswith("@"):
-            return {"error": "Invalid ref; take a fresh snapshot and use one of its refs."}
+            return action_rejected_result(
+                "fill", "Invalid ref; take a fresh snapshot and use one of its refs.",
+                driver="bsk", target=ref, verification_level="validation_rejected",
+            )
         if not raw_ref.isdigit() or int(raw_ref) < 1:
-            return {"error": "Invalid ref; take a fresh snapshot and use one of its refs."}
+            return action_rejected_result(
+                "fill", "Invalid ref; take a fresh snapshot and use one of its refs.",
+                driver="bsk", target=ref, verification_level="validation_rejected",
+            )
         ref_id = int(raw_ref)
+        target = f"@e{ref_id}"
         with self._lock:
             if ref_id not in self._snapshot_refs:
-                return {"error": "Unknown or stale ref; take a fresh snapshot before acting."}
-        target = f"@e{ref_id}"
+                return action_rejected_result(
+                    "fill", "Unknown or stale ref; take a fresh snapshot before acting.",
+                    driver="bsk", target=target, verification_level="stale_observation",
+                )
         with self._lock:
             self._snapshot_refs.clear()
             self._ref_labels.clear()
@@ -712,7 +701,7 @@ class BskLiveDriver:
             message = err or (proc.stderr.strip() if proc else "bsk fill failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
-            return expired or _ambiguous_action_timeout("fill", message) or {"error": message}
+            return expired or _ambiguous_action_timeout("fill", message, target) or {"error": message}
         data = _parse_json_output(proc.stdout)
         response_error = _bsk_response_error(data)
         if response_error:

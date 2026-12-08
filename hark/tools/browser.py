@@ -10,30 +10,43 @@ from functools import wraps
 import threading
 from typing import Any, Optional
 
+from .browser_contract import (
+    action_completed_result, action_rejected_result, action_unknown_result,
+)
+
 _ELEMENTS = "a, button, input, select, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [contenteditable=true]"
 _MAX_ELEMENTS = 80
 
 
-class BrowserActionOutcomeUnknown(RuntimeError):
-    """A UI action raised after dispatch, so its side effect may already have landed."""
+class BrowserActionRejected(RuntimeError):
+    """A browser action was rejected before any input could be dispatched."""
 
-    def __init__(self, action: str, detail: str) -> None:
+    def __init__(self, action: str, detail: str, target: Any = None) -> None:
         self.action = action
+        self.detail = str(detail)
+        self.target = target
+        super().__init__(self.detail)
+
+    def as_result(self) -> dict[str, Any]:
+        return action_rejected_result(
+            self.action, self.detail, driver="playwright", target=self.target,
+            verification_level="validation_rejected",
+        )
+
+
+class BrowserActionOutcomeUnknown(RuntimeError):
+    """An invoked UI action failed with dispatch/effect status that cannot be established."""
+
+    def __init__(self, action: str, detail: str, target: Any = None) -> None:
+        self.action = action
+        self.detail = str(detail)
+        self.target = target
         super().__init__(f"{action} outcome unknown: {detail}")
 
     def as_result(self) -> dict[str, Any]:
-        return {
-            "code": "browser_action_outcome_unknown",
-            "action": self.action,
-            "outcome": "unknown",
-            "retry_safe": False,
-            "retryable": False,
-            "recovery_action": "snapshot_and_inspect",
-            "recovery_hint": (
-                "The action may have completed before the error. Take a fresh snapshot and inspect "
-                "the current page state; do not repeat the action automatically."
-            ),
-        }
+        return action_unknown_result(
+            self.action, self.detail, driver="playwright", target=self.target,
+        )
 
 
 def _serialized(method):
@@ -162,9 +175,12 @@ class BrowserSession:
 
     @_serialized
     def click(self, ref: int, timeout_ms: int = 8000) -> dict[str, Any]:
-        page = self._ensure()
-        handle, index = self._handle_for_ref(ref)
-        before_url, before_title = page.url, page.title()
+        try:
+            page = self._ensure()
+            handle, index = self._handle_for_ref(ref)
+            before_url, before_title = page.url, page.title()
+        except Exception as exc:
+            raise BrowserActionRejected("click", str(exc), target=ref) from exc
         # Consume the snapshot before dispatch: a timeout may happen after the click landed.
         self._clear_snapshot()
         try:
@@ -177,29 +193,46 @@ class BrowserSession:
             after_url, after_title = page.url, page.title()
         except Exception as exc:
             self._clear_snapshot()
-            raise BrowserActionOutcomeUnknown("click", str(exc)) from exc
+            raise BrowserActionOutcomeUnknown("click", str(exc), target=index) from exc
         self._clear_snapshot()
         url_changed, title_changed = after_url != before_url, after_title != before_title
-        return {"status": "clicked", "ref": index, "url": after_url,
-                "verification": {"dispatched": True, "url_changed": url_changed,
-                                 "title_changed": title_changed, "target_visible": target_visible,
-                                 "observable_change": url_changed or title_changed or not target_visible}}
+        result = action_completed_result(
+            "click", index, driver="playwright", reported_ok=True,
+            effect_confirmed=False,
+            verification={
+                "dispatched": True,
+                "url_changed": url_changed,
+                "title_changed": title_changed,
+                "target_visible": target_visible,
+                "observable_change": url_changed or title_changed or not target_visible,
+            },
+        )
+        result["url"] = after_url
+        return result
 
     @_serialized
     def fill(self, ref: int, text: str, timeout_ms: int = 8000) -> dict[str, Any]:
-        page = self._ensure()
-        handle, index = self._handle_for_ref(ref)
+        try:
+            self._ensure()
+            handle, index = self._handle_for_ref(ref)
+        except Exception as exc:
+            raise BrowserActionRejected("fill", str(exc), target=ref) from exc
         # Consume the ref before dispatch so an ambiguous timeout cannot replay the action.
         self._clear_snapshot()
         try:
             handle.fill(str(text), timeout=timeout_ms)
-            value = handle.input_value(timeout=2000) if hasattr(handle, "input_value") else ""
+            value_observed = hasattr(handle, "input_value")
+            value = handle.input_value(timeout=2000) if value_observed else ""
         except Exception as exc:
             self._clear_snapshot()
-            raise BrowserActionOutcomeUnknown("fill", str(exc)) from exc
+            raise BrowserActionOutcomeUnknown("fill", str(exc), target=index) from exc
         self._clear_snapshot()
-        return {"status": "filled", "ref": index,
-                "verification": {"ok": value == str(text), "value": value}}
+        value_matches = value_observed and value == str(text)
+        return action_completed_result(
+            "fill", index, driver="playwright", reported_ok=value_matches,
+            effect_confirmed=value_matches,
+            verification={"ok": value_matches, "value": value, "value_observed": value_observed},
+        )
 
     @_serialized
     def close(self) -> dict[str, Any]:
