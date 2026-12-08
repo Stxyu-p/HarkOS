@@ -2041,6 +2041,7 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             root=str(raw_path or args.get("root") or ""),
             limit=int(args.get("limit") or 40),
             ctx=ctx,
+            content=bool(args.get("content", True)),
         )
     elif action == "read":
         res = fs_mod.fs_read(

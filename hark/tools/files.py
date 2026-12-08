@@ -130,9 +130,39 @@ def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
     return {"root": str(root), "count": len(entries), "truncated": len(entries) >= cap, "entries": entries}
 
 
+_TOKEN_SPLIT_RE = re.compile(r"[\s_\-./\\]+")
+
+
+def _norm(text: str) -> str:
+    return _TOKEN_SPLIT_RE.sub(" ", str(text or "").lower()).strip()
+
+
+def _content_hits(base: Path, needle: str, candidates: list[Path], limit: int) -> list[dict[str, Any]]:
+    """Last resort: the name did not match, so look inside the small text files we passed."""
+    hits: list[dict[str, Any]] = []
+    budget = 8_000_000
+    for fp in candidates:
+        if budget <= 0:
+            break
+        try:
+            raw = fp.read_bytes()
+        except OSError:
+            continue
+        budget -= len(raw)
+        if b"\x00" in raw[:2048]:
+            continue
+        for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+            if needle in line.lower():
+                hits.append({"path": str(fp), "rel": fp.relative_to(base).as_posix(), "line": lineno, "text": line[:200]})
+                break
+        if len(hits) >= limit:
+            break
+    return hits
+
+
 def fs_find(pattern: str, root: str = "", limit: int = 40,
-            ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Glob or case-insensitive Unicode/Thai substring filename search."""
+            ctx: Optional[dict[str, Any]] = None, content: bool = True) -> dict[str, Any]:
+    """Ranked filename search: exact, prefix, substring, then token match over the whole relative path."""
     pat = str(pattern or "").strip()
     if not pat:
         return {"error": "A search pattern is required."}
@@ -142,7 +172,13 @@ def fs_find(pattern: str, root: str = "", limit: int = 40,
         return {"error": str(exc)}
     if not base.is_dir():
         return {"error": f"Search root is not a directory: {root or base}"}
-    max_hits, is_glob, pat_low, matches = _clamp(limit, 40, 1, 200), any(c in pat for c in "*?[]"), pat.lower(), []
+    max_hits, is_glob, pat_low = _clamp(limit, 40, 1, 200), any(c in pat for c in "*?[]"), pat.lower()
+    tokens = [t for t in _norm(pat).split(" ") if t]
+    scored: list[tuple[int, int, int, dict[str, Any]]] = []
+    names: list[str] = []
+    candidates: list[Path] = []
+    scanned = 0
+    capped = False
     for dp, dirs, files in os.walk(base):
         cur = Path(dp)
         dirs[:] = [d for d in sorted(dirs) if d not in _SKIP_DIRS and not (cur / d).is_symlink() and not is_secret_path(cur / d)]
@@ -150,11 +186,55 @@ def fs_find(pattern: str, root: str = "", limit: int = 40,
             fp = cur / fn
             if fp.is_symlink() or is_secret_path(fp):
                 continue
-            if fnmatch.fnmatch(fn.lower(), pat_low) if is_glob else (pat_low in fn.lower()):
-                matches.append({"path": str(fp), "rel": fp.relative_to(base).as_posix(), "name": fn})
-                if len(matches) >= max_hits:
-                    return {"root": str(base), "pattern": pat, "count": len(matches), "truncated": True, "matches": matches}
-    return {"root": str(base), "pattern": pat, "count": len(matches), "truncated": False, "matches": matches}
+            scanned += 1
+            if scanned > 20000:
+                capped = True
+                break
+            low, rel = fn.lower(), fp.relative_to(base).as_posix()
+            names.append(fn)
+            if content and len(candidates) < 400:
+                try:
+                    if 0 < fp.stat().st_size <= _FILE_MAX_BYTES:
+                        candidates.append(fp)
+                except OSError:
+                    pass
+            if is_glob:
+                if not fnmatch.fnmatch(low, pat_low):
+                    continue
+                score = 3
+            else:
+                hay_name, hay_rel = _norm(low), _norm(rel)
+                if low == pat_low:
+                    score = 5
+                elif Path(fn).stem.lower() == pat_low:
+                    score = 6  # README.md answers "readme" before readme-old.txt does
+                elif low.startswith(pat_low):
+                    score = 4
+                elif pat_low in low:
+                    score = 3
+                elif tokens and all(t in hay_name for t in tokens):
+                    score = 2
+                elif pat_low in hay_rel or (tokens and all(t in hay_rel for t in tokens)):
+                    score = 1
+                else:
+                    continue
+            scored.append((score, rel.count("/"), len(fn), {"path": str(fp), "rel": rel, "name": fn}))
+        if capped:
+            break
+    scored.sort(key=lambda row: (-row[0], row[1], row[2], row[3]["rel"]))
+    matches = [row[3] for row in scored[:max_hits]]
+    out: dict[str, Any] = {
+        "root": str(base), "pattern": pat, "count": len(matches), "total": len(scored),
+        "truncated": len(scored) > max_hits, "matches": matches,
+    }
+    if capped:
+        out["scan_capped"] = True
+    if not matches:
+        out["suggestions"] = difflib.get_close_matches(pat, names, n=5, cutoff=0.5)
+        if content:
+            out["content_hits"] = _content_hits(base, pat_low, candidates, max_hits)
+            out["note"] = "No filename matched; content_hits lists files whose text contains the pattern."
+    return out
 
 
 def _extract_docx_lines(path: Path) -> list[str]:
