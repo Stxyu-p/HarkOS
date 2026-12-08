@@ -127,7 +127,8 @@ def test_a_tiered_tool_parks_at_the_pipeline_not_in_its_handler(home, core, monk
 
     class Queue:
         def propose(self, action, summary, detail="", tier=2, payload=None, *, callback=None, test_proof=None):
-            parked.append({"action": action, "tier": tier, "callback": callback, "payload": payload})
+            parked.append({"action": action, "tier": tier, "callback": callback, "payload": payload,
+                           "summary": summary})
             return type("Item", (), {"id": "a1", "click_only": tier >= 4, "summary": summary,
                                      "to_dict": lambda self: {"id": "a1"}})()
 
@@ -138,6 +139,7 @@ def test_a_tiered_tool_parks_at_the_pipeline_not_in_its_handler(home, core, monk
     assert out["status"] == "needs_approval" and out["tier"] >= 2
     assert parked and parked[0]["action"] == "shell", "the pipeline must park it"
     assert parked[0]["callback"], "an approval that cannot re-run the command is theatre"
+    assert "rm -rf /tmp/x" in parked[0]["summary"], "the card must show the command, not the tool name"
 
 
 def test_an_approved_shell_command_runs(home, core, monkeypatch):

@@ -220,10 +220,29 @@ def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
     return f"{name}:tier2"
 
 
+def _default_summary(spec: Any, args: dict[str, Any]) -> str:
+    """What the user is actually approving: the command or the path, not the tool's name."""
+    name = str(getattr(spec, "name", "") or "")
+    if name == "shell":
+        cmd = " ".join(str(args.get("command") or "").split())[:120]
+        if cmd:
+            return f"Run: {cmd}"
+    if name == "files":
+        act = str(args.get("action") or "").strip().lower()
+        path = str(args.get("path") or "").strip()
+        if act and path:
+            return f"{act.capitalize()} {path}"[:140]
+    if name == "browser":
+        target = str(args.get("url") or args.get("ref") or args.get("tab") or "").strip()
+        if target:
+            return f"Browser {str(args.get('action') or 'open')}: {target}"[:140]
+    return f"{getattr(spec, 'progress_label', '') or getattr(spec, 'label', '')} ({name})"
+
+
 def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], tier: int,
              retry: Optional[Callable[[Any, bool], Any]] = None,
              summary: str = "", detail: str = "") -> dict[str, Any]:
-    summary = summary or f"{spec.progress_label or spec.label} ({spec.name})"
+    summary = summary or _default_summary(spec, args)
     detail = detail or f"Tier {tier} action requested for {spec.name}"
     scope_key = derive_scope_key(spec.name, args)
     payload = {"tool": spec.name, "args": dict(args), "scope_key": scope_key}
