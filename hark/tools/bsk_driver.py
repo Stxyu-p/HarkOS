@@ -90,6 +90,45 @@ def _bsk_response_error(data: Any) -> Optional[str]:
     return None
 
 
+def _precondition_rejection_result(action: str, target: str, data: Any) -> Optional[dict[str, Any]]:
+    """Classify BSK's explicit pre-dispatch expectation rejections."""
+    if not isinstance(data, dict):
+        return None
+    code = str(data.get("code") or "").strip().lower()
+    if code not in {"precondition_failed", "precondition_invalid"}:
+        return None
+
+    detail = str(data.get("message") or data.get("error") or code.replace("_", " "))
+    result: dict[str, Any] = {
+        "error": (
+            f"BSK rejected {action} before dispatch: {detail}. Take a fresh snapshot, "
+            "inspect the target, and make a new decision before acting again."
+        ),
+        "code": code,
+        "action": action,
+        "target": target,
+        "outcome": "rejected_before_dispatch",
+        "action_dispatched": False,
+        "retry_safe": False,
+        "retryable": False,
+        "recovery_action": "snapshot_and_inspect",
+        "recovery_hint": (
+            "The precondition was checked before input. Take a fresh snapshot, compare "
+            "the expected and actual values, then reconsider the action. Do not replay "
+            "the action using the old snapshot ref."
+        ),
+        "data": data,
+    }
+    precondition = {
+        key: data[key]
+        for key in ("target", "field", "expected", "actual")
+        if key in data
+    }
+    if precondition:
+        result["precondition"] = precondition
+    return result
+
+
 def _is_stale_session_failure(data: Any, message: str = "") -> bool:
     detail = str(message or "")
     if isinstance(data, dict):
@@ -632,9 +671,13 @@ class BskLiveDriver:
         if err or proc is None or proc.returncode != 0:
             message = err or (proc.stderr.strip() if proc else "bsk click failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
+            precondition = _precondition_rejection_result("click", target, data)
             expired = self._session_expired_result(data, message)
-            return expired or _ambiguous_action_timeout("click", message) or {"error": message}
+            return precondition or expired or _ambiguous_action_timeout("click", message) or {"error": message}
         data = _parse_json_output(proc.stdout)
+        precondition = _precondition_rejection_result("click", target, data)
+        if precondition:
+            return precondition
         response_error = _bsk_response_error(data)
         if response_error:
             expired = self._session_expired_result(data, response_error)

@@ -4,6 +4,8 @@ import json
 import subprocess
 import threading
 import time
+
+import pytest
 import hark_core
 import hark_tools
 from hark.tools.bsk_driver import BskLiveDriver, normalize_http_url
@@ -777,3 +779,39 @@ def test_bsk_click_skips_oversized_text_precondition():
 
     click_cmd = next(call for call in calls if "click" in call)
     assert "--expect" not in click_cmd
+
+
+@pytest.mark.parametrize("code", ["precondition_failed", "precondition_invalid"])
+@pytest.mark.parametrize("returncode", [0, 2])
+def test_bsk_click_precondition_rejection_requires_fresh_observation(code, returncode):
+    calls = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        if "snapshot" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"nodes": [
+                {"ref": "@e1", "name": "Delete", "text": "Delete"},
+            ]}), "")
+        if "click" in argv:
+            payload = {
+                "code": code,
+                "message": "target text did not match the expected value",
+                "expected": "Delete",
+                "actual": "Archive",
+            }
+            return subprocess.CompletedProcess(argv, returncode, json.dumps(payload), "")
+        raise AssertionError(f"Unexpected command: {argv}")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv.snapshot()
+    result = drv.click(1)
+
+    assert result["code"] == code
+    assert result["outcome"] == "rejected_before_dispatch"
+    assert result["action_dispatched"] is False
+    assert result["retry_safe"] is False
+    assert result["retryable"] is False
+    assert result["recovery_action"] == "snapshot_and_inspect"
+    assert "fresh snapshot" in result["recovery_hint"].lower()
+    assert result["precondition"] == {"expected": "Delete", "actual": "Archive"}
+    assert len([call for call in calls if "click" in call]) == 1
