@@ -653,7 +653,7 @@ class BskLiveDriver:
             data = _parse_json_output(proc.stdout) if proc is not None else None
             precondition = _precondition_rejection_result("click", target, data)
             expired = self._session_expired_result(data, message)
-            return precondition or expired or _ambiguous_action_timeout("click", message, target) or {"error": message}
+            return precondition or expired or _ambiguous_action_timeout("click", message, target) or action_unknown_result("click", message, driver="bsk", target=target)
         data = _parse_json_output(proc.stdout)
         precondition = _precondition_rejection_result("click", target, data)
         if precondition:
@@ -701,7 +701,7 @@ class BskLiveDriver:
             message = err or (proc.stderr.strip() if proc else "bsk fill failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
-            return expired or _ambiguous_action_timeout("fill", message, target) or {"error": message}
+            return expired or _ambiguous_action_timeout("fill", message, target) or action_unknown_result("fill", message, driver="bsk", target=target)
         data = _parse_json_output(proc.stdout)
         response_error = _bsk_response_error(data)
         if response_error:

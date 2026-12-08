@@ -1271,3 +1271,17 @@ def test_rollback_admits_what_it_could_not_revert(tmp_path: Path):
     out = runner.rollback(mid)
     assert out.get("uncovered") == ["shell"], out
     assert "Verify by hand" in str(out.get("warning")), out
+
+
+def test_the_journal_clips_what_it_persists(tmp_path: Path):
+    """The journal rewrote the whole payload per transition, so one big step slowed every later one."""
+    from hark.agent.runner import MissionJournal, MissionRecord
+
+    journal = MissionJournal(tmp_path / "m.sqlite3")
+    rec = MissionRecord(id="m1", goal="g", state=MissionState.EXECUTING)
+    rec.steps = [{"step": 1, "tool": "browser", "output": {"text": "y" * 50000}}]
+    journal.save(rec)
+    stored = journal.load_all()[0]["steps"][0]["output"]
+    assert stored["_chars"] >= 50000
+    assert len(stored["_clipped"]) <= 2000
+    assert len(rec.steps[0]["output"]["text"]) == 50000, "the live record keeps the full output"

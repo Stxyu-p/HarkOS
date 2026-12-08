@@ -841,3 +841,20 @@ def test_bsk_click_precondition_rejection_requires_fresh_observation(code, retur
     assert "fresh snapshot" in result["recovery_hint"].lower()
     assert result["precondition"] == {"expected": "Delete", "actual": "Archive"}
     assert len([call for call in calls if "click" in call]) == 1
+
+
+def test_a_bsk_click_that_fails_ambiguously_is_not_safe_to_retry():
+    """A plain error let the model click again; the click may already have landed (double submit)."""
+    from types import SimpleNamespace
+
+    def fake_run(argv, **_kw):
+        return SimpleNamespace(returncode=1, stdout="", stderr="target not interactable")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv._snapshot_refs = {1: "ref-1"}
+    drv._ref_labels = {1: "Pay now"}
+    drv._ref_texts = {}
+    res = drv.click(1)
+    assert res.get("outcome") == "unknown", res
+    assert res.get("retry_safe") is False
+    assert "do not repeat" in (res.get("recovery_hint") or "").lower()

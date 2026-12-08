@@ -40,6 +40,24 @@ _PATH_KEYS = ("path", "file_path", "target_file", "filename", "filepath")
 _UNCOVERED_TOOLS = frozenset({"shell", "act", "browser", "mission"})
 
 
+_PERSIST_OUTPUT_CHARS = 2000
+
+
+def _persist_step(step: dict[str, Any]) -> dict[str, Any]:
+    """Clip a step's args/output before it is stored: the journal rewrites the whole payload per
+    transition, so one browser snapshot would be rewritten on every later step."""
+    out = dict(step)
+    for key in ("args", "output"):
+        val = out.get(key)
+        if isinstance(val, (dict, list)):
+            text = json.dumps(val, ensure_ascii=False, default=str)
+            if len(text) > _PERSIST_OUTPUT_CHARS:
+                out[key] = {"_clipped": text[:_PERSIST_OUTPUT_CHARS], "_chars": len(text)}
+        elif isinstance(val, str) and len(val) > _PERSIST_OUTPUT_CHARS:
+            out[key] = val[:_PERSIST_OUTPUT_CHARS] + f"…[{len(val)} chars]"
+    return out
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -406,7 +424,7 @@ class MissionJournal:
             conn = sqlite3.connect(str(self.path), timeout=10.0)
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=FULL")
+                conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute("PRAGMA busy_timeout=10000")
                 self._secure_files()
                 conn.execute(
@@ -437,7 +455,7 @@ class MissionJournal:
             "id": rec.id,
             "goal": rec.goal,
             "state": rec.state.value,
-            "steps": rec.steps,
+            "steps": [_persist_step(s) for s in rec.steps],
             "tool_invocations": rec.tool_invocations,
             "result": rec.result,
             "error": rec.error,
@@ -454,7 +472,9 @@ class MissionJournal:
         with self._lock:
             conn = sqlite3.connect(str(self.path), timeout=10.0)
             try:
-                conn.execute("PRAGMA synchronous=FULL")
+                # WAL + NORMAL: a mission persists on every transition, and FULL fsync per write
+                # made long missions slower the longer they ran.
+                conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute("PRAGMA busy_timeout=10000")
                 self._secure_files()
                 with conn:
