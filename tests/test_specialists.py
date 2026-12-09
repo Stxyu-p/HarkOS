@@ -52,21 +52,25 @@ def test_unknown_explicit_agent_is_rejected():
         route_agent("Build something", requested_id="does-not-exist")
 
 
-def test_read_only_specialists_do_not_receive_mutating_tools():
-    mutating = {"edit_line", "undo_edit", "files", "shell", "act", "forge", "evolve"}
-    for agent_id in ("researcher", "architect", "tester", "security", "reviewer"):
+def test_read_only_specialists_receive_only_read_file_actions():
+    mutating_tools = {"edit_line", "undo_edit", "act", "forge", "evolve"}
+    for agent_id in ("researcher", "architect", "tester", "security", "reviewer", "verifier"):
         agent = get_agent(agent_id)
         assert agent is not None
         assert agent.allowed_tools is not None
-        assert not (set(agent.allowed_tools) & mutating)
+        assert not (set(agent.allowed_tools) & mutating_tools)
+        action_scopes = dict(agent.allowed_tool_actions)
+        assert action_scopes["files"] == frozenset({"list", "find", "read", "grep"})
 
 
-def test_implementer_tools_remain_explicitly_allowlisted_and_approval_gated():
+def test_implementer_tools_remain_allowlisted_and_write_actions_stay_gated():
     agent = get_agent("implementer")
     assert agent is not None
-    assert {"read_file", "grep_project", "edit_line"} <= set(agent.allowed_tools or ())
-    assert "undo_edit" not in (agent.allowed_tools or ())
-    assert "edit_line" in agent.approval_gated_tools
+    assert {"files", "shell"} <= set(agent.allowed_tools or ())
+    file_actions = dict(agent.allowed_tool_actions)["files"]
+    assert {"list", "find", "read", "grep", "write"} <= set(file_actions)
+    assert "undo" not in file_actions
+    assert {"files", "shell"} <= set(agent.approval_gated_tools)
 
 
 def test_mission_runner_blocks_tools_outside_selected_specialist_scope(tmp_path: Path):
