@@ -1374,7 +1374,7 @@ def _bindings_from_settings(settings: dict[str, Any]) -> dict[str, str]:
 
 
 def _load_hotkey_parser() -> Callable[[str], tuple[int, int]]:
-    hk_path = Path(__file__).resolve().parent / "hark_hotkey.py"
+    hk_path = Path(__file__).resolve().parent / "hark" / "tools" / "hotkey.py"
     mod = sys.modules.get("hark_hotkey")
     if mod is None or getattr(mod, "__file__", None) != str(hk_path):
         spec = importlib.util.spec_from_file_location("hark_hotkey", hk_path)

@@ -38,7 +38,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, JSONResponse
 
 
 def _load_hotkey_mod():
-    path = ROOT / "hark_hotkey.py"
+    path = ROOT / "hark" / "tools" / "hotkey.py"
     spec = importlib.util.spec_from_file_location("hark_hotkey", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
