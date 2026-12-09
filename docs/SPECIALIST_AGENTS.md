@@ -98,19 +98,25 @@ MissionRunner.start_child_mission() starts a child through the existing MissionR
 
 Child deadlines are cooperative and now enforced by MissionRunner. It checks before new work and after synchronous BrainClient, tool, verifier, and approval calls. If a call returns after the deadline, its completed outcome is journaled first and no subsequent action is dispatched; the child settles with mission state failed and task_status timed_out. The runtime cannot forcibly interrupt an in-flight synchronous call. Such a worker retains its concurrency slot until the call returns and the worker exits. Cancellation follows the same rule: a request is not proof that the worker has stopped.
 
-This is an internal lifecycle primitive only. It is not yet exposed as a model-facing tool or HTTP endpoint. TaskResult is a bounded return schema, but the parent does not yet have a structured result-collection, evidence-validation, or acceptance pipeline. No parallel delegation should be enabled in the product flow until those result handoffs and acceptance rules are implemented and tested.
+Parent-side result handling now exists as an internal MissionRunner API:
+- `collect_child_result(parent_id, child_id)` verifies direct-child lineage and waits for the worker's completion event before returning a bounded TaskResult. It maps completed, failed, cancelled, timed-out, and interrupted worker outcomes without treating them as equivalent.
+- `accept_child_result(parent_id, child_id, accepted=..., note=..., criteria_met=...)` records one durable parent decision. Acceptance is allowed only for a completed result and only when every contract acceptance criterion is explicitly marked met. Failed or incomplete results may be rejected with a reason, but cannot be accepted.
+- `get_child_acceptance(parent_id, child_id)` retrieves the immutable TaskAcceptance receipt. The receipt binds parent, task, and child IDs, result status, a SHA-256 digest of the bounded result, review note, criteria, and review timestamp.
+- Repeating the same decision is idempotent. A conflicting second decision is rejected. The parent journal is the durable source of acceptance state.
+
+The handoff is still metadata/result-text only: artifact_refs remain empty until an immutable artifact store and reference validator exist. These methods are internal; they are not yet exposed as model-facing tools or HTTP endpoints. No product-level parallel delegation should be enabled until the model-facing lifecycle and artifact handoff are complete.
 
 ## Phase boundaries
 
 **Phase 1:** specialist catalog, deterministic routing, role instructions, tool-schema filtering, runtime allowlist enforcement, API discovery/selection, and durable specialist identity.
 
-**Phase 2 foundation (this change):** immutable child contract/result schemas, strict least-privilege validation, filtered child tool schemas, parent/child journal lineage, bounded child concurrency, one-level cancellation propagation, and cooperative deadline settlement.
+**Phase 2 foundation (this change):** immutable child contract/result/acceptance schemas, strict least-privilege validation, filtered child tool schemas, parent/child journal lineage, bounded child concurrency, one-level cancellation propagation, cooperative deadline settlement, and durable parent result collection/acceptance.
 
-**Not yet implemented:** model-facing delegation tool/API, provider/tool hard interruption or native request deadlines, parent-side result collection and acceptance, evidence validation, immutable artifact storage/handoff, cross-agent debate, and specialist performance scoring.
+**Not yet implemented:** model-facing delegation tool/API, provider/tool hard interruption or native request deadlines, immutable artifact storage/handoff and reference validation, model-driven parent result review, cross-agent debate, and specialist performance scoring.
 
 ## Next acceptance gates
 
 - Verify one researcher child and one reviewer child through the internal MissionRunner primitive, including tool-schema and runtime scope enforcement.
-- Verify cancellation/deadline behavior with the actual configured BrainClient and canonical HARK tools on a running host.
-- Define a task-result handoff with evidence references, parent acceptance criteria, and durable receipt semantics.
-- Add a model-facing delegation entrypoint only after result collection, evidence validation, and parent acceptance are independently tested.
+- Verify cancellation/deadline and approval-wake races with the actual configured BrainClient and canonical HARK tools on a running host.
+- Add an immutable artifact store with reference ownership, integrity, and size limits before allowing non-empty artifact_refs.
+- Add a model-facing delegation entrypoint only after these handoff and acceptance primitives have independent runtime tests.
