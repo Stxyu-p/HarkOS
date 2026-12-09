@@ -777,10 +777,10 @@ class MissionRunner:
             raise ValueError(f"Unknown parent mission '{parent_id}'")
 
         with parent._state_lock:
-            if parent._done_ev.is_set() or parent.state in TERMINAL_STATES or parent._cancel_flag:
-                raise ValueError("child missions require an active parent mission")
             if parent.parent_mission_id:
                 raise ValueError("child missions cannot delegate recursively")
+            if parent._done_ev.is_set() or parent.state in TERMINAL_STATES or parent._cancel_flag:
+                raise ValueError("child missions require an active parent mission")
             with self._lock:
                 if any(
                     item.parent_mission_id == parent_id and item.task_id == contract.task_id
@@ -794,6 +794,7 @@ class MissionRunner:
                 raise RuntimeError("Child mission concurrency limit reached")
 
             child_id: Optional[str] = None
+            slot_transferred = False
             try:
                 child_id = self.start_mission(
                     goal=contract.objective,
@@ -816,15 +817,15 @@ class MissionRunner:
                     task_id=contract.task_id,
                     _child_slot_acquired=True,
                 )
+                slot_transferred = True
                 parent.child_mission_ids.append(child_id)
                 parent.updated_at = time.time()
                 self._persist(parent)
                 return child_id
             except Exception:
-                # If the worker was created, it owns and will release the slot on exit.
-                # Otherwise this caller retains ownership and releases it here.
-                child = self.get_mission(child_id) if child_id else None
-                if child is None or not child._child_slot_acquired:
+                # Once start_mission returns, the worker owns the slot even if it
+                # has already finished. Otherwise this caller still owns it.
+                if not slot_transferred:
                     self._child_slots.release()
                 if child_id:
                     self.cancel(child_id)
