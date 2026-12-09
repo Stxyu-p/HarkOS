@@ -16,7 +16,7 @@ import threading
 from typing import Any, Optional
 import uuid
 
-from hark_paths import resolve_user_paths
+from hark.core.paths import resolve_user_paths
 
 VALID_KINDS: tuple[str, ...] = ("routine", "script", "adapter", "widget")
 _SAFE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")

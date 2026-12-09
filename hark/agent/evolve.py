@@ -22,7 +22,7 @@ import threading
 from typing import Any, Callable, Optional, Sequence
 import uuid
 
-from hark_paths import resolve_user_paths
+from hark.core.paths import resolve_user_paths
 
 
 def _now_iso() -> str:

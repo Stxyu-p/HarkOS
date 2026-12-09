@@ -17,7 +17,7 @@ from pathlib import Path
 import threading
 from typing import Any, Optional
 
-from hark_paths import resolve_user_paths
+from hark.core.paths import resolve_user_paths
 
 
 @dataclass(frozen=True)

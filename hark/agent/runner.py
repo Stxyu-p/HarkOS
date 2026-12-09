@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from hark_paths import resolve_user_paths
+from hark.core.paths import resolve_user_paths
 
 
 class MissionState(str, Enum):

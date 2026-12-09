@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 import unicodedata
 import uuid
 
-from hark_paths import resolve_user_paths
+from hark.core.paths import resolve_user_paths
 
 DEFAULT_MAX_DIGESTS = 200
 _SPLIT_RE = re.compile(r"[\s,.;:!?()\[\]{}\"'/\\|<>+=*&^%$#@~`\-]+", re.UNICODE)
