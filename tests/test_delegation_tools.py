@@ -332,3 +332,115 @@ def test_hermes_bridge_brain_does_not_receive_unsupported_delegation_tools(tmp_p
     assert "Hermes Bridge" in mission.error
     assert brain.tools_seen
     assert not any(name.startswith("delegate_") for name in brain.tools_seen[0])
+
+
+def test_parent_delegation_tool_rejects_foreign_child_ids(tmp_path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_a_entered, parent_a_release = threading.Event(), threading.Event()
+    parent_b_entered, parent_b_release = threading.Event(), threading.Event()
+
+    def waiting_brain(entered, release):
+        def brain(messages, system="", tools=None):
+            entered.set()
+            release.wait(timeout=5)
+            return {"text": "Parent complete.", "tool_calls": []}
+        return brain
+
+    parent_a = runner.start_mission(
+        "Parent A",
+        waiting_brain(parent_a_entered, parent_a_release),
+        lambda *_args, **_kwargs: {"ok": True},
+        tools=_base_tools(),
+    )
+    parent_b = runner.start_mission(
+        "Parent B",
+        waiting_brain(parent_b_entered, parent_b_release),
+        lambda *_args, **_kwargs: {"ok": True},
+        tools=_base_tools(),
+    )
+    assert parent_a_entered.wait(timeout=2)
+    assert parent_b_entered.wait(timeout=2)
+
+    child = runner.start_child_mission(
+        parent_a,
+        build_task_contract(
+            task_id="task-foreign-child",
+            parent_mission_id=parent_a,
+            agent_id="researcher",
+            objective="Complete a small research task",
+        ),
+        brain=lambda *_args, **_kwargs: {"text": "Child result.", "tool_calls": []},
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        tools=_base_tools(),
+    )
+    assert runner.wait(child, timeout=3).state == MissionState.DONE
+    parent_record = runner.get_mission(parent_b)
+
+    try:
+        with pytest.raises(ValueError, match="direct child"):
+            runner._dispatch_delegation_tool(
+                parent_record,
+                "delegate_read_result",
+                {"child_mission_id": child},
+                brain=lambda *_args, **_kwargs: {"text": "", "tool_calls": []},
+                tool_executor=lambda *_args, **_kwargs: {"ok": True},
+                skill_loader=None,
+                bus=None,
+                approval_queue=None,
+                verifier=None,
+                tools=_base_tools(),
+                allowed_tools=None,
+                allowed_tool_actions=None,
+            )
+    finally:
+        parent_a_release.set()
+        parent_b_release.set()
+        assert runner.wait(parent_a, timeout=3).state == MissionState.DONE
+        assert runner.wait(parent_b, timeout=3).state == MissionState.DONE
+
+
+def test_delegate_start_caps_child_timeout_to_parent_deadline(tmp_path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+
+    def parent_brain(messages, system="", tools=None):
+        parent_entered.set()
+        parent_release.wait(timeout=5)
+        return {"text": "Parent complete.", "tool_calls": []}
+
+    parent_id = runner.start_mission(
+        "Parent deadline test",
+        parent_brain,
+        lambda *_args, **_kwargs: {"ok": True},
+        tools=_base_tools(),
+    )
+    assert parent_entered.wait(timeout=2)
+    parent = runner.get_mission(parent_id)
+    parent._deadline_monotonic = __import__("time").monotonic() + 2.5
+
+    child_brain = lambda *_args, **_kwargs: {"text": "Child finished.", "tool_calls": []}
+    try:
+        result = runner._dispatch_delegation_tool(
+            parent,
+            "delegate_start",
+            {
+                "agent_id": "researcher",
+                "objective": "Finish within the parent's remaining deadline",
+                "timeout_seconds": 300,
+            },
+            brain=child_brain,
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+            skill_loader=None,
+            bus=None,
+            approval_queue=None,
+            verifier=None,
+            tools=_base_tools(),
+            allowed_tools=None,
+            allowed_tool_actions=None,
+        )
+        child = runner.get_mission(result["child_mission_id"])
+        assert child is not None
+        assert 1 <= child.timeout_seconds <= 2
+    finally:
+        parent_release.set()
+        assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
