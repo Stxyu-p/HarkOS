@@ -194,3 +194,41 @@ def test_child_result_rejects_too_many_or_invalid_artifact_references():
             summary="Done",
             artifact_refs=("",),
         )
+
+
+def test_direct_child_contract_keeps_profile_action_limits_when_omitted():
+    from hark.agent.delegation import TaskContract
+
+    contract = TaskContract(
+        task_id="task-011",
+        parent_mission_id="mission-parent",
+        agent_id="researcher",
+        objective="Read relevant source files",
+        allowed_tools=("files",),
+    )
+
+    assert dict(contract.allowed_tool_actions)["files"] == ("find", "grep", "list", "read")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_steps", 2.5),
+        ("max_steps", True),
+        ("timeout_seconds", 2.5),
+        ("timeout_seconds", False),
+        ("max_result_chars", 4000.5),
+        ("max_result_chars", True),
+    ],
+)
+def test_child_contract_rejects_non_integer_resource_limits(field: str, value: object):
+    kwargs = {"max_steps": 5, "timeout_seconds": 60, "max_result_chars": 4000}
+    kwargs[field] = value
+    with pytest.raises(ValueError):
+        build_task_contract(
+            task_id="task-012",
+            parent_mission_id="mission-parent",
+            agent_id="researcher",
+            objective="Read source files",
+            **kwargs,
+        )
