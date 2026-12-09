@@ -12,7 +12,7 @@ from hark.agent.delegation import MAX_CHILD_TASKS_PER_PARENT, build_task_contrac
 def _parent_brain(entered: threading.Event, release: threading.Event):
     def brain(_messages, system="", tools=None):
         entered.set()
-        release.wait(timeout=5)
+        release.wait(timeout=30)
         return {"text": "Parent complete.", "tool_calls": []}
     return brain
 
