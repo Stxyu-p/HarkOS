@@ -22,7 +22,7 @@ The profile is not a permission grant. Runtime tool dispatch enforces the allowl
 | HARK MissionRunner | Mission lifecycle, durable journal, progress, steering, approval pause/resume, cancellation, snapshots, verification | A second runtime or memory database |
 | Specialist profile | Task focus, instructions, tool scope, routing metadata | Approval, permission escalation, recursive delegation |
 | Child task contract | Immutable parent/task identity, read-only role, intersected tool/action scope, bounded steps/time/result | Execution, approval, parent acceptance |
-| MissionRunner child lifecycle | Parent/child lineage, shared journal, global child concurrency cap, one-level cancellation propagation | Hard interruption of a synchronous provider/tool call, model-facing delegation UX, artifact acceptance |
+| MissionRunner child lifecycle | Parent/child lineage, shared journal, per-runner child concurrency cap, filtered child tool schemas, one-level cancellation, cooperative deadline settlement | Hard interruption of a synchronous provider/tool call, model-facing delegation UX, artifact acceptance |
 | Hermes / BrainClient | Model/runtime execution selected by the active HARK host/configuration | HARK mission persistence or authority policy |
 | MemCore | Long-term memory and recall through Trinity | A duplicate specialist memory store |
 | Skill-Proof / TrimTok | Existing skill selection and context optimization | Specialist identity or approval policy |
@@ -94,21 +94,23 @@ The first delegation slice adds immutable TaskContract and TaskResult types. Con
 - reject recursive depth, invalid identity, and non-integer or out-of-range resource budgets;
 - bound the child result summary and artifact reference count; child output is still untrusted evidence, not parent acceptance.
 
-MissionRunner.start_child_mission() starts a child through the existing MissionRunner and journal. It persists parent_mission_id, task_id, and the parent's child IDs. Child fan-out uses one global bounded semaphore (default two active children). A slot is released only in the worker's finally block after the synchronous BrainClient/tool call returns and the worker exits. Cancelling a parent propagates one level to its children. The runtime never claims a blocked worker has stopped just because cancellation was requested.
+MissionRunner.start_child_mission() starts a child through the existing MissionRunner and journal. It persists parent_mission_id, task_id, the parent's child IDs, and the effective tool/action scope. Child fan-out uses a per-MissionRunner bounded semaphore (default two active children). Child-visible tool schemas are filtered by the contract, including action-enum narrowing, while runtime dispatch independently enforces the same scope. Cancelling a parent propagates one level to its children. A parent cannot report done while a child worker is still active; a failed parent requests cancellation of its children.
 
-This is an internal lifecycle primitive only. It is not yet exposed as a model-facing tool or HTTP endpoint, and the parent does not yet receive a structured child-result/acceptance pipeline. The contract's timeout field is still a budget declaration; it does not preempt a synchronous call. A blocked call retains its concurrency slot until it actually returns. No parallel delegation should be enabled in the product flow until provider/tool deadlines and result acceptance are implemented.
+Child deadlines are cooperative and now enforced by MissionRunner. It checks before new work and after synchronous BrainClient, tool, verifier, and approval calls. If a call returns after the deadline, its completed outcome is journaled first and no subsequent action is dispatched; the child settles with mission state failed and task_status timed_out. The runtime cannot forcibly interrupt an in-flight synchronous call. Such a worker retains its concurrency slot until the call returns and the worker exits. Cancellation follows the same rule: a request is not proof that the worker has stopped.
+
+This is an internal lifecycle primitive only. It is not yet exposed as a model-facing tool or HTTP endpoint. TaskResult is a bounded return schema, but the parent does not yet have a structured result-collection, evidence-validation, or acceptance pipeline. No parallel delegation should be enabled in the product flow until those result handoffs and acceptance rules are implemented and tested.
 
 ## Phase boundaries
 
 **Phase 1:** specialist catalog, deterministic routing, role instructions, tool-schema filtering, runtime allowlist enforcement, API discovery/selection, and durable specialist identity.
 
-**Phase 2 foundation (this change):** immutable child contract/result schemas, strict least-privilege validation, parent/child journal lineage, bounded child concurrency, and one-level parent cancellation propagation.
+**Phase 2 foundation (this change):** immutable child contract/result schemas, strict least-privilege validation, filtered child tool schemas, parent/child journal lineage, bounded child concurrency, one-level cancellation propagation, and cooperative deadline settlement.
 
-**Not yet implemented:** model-facing delegation tool/API, provider/tool hard deadlines, timed-out outcome settlement after a worker returns, parent-side result acceptance, immutable artifact storage/handoff, cross-agent debate, and specialist performance scoring.
+**Not yet implemented:** model-facing delegation tool/API, provider/tool hard interruption or native request deadlines, parent-side result collection and acceptance, evidence validation, immutable artifact storage/handoff, cross-agent debate, and specialist performance scoring.
 
 ## Next acceptance gates
 
-- Verify the catalog and mission-selection API in the running HARK host.
-- Verify the selected runtime is Hermes in Bridge mode and standalone BrainClient in standalone mode.
-- Test one researcher child through the internal MissionRunner primitive, then validate a reviewer child remains read-only.
-- Add a model-facing delegation entrypoint only after provider/tool deadline semantics and parent-side result acceptance are independently tested.
+- Verify one researcher child and one reviewer child through the internal MissionRunner primitive, including tool-schema and runtime scope enforcement.
+- Verify cancellation/deadline behavior with the actual configured BrainClient and canonical HARK tools on a running host.
+- Define a task-result handoff with evidence references, parent acceptance criteria, and durable receipt semantics.
+- Add a model-facing delegation entrypoint only after result collection, evidence validation, and parent acceptance are independently tested.
