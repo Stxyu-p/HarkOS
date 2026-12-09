@@ -338,6 +338,8 @@ class MissionRecord:
     parent_mission_id: Optional[str] = None
     task_id: Optional[str] = None
     child_mission_ids: list[str] = field(default_factory=list)
+    allowed_tools: Optional[tuple[str, ...]] = None
+    allowed_tool_actions: tuple[tuple[str, tuple[str, ...]], ...] = ()
     _child_slot_acquired: bool = field(default=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -348,6 +350,10 @@ class MissionRecord:
                 "steering_notes": list(self.steering_notes), "cancel_requested": self._cancel_flag,
                 "parent_mission_id": self.parent_mission_id, "task_id": self.task_id,
                 "child_mission_ids": list(self.child_mission_ids),
+                "allowed_tools": list(self.allowed_tools) if self.allowed_tools is not None else None,
+                "allowed_tool_actions": {
+                    tool: list(actions) for tool, actions in self.allowed_tool_actions
+                },
                 "created_at": self.created_at, "updated_at": self.updated_at}
 
 def _emit(bus: Any, kind: str, step: str, detail: str, pct: Optional[int] = None, status: str = "working", meta: Optional[dict[str, Any]] = None) -> None:
@@ -448,6 +454,10 @@ class MissionJournal:
             "parent_mission_id": rec.parent_mission_id,
             "task_id": rec.task_id,
             "child_mission_ids": list(rec.child_mission_ids),
+            "allowed_tools": list(rec.allowed_tools) if rec.allowed_tools is not None else None,
+            "allowed_tool_actions": {
+                tool: list(actions) for tool, actions in rec.allowed_tool_actions
+            },
             "state": rec.state.value,
             "steps": rec.steps,
             "tool_invocations": rec.tool_invocations,
@@ -654,6 +664,20 @@ class MissionRunner:
                     str(child_id) for child_id in (payload.get("child_mission_ids") or [])
                     if str(child_id).strip()
                 ],
+                allowed_tools=(
+                    tuple(sorted({str(tool).strip() for tool in payload.get("allowed_tools", []) if str(tool).strip()}))
+                    if isinstance(payload.get("allowed_tools"), list) else None
+                ),
+                allowed_tool_actions=tuple(sorted(
+                    (
+                        str(tool),
+                        tuple(sorted({str(action).strip().lower() for action in actions if str(action).strip()})),
+                    )
+                    for tool, actions in (
+                        payload.get("allowed_tool_actions", {}).items()
+                        if isinstance(payload.get("allowed_tool_actions"), dict) else []
+                    )
+                )),
                 snapshot=MissionSnapshot(mission_id, self._snapshot_root),
             )
             rec.state = state
@@ -719,6 +743,17 @@ class MissionRunner:
             agent_id=str(agent_id or "generalist"),
             parent_mission_id=str(parent_mission_id or "").strip() or None,
             task_id=str(task_id or "").strip() or None,
+            allowed_tools=(
+                tuple(sorted({str(tool).strip() for tool in allowed_tools if str(tool).strip()}))
+                if allowed_tools is not None else None
+            ),
+            allowed_tool_actions=tuple(sorted(
+                (
+                    str(tool),
+                    tuple(sorted({str(action).strip().lower() for action in actions if str(action).strip()})),
+                )
+                for tool, actions in (allowed_tool_actions or {}).items()
+            )),
             snapshot=MissionSnapshot(mid, self._snapshot_root),
             _approval_queue=approval_queue,
             _child_slot_acquired=bool(_child_slot_acquired),
@@ -790,6 +825,14 @@ class MissionRunner:
             profile = get_agent(contract.agent_id)
             if profile is None or profile.allowed_tools is None:
                 raise ValueError("child specialist must have a bounded tool allowlist")
+            parent_tool_scope = set(parent.allowed_tools) if parent.allowed_tools is not None else None
+            child_tool_scope = set(contract.allowed_tools)
+            if parent_tool_scope is not None and not child_tool_scope <= parent_tool_scope:
+                raise ValueError("child tool scope exceeds the parent mission tool scope")
+            parent_action_scope = dict(parent.allowed_tool_actions)
+            for tool, actions in contract.allowed_tool_actions:
+                if tool in parent_action_scope and not set(actions) <= set(parent_action_scope[tool]):
+                    raise ValueError("child action scope exceeds the parent mission action scope")
             if not self._child_slots.acquire(blocking=False):
                 raise RuntimeError("Child mission concurrency limit reached")
 
