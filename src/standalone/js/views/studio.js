@@ -385,7 +385,12 @@ export function createStudioView(ctx) {
       }
     })
     document.addEventListener('click', e => {
-      if (openChip && !el.chipBar.contains(e.target)) {
+      if (!openChip) return
+      // The chipBar handler above already ran for this same click and (re)opened
+      // a menu from its button; without this guard the outside-click closer
+      // would close it again within the same dispatch (menu never stays open).
+      if (e.target.closest('[data-chip-open]')) return
+      if (!el.chipBar.contains(e.target)) {
         openChip = ''
         renderPickers()
       }
