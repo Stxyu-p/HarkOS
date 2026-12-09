@@ -25,6 +25,24 @@ def _child_brain(entered: threading.Event, release: threading.Event):
     return brain
 
 
+def _artifact_child_brain(
+    entered: threading.Event,
+    attach_ready: threading.Event,
+    attached: threading.Event,
+    release: threading.Event,
+    attach_callback,
+):
+    def brain(_messages, system="", tools=None):
+        entered.set()
+        if not attach_ready.wait(timeout=30):
+            raise RuntimeError("artifact attachment gate timed out")
+        attach_callback()
+        attached.set()
+        release.wait(timeout=30)
+        return {"text": "Child research complete.", "tool_calls": []}
+    return brain
+
+
 def _contract(parent_id: str, task_id: str, *, max_steps: int = 3):
     return build_task_contract(
         task_id=task_id,
@@ -885,22 +903,36 @@ def test_child_artifact_is_owned_persisted_collected_and_read_by_parent(tmp_path
         acceptance_criteria=("Provides source evidence",),
     )
     child_entered, child_release = threading.Event(), threading.Event()
+    attach_ready, attached = threading.Event(), threading.Event()
+    data = b"# Findings\nEvidence is stored by content hash.\n"
+    child_id_holder: list[str] = []
+    refs = []
+
+    def attach():
+        refs.append(runner.attach_child_artifact(
+            parent_id,
+            child_id_holder[0],
+            data,
+            filename="findings.md",
+            media_type="text/markdown",
+        ))
+
     child_id = runner.start_child_mission(
         parent_id,
         contract,
-        brain=_child_brain(child_entered, child_release),
+        brain=_artifact_child_brain(child_entered, attach_ready, attached, child_release, attach),
         tool_executor=lambda *_args, **_kwargs: {"ok": True},
     )
+    child_id_holder.append(child_id)
     assert child_entered.wait(timeout=2)
-
-    data = b"# Findings\nEvidence is stored by content hash.\n"
-    ref = runner.attach_child_artifact(
-        parent_id,
-        child_id,
-        data,
-        filename="findings.md",
-        media_type="text/markdown",
-    )
+    with pytest.raises(RuntimeError, match="child worker thread"):
+        runner.attach_child_artifact(
+            parent_id, child_id, b"outside caller",
+            filename="outside.txt", media_type="text/plain",
+        )
+    attach_ready.set()
+    assert attached.wait(timeout=2)
+    ref = refs[0]
     assert ref.parent_mission_id == parent_id
     assert ref.task_id == contract.task_id
     assert ref.child_mission_id == child_id
@@ -989,31 +1021,42 @@ def test_child_artifact_count_is_bounded(tmp_path: Path):
     )
     assert parent_entered.wait(timeout=2)
     child_entered, child_release = threading.Event(), threading.Event()
+    attach_ready, attached = threading.Event(), threading.Event()
+    child_id_holder: list[str] = []
+    attach_errors = []
+    data = b"x" * (MAX_ARTIFACT_BYTES_PER_CHILD // MAX_ARTIFACTS_PER_CHILD)
+
+    def attach_all():
+        for index in range(MAX_ARTIFACTS_PER_CHILD):
+            runner.attach_child_artifact(
+                parent_id,
+                child_id_holder[0],
+                data,
+                filename=f"evidence-{index}.bin",
+                media_type="application/octet-stream",
+            )
+        try:
+            runner.attach_child_artifact(
+                parent_id,
+                child_id_holder[0],
+                b"x",
+                filename="overflow.bin",
+                media_type="application/octet-stream",
+            )
+        except ValueError as exc:
+            attach_errors.append(str(exc))
+
     child_id = runner.start_child_mission(
         parent_id,
         _contract(parent_id, "task-artifact-budget"),
-        brain=_child_brain(child_entered, child_release),
+        brain=_artifact_child_brain(child_entered, attach_ready, attached, child_release, attach_all),
         tool_executor=lambda *_args, **_kwargs: {"ok": True},
     )
+    child_id_holder.append(child_id)
     assert child_entered.wait(timeout=2)
-
-    data = b"x" * (MAX_ARTIFACT_BYTES_PER_CHILD // MAX_ARTIFACTS_PER_CHILD)
-    for index in range(MAX_ARTIFACTS_PER_CHILD):
-        runner.attach_child_artifact(
-            parent_id,
-            child_id,
-            data,
-            filename=f"evidence-{index}.bin",
-            media_type="application/octet-stream",
-        )
-    with pytest.raises(ValueError, match="artifact count"):
-        runner.attach_child_artifact(
-            parent_id,
-            child_id,
-            b"x",
-            filename="overflow.bin",
-            media_type="application/octet-stream",
-        )
+    attach_ready.set()
+    assert attached.wait(timeout=5)
+    assert attach_errors and "artifact count" in attach_errors[0]
 
     child_release.set()
     assert runner.wait(child_id, timeout=3).state == MissionState.DONE
@@ -1036,32 +1079,44 @@ def test_child_artifact_total_size_is_bounded(tmp_path: Path):
     )
     assert parent_entered.wait(timeout=2)
     child_entered, child_release = threading.Event(), threading.Event()
+    attach_ready, attached = threading.Event(), threading.Event()
+    child_id_holder: list[str] = []
+    attach_errors = []
+
+    def attach_total():
+        two_mib = b"x" * MAX_ARTIFACT_BYTES
+        runner.attach_child_artifact(
+            parent_id, child_id_holder[0], two_mib,
+            filename="part-1.bin", media_type="application/octet-stream",
+        )
+        runner.attach_child_artifact(
+            parent_id, child_id_holder[0], two_mib,
+            filename="part-2.bin", media_type="application/octet-stream",
+        )
+        runner.attach_child_artifact(
+            parent_id, child_id_holder[0],
+            b"x" * (MAX_ARTIFACT_BYTES_PER_CHILD - 2 * MAX_ARTIFACT_BYTES),
+            filename="part-3.bin", media_type="application/octet-stream",
+        )
+        try:
+            runner.attach_child_artifact(
+                parent_id, child_id_holder[0], b"x",
+                filename="overflow.bin", media_type="application/octet-stream",
+            )
+        except ValueError as exc:
+            attach_errors.append(str(exc))
+
     child_id = runner.start_child_mission(
         parent_id,
         _contract(parent_id, "task-artifact-total-size"),
-        brain=_child_brain(child_entered, child_release),
+        brain=_artifact_child_brain(child_entered, attach_ready, attached, child_release, attach_total),
         tool_executor=lambda *_args, **_kwargs: {"ok": True},
     )
+    child_id_holder.append(child_id)
     assert child_entered.wait(timeout=2)
-
-    two_mib = b"x" * MAX_ARTIFACT_BYTES
-    runner.attach_child_artifact(
-        parent_id, child_id, two_mib,
-        filename="part-1.bin", media_type="application/octet-stream",
-    )
-    runner.attach_child_artifact(
-        parent_id, child_id, two_mib,
-        filename="part-2.bin", media_type="application/octet-stream",
-    )
-    runner.attach_child_artifact(
-        parent_id, child_id, b"x" * (MAX_ARTIFACT_BYTES_PER_CHILD - 2 * MAX_ARTIFACT_BYTES),
-        filename="part-3.bin", media_type="application/octet-stream",
-    )
-    with pytest.raises(ValueError, match="total limit"):
-        runner.attach_child_artifact(
-            parent_id, child_id, b"x",
-            filename="overflow.bin", media_type="application/octet-stream",
-        )
+    attach_ready.set()
+    assert attached.wait(timeout=5)
+    assert attach_errors and "total limit" in attach_errors[0]
 
     child_release.set()
     assert runner.wait(child_id, timeout=3).state == MissionState.DONE
@@ -1079,20 +1134,27 @@ def test_child_result_collection_fails_closed_when_artifact_blob_is_corrupt(tmp_
     )
     assert parent_entered.wait(timeout=2)
     child_entered, child_release = threading.Event(), threading.Event()
+    attach_ready, attached = threading.Event(), threading.Event()
+    child_id_holder: list[str] = []
+    refs = []
+
+    def attach():
+        refs.append(runner.attach_child_artifact(
+            parent_id, child_id_holder[0], b"trusted before corruption",
+            filename="evidence.txt", media_type="text/plain",
+        ))
+
     child_id = runner.start_child_mission(
         parent_id,
         _contract(parent_id, "task-artifact-corrupt"),
-        brain=_child_brain(child_entered, child_release),
+        brain=_artifact_child_brain(child_entered, attach_ready, attached, child_release, attach),
         tool_executor=lambda *_args, **_kwargs: {"ok": True},
     )
+    child_id_holder.append(child_id)
     assert child_entered.wait(timeout=2)
-    ref = runner.attach_child_artifact(
-        parent_id,
-        child_id,
-        b"trusted before corruption",
-        filename="evidence.txt",
-        media_type="text/plain",
-    )
+    attach_ready.set()
+    assert attached.wait(timeout=2)
+    ref = refs[0]
     child_release.set()
     assert runner.wait(child_id, timeout=3).state == MissionState.DONE
 
@@ -1132,20 +1194,27 @@ def test_parent_acceptance_digest_binds_artifact_content_metadata(tmp_path: Path
         acceptance_criteria=("Includes an evidence artifact",),
     )
     child_entered, child_release = threading.Event(), threading.Event()
+    attach_ready, attached = threading.Event(), threading.Event()
+    child_id_holder: list[str] = []
+    refs = []
+
+    def attach():
+        refs.append(runner.attach_child_artifact(
+            parent_id, child_id_holder[0], b"verified content bytes",
+            filename="evidence.txt", media_type="text/plain",
+        ))
+
     child_id = runner.start_child_mission(
         parent_id,
         contract,
-        brain=_child_brain(child_entered, child_release),
+        brain=_artifact_child_brain(child_entered, attach_ready, attached, child_release, attach),
         tool_executor=lambda *_args, **_kwargs: {"ok": True},
     )
+    child_id_holder.append(child_id)
     assert child_entered.wait(timeout=2)
-    ref = runner.attach_child_artifact(
-        parent_id,
-        child_id,
-        b"verified content bytes",
-        filename="evidence.txt",
-        media_type="text/plain",
-    )
+    attach_ready.set()
+    assert attached.wait(timeout=2)
+    ref = refs[0]
     child_release.set()
     child = runner.wait(child_id, timeout=3)
     assert child is not None and child.state == MissionState.DONE
