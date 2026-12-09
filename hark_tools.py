@@ -14,6 +14,7 @@ import html as _html
 import http.client
 import ipaddress
 from html.parser import HTMLParser
+from functools import wraps
 import json
 import os
 from pathlib import Path
@@ -2254,11 +2255,10 @@ def _use_live_bsk(web_mod: Any) -> Any:
 
 def _serialize_browser_provider(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Keep provider selection and the corresponding browser action in one critical section."""
+    @wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         with _BROWSER_PROVIDER_LOCK:
             return fn(*args, **kwargs)
-    wrapped.__name__ = getattr(fn, "__name__", "browser_action")
-    wrapped.__doc__ = getattr(fn, "__doc__", None)
     return wrapped
 
 
