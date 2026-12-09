@@ -27,6 +27,25 @@ class AutonomyTier(IntEnum):
     TIER_4_CLICK_ONLY = 4
 
 
+_ERROR_CODES: tuple[tuple[str, str], ...] = (
+    ("path_refused", r"outside the (allowed|project|workspace|perimeter)|refused|not permitted|denied|blocked path"),
+    ("missing_arg", r"is required|needs |must be provided|missing |pass a "),
+    ("not_found", r"no such file|not found|no visible window|does not exist|unknown or stale|not in the file|no match"),
+    ("unavailable", r"requires live browser|not available|no local tts|no api key|unavailable|no engine"),
+    ("timeout", r"timed out|timeout|took too long"),
+    ("needs_approval", r"needs_approval|click.only|requires approval|ui click"),
+)
+
+
+def error_code(message: str) -> str:
+    """A closed-set reason for a failure. Never returns caller text, so it is safe to persist."""
+    text = str(message or "").lower()
+    for code, pattern in _ERROR_CODES:
+        if re.search(pattern, text):
+            return code
+    return "tool_error" if text else "unknown"
+
+
 TIER_DESCRIPTIONS: dict[int, dict[str, Any]] = {
     int(AutonomyTier.TIER_0_AUTO_READ): {
         "name": "auto_read",
@@ -272,7 +291,7 @@ def _classify_segment(segment: str) -> tuple[AutonomyTier, str]:
 def _has_unsupported_shell_syntax(raw: str) -> bool:
     """Fail closed for shell constructs this lightweight classifier cannot parse."""
     return bool(re.search(
-        r"(?<![&>])&(?!&|\d)|[\r\n`]|\$\s*\(|[<>]\s*\(|"
+        r"(?<![&>])&(?!&|\d)|[\x0d\x0a`]|\$\s*\(|[<>]\s*\(|"
         r"(?:^|\s)(?:cmd(?:\.exe)?\s+/c|"
         r"powershell(?:\.exe)?\s+-(?:command|c)|pwsh\s+-(?:command|c)|"
         r"(?:bash|sh|zsh)\s+-c|python(?:\d+(?:\.\d+)?)?\s+-c|node\s+-e)\b",

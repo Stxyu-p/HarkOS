@@ -15,6 +15,7 @@ import datetime as _dt
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -289,6 +290,25 @@ def _event_ms(value: Any) -> Optional[int]:
         return None
 
 
+_EVENT_SECRET_RE = re.compile(
+    r"(?:AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}"
+    r"|Bearer\s+[A-Za-z0-9._\-]{12,}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY)",
+    re.I,
+)
+
+
+def _event_code(code: Any, detail: Any, status: str) -> str:
+    """A closed-set failure code. Caller text is classified and dropped, never stored."""
+    explicit = str(code or "").strip()
+    if explicit:
+        return re.sub(r"[^a-z_]", "", explicit.lower())[:40]
+    if status != "error":
+        return ""
+    from hark.core import policy as policy_mod
+
+    return policy_mod.error_code(str(detail or ""))
+
+
 def _privacy_activity_files(core):
     home = Path(core._home())
     continuity_path = Path(core._memory()._continuity_store_path())
@@ -329,9 +349,8 @@ async def delete_privacy_activity() -> dict[str, Any]:
 async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
     """Record events from a real call, so a call can be measured after the fact.
 
-    ``body`` is one event or a batch ``{"events": [...]}``. Legacy ``args`` and ``detail``
-    fields are accepted for compatibility but deliberately discarded; only operational metadata
-    lands in ``<profile>/hark/events.jsonl``, one JSON object per line.
+    ``body`` is one event or a batch ``{"events": [...]}``. Free text never lands in the log;
+    a failure is kept as a closed-set ``code`` so a broken tool stays diagnosable.
     """
     core = _core()
     body = body if isinstance(body, dict) else {}
@@ -341,11 +360,13 @@ async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
     for row in rows[:200]:
         row = row if isinstance(row, dict) else {}
         name = str(row.get("tool") or row.get("name") or "")[:60]
+        status = str(row.get("status") or "")[:40]
         events.append({
             "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
             "event": str(row.get("event") or ("tool.call" if name else "log"))[:40],
             "tool": name,
-            "status": str(row.get("status") or "")[:40],
+            "status": status,
+            "code": _event_code(row.get("code"), row.get("detail"), status),
             "ms": _event_ms(row.get("ms")),
             "first_audio_ms": _event_ms(row.get("first_audio_ms")),
             "tool_wait_ms": _event_ms(row.get("tool_wait_ms")),
@@ -582,6 +603,13 @@ def _result_preview(res: Any) -> str:
     if isinstance(res, dict):
         if res.get("error"):
             return f"error: {str(res['error'])[:140]}"
+        # A failed tool run without an "error" key (e.g. shell exit code != 0
+        # returns ok=False + returncode) must not preview as a bland "done".
+        if res.get("ok") is False:
+            rc = res.get("returncode")
+            detail = str(res.get("stderr") or res.get("output") or res.get("stdout") or "").strip()[:110]
+            label = f"exit {rc}" if rc is not None else "failed"
+            return f"{label} {detail}".strip()[:140]
         status = str(res.get("status") or ("ok" if res.get("ok") else "")).strip()
         detail = str(res.get("path") or res.get("text") or res.get("message") or res.get("result") or "")[:120]
         return f"{status} {detail}".strip() or "done"
@@ -883,10 +911,57 @@ async def post_mcp(body: dict[str, Any]) -> dict[str, Any]:
         body.get("args"),
         body.get("env") if isinstance(body.get("env"), dict) else {},
         home_dir=core._home(),
+        url=str(body.get("url") or ""),
+        auth=str(body.get("auth") or ""),
     )
     if "error" in res:
         raise HTTPException(status_code=400, detail=res["error"])
     return {"ok": True, **res}
+
+
+@router.post("/mcp/{name}/enable")
+async def post_mcp_enable(name: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Turn one MCP server on or off without deleting its configuration."""
+    core = _core()
+    payload = body if isinstance(body, dict) else {}
+    enabled = bool(payload.get("enabled", True))
+    res = await asyncio.to_thread(core._mcp().set_mcp_enabled, name, enabled, home_dir=core._home())
+    if "error" in res:
+        raise HTTPException(status_code=404, detail=res["error"])
+    return {"ok": True, **res}
+
+
+@router.post("/mcp/{name}/authorize")
+async def post_mcp_authorize(name: str) -> dict[str, Any]:
+    """Start the OAuth flow for one remote server; poll /mcp/{name}/auth for the outcome."""
+    core = _core()
+    servers = await asyncio.to_thread(core._mcp().load_mcp_servers, core._home())
+    cfg = servers.get(name) or {}
+    url = str(cfg.get("url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail=f"'{name}' is not a remote MCP server.")
+    import hark_mcp_oauth
+
+    res = await asyncio.to_thread(hark_mcp_oauth.start_authorization, name, url, home_dir=core._home())
+    if "error" in res:
+        raise HTTPException(status_code=400, detail=res["error"])
+    return {"ok": True, **res}
+
+
+@router.get("/mcp/{name}/auth")
+async def get_mcp_auth(name: str) -> dict[str, Any]:
+    core = _core()
+    import hark_mcp_oauth
+
+    return {"ok": True, **await asyncio.to_thread(hark_mcp_oauth.authorization_status, name, home_dir=core._home())}
+
+
+@router.post("/mcp/{name}/revoke")
+async def post_mcp_revoke(name: str) -> dict[str, Any]:
+    core = _core()
+    import hark_mcp_oauth
+
+    return {"ok": True, **await asyncio.to_thread(hark_mcp_oauth.revoke, name, home_dir=core._home())}
 
 
 @router.delete("/mcp/{name}")
@@ -1093,6 +1168,7 @@ def _toggle_dictate_sync(core: Any, mode: Optional[str], auto_paste: bool) -> di
                         duration_ms=dur_ms,
                         already_translated=bool(live_res.get("translated")),
                         source_text=str(live_res.get("source_text") or ""),
+                        restore_clipboard=bool(core.load_settings().get("dictate_restore_clipboard", True)),
                     )
                 elif live_res.get("pcm_bytes"):
                     try:
@@ -1172,7 +1248,8 @@ def _transcribe_dictate_sync(core: Any, body: dict[str, Any]) -> dict[str, Any]:
     audio_b64 = str(body.get("audio_b64") or "").strip()
 
     if raw_text is not None and str(raw_text).strip():
-        entry = eng.process_text(str(raw_text), mode=mode, active_window=active_win, auto_paste=auto_paste)
+        entry = eng.process_text(str(raw_text), mode=mode, active_window=active_win, auto_paste=auto_paste,
+                                 restore_clipboard=bool(core.load_settings().get("dictate_restore_clipboard", True)))
         return {"ok": True, "entry": entry, "text": entry["final_text"]}
     if not audio_b64:
         raise ValueError("audio_b64 or text is required")

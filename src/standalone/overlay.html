@@ -268,6 +268,8 @@
         mood: 'idle',
         gesture: '',
         gesturesEnabled: true,
+        expressive: false,
+        intensity: 55,
         missionStep: 0,
         missionTotal: 0,
         working: false,
@@ -446,6 +448,9 @@
           if (typeof settings.orb_gestures === 'boolean') {
             state.gesturesEnabled = settings.orb_gestures
           }
+          if (Number.isFinite(Number(settings.orb_intensity))) {
+            state.intensity = Math.max(0, Math.min(100, Number(settings.orb_intensity)))
+          }
           if (data.agent_name) {
             state.agentName = String(data.agent_name)
           }
@@ -530,6 +535,7 @@
           subEl.classList.add('is-idle')
           cardsEl.classList.add('is-idle')
         }
+        state.expressive = state.working || state.mood === 'tier4' || state.gesture === 'waiting' || state.missionTotal > 0
         if (orb && ctx) {
           orb.draw(ctx, canvas.width, {
             input: state.input,
@@ -542,6 +548,8 @@
             mood: state.mood,
             gesture: state.gesture,
             gesturesEnabled: state.gesturesEnabled,
+            expressive: state.expressive,
+            intensity: state.intensity,
             missionStep: state.missionStep,
             missionTotal: state.missionTotal,
             theme: 'dark',

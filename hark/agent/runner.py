@@ -58,6 +58,8 @@ TERMINAL_STATES = frozenset({
     MissionState.DONE, MissionState.FAILED, MissionState.CANCELLED, MissionState.INTERRUPTED,
 })
 _PATH_KEYS = ("path", "file_path", "target_file", "filename", "filepath")
+# These mutate without a path argument, so a snapshot cannot cover them.
+_UNCOVERED_TOOLS = frozenset({"shell", "act", "browser", "mission"})
 _DELEGATION_TOOL_NAMES = frozenset({
     "delegate_start", "delegate_wait", "delegate_read_result", "delegate_accept",
 })
@@ -67,6 +69,24 @@ _TEXT_ARTIFACT_MEDIA_TYPES = frozenset({
     "text/plain", "text/markdown", "text/csv", "text/html", "text/xml",
     "application/json", "application/xml",
 })
+
+_PERSIST_OUTPUT_CHARS = 2000
+
+
+def _persist_step(step: dict[str, Any]) -> dict[str, Any]:
+    """Clip a step's args/output before it is stored: the journal rewrites the whole payload per
+    transition, so one browser snapshot would be rewritten on every later step."""
+    out = dict(step)
+    for key in ("args", "output"):
+        val = out.get(key)
+        if isinstance(val, (dict, list)):
+            text = json.dumps(val, ensure_ascii=False, default=str)
+            if len(text) > _PERSIST_OUTPUT_CHARS:
+                out[key] = {"_clipped": text[:_PERSIST_OUTPUT_CHARS], "_chars": len(text)}
+        elif isinstance(val, str) and len(val) > _PERSIST_OUTPUT_CHARS:
+            out[key] = val[:_PERSIST_OUTPUT_CHARS] + f"…[{len(val)} chars]"
+    return out
+
 
 
 def _delegation_tool_schemas() -> list[dict[str, Any]]:
@@ -595,7 +615,7 @@ class MissionJournal:
             conn = sqlite3.connect(str(self.path), timeout=10.0)
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=FULL")
+                conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute("PRAGMA busy_timeout=10000")
                 self._secure_files()
                 conn.execute(
@@ -639,7 +659,7 @@ class MissionJournal:
                 tool: list(actions) for tool, actions in rec.allowed_tool_actions
             },
             "state": rec.state.value,
-            "steps": rec.steps,
+            "steps": [_persist_step(s) for s in rec.steps],
             "tool_invocations": rec.tool_invocations,
             "result": rec.result,
             "error": rec.error,
@@ -656,7 +676,7 @@ class MissionJournal:
         with self._lock:
             conn = sqlite3.connect(str(self.path), timeout=10.0)
             try:
-                conn.execute("PRAGMA synchronous=FULL")
+                conn.execute("PRAGMA synchronous=NORMAL")
                 conn.execute("PRAGMA busy_timeout=10000")
                 self._secure_files()
                 with conn:
@@ -1574,6 +1594,22 @@ class MissionRunner:
         if not rec._done_ev.is_set():
             return {"ok": False, "error": "Mission is still running; wait for worker completion before rollback"}
         result = rec.snapshot.rollback()
+        # Tools without a path argument may have effects outside MissionSnapshot coverage.
+        uncovered = sorted({
+            str(step.get("tool") or "") for step in rec.steps
+            if str(step.get("tool") or "") in _UNCOVERED_TOOLS
+            and not any(path_key in (step.get("args") or {}) for path_key in _PATH_KEYS)
+        })
+        if uncovered:
+            result = {
+                **result,
+                "uncovered": uncovered,
+                "warning": (
+                    "These tools may have changed files or apps without a snapshot: "
+                    + ", ".join(uncovered)
+                    + ". Verify by hand before trusting this rollback."
+                ),
+            }
         if result.get("ok"):
             rec.updated_at = time.time()
             self._persist(rec)
@@ -1658,6 +1694,15 @@ class MissionRunner:
                         break
         rec.pending_approval = None
         if rec._cancel_flag:
+            # A cancelled mission must not leave a live card: answering it later would report
+            # 'approved' and run nothing.
+            if approval_queue is not None and aid:
+                answer_fn = getattr(approval_queue, "answer", None)
+                if callable(answer_fn):
+                    try:
+                        answer_fn(aid, False, source="cancel")
+                    except Exception:
+                        pass
             return {"cancelled": True}, "", []
         if self._deadline_expired(rec):
             message = f"Child mission timed out after {rec.timeout_seconds} second(s) while awaiting approval."
@@ -1960,7 +2005,7 @@ class MissionRunner:
             if self._deadline_expired(rec):
                 return self._mark_timed_out(rec, bus, "skill loading")
             messages: list[dict[str, Any]] = [{"role": "user", "content": rec.goal}]
-            last_fail_tool, fail_streak = "", 0
+            fail_streak = 0
             self._set_state(rec, MissionState.EXECUTING, bus, "Executing mission steps", pct=15)
             for step_idx in range(1, max_steps + 1):
                 if rec._cancel_flag:
@@ -2020,7 +2065,11 @@ class MissionRunner:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                     rec.result = text
                     return self._set_state(rec, MissionState.DONE, bus, text[:160] or "Mission complete", pct=100)
-                messages.append({"role": "assistant", "content": text, "tool_calls": tool_calls})
+                messages.append({"role": "assistant", "content": text, "tool_calls": [
+                    {"id": str(tc.get("id") or f"call_{i}"), "type": "function",
+                     "function": {"name": str(tc.get("name") or ""),
+                                  "arguments": json.dumps(tc.get("arguments") or tc.get("args") or {}, ensure_ascii=False, default=str)}}
+                    for i, tc in enumerate(tool_calls, start=1)]})
                 for call_idx, tc in enumerate(tool_calls, start=1):
                     if rec._cancel_flag:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
@@ -2172,12 +2221,12 @@ class MissionRunner:
                         rec.snapshot.commit_if_changed(ps)
                     if isinstance(out, dict) and (out.get("error") or out.get("ok") is False):
                         err_msg = err_msg or str(out.get("error") or "tool returned ok=False")
-                    fail_streak = ((fail_streak + 1) if t_name == last_fail_tool else 1) if err_msg else 0
-                    last_fail_tool = t_name if err_msg else ""
+                    fail_streak = (fail_streak + 1) if err_msg else 0
                     rec.steps.append({"step": step_idx, "tool": t_name, "args": t_args, "output": out, "error": err_msg})
                     self._persist(rec)
                     tool_content = json.dumps(out, ensure_ascii=False, default=str) if isinstance(out, (dict, list)) else str(out)
-                    messages.append({"role": "tool", "name": t_name, "content": tool_content})
+                    messages.append({"role": "tool", "tool_call_id": str(tc.get("id") or f"call_{call_idx}"),
+                                     "name": t_name, "content": tool_content})
                     if self._deadline_expired(rec):
                         return self._mark_timed_out(rec, bus, "during tool execution")
                     if fail_streak >= self._strike_limit:

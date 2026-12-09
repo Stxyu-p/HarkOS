@@ -201,8 +201,9 @@ def _win32_send_combo(vk_codes: tuple[int, ...]) -> None:
 
 
 def paste_at_cursor(text: str, active_window: str = "", *, delay_ms: int = 120,
-                    clipboard: Any = None, sender: Optional[Callable[[tuple[int, ...]], None]] = None) -> dict[str, Any]:
-    """Clipboard-preserving auto-paste: Ctrl+Shift+V for terminals, Ctrl+V otherwise."""
+                    clipboard: Any = None, sender: Optional[Callable[[tuple[int, ...]], None]] = None,
+                    restore: bool = True) -> dict[str, Any]:
+    """Auto-paste: Ctrl+Shift+V for terminals, Ctrl+V otherwise. Restores the clipboard unless restore=False."""
     cb, send = clipboard or _Win32Clipboard(), sender or _win32_send_combo
     combo = (VK_CONTROL, VK_SHIFT, VK_V) if is_terminal_window(active_window) else (VK_CONTROL, VK_V)
     original = cb.get_text()
@@ -212,8 +213,9 @@ def paste_at_cursor(text: str, active_window: str = "", *, delay_ms: int = 120,
         if delay_ms > 0:
             time.sleep(delay_ms / 1000.0)
     finally:
-        cb.set_text(original)
-    return {"pasted": True, "combo": "ctrl+shift+v" if len(combo) == 3 else "ctrl+v", "chars": len(text), "clipboard_restored": True}
+        if restore:
+            cb.set_text(original)
+    return {"pasted": True, "combo": "ctrl+shift+v" if len(combo) == 3 else "ctrl+v", "chars": len(text), "clipboard_restored": bool(restore)}
 
 
 def read_selection(*, delay_ms: int = 80, clipboard: Any = None,
@@ -346,7 +348,8 @@ class DictateEngine:
 
     def process_text(self, raw_text: str, *, mode: str = "smart", active_window: str = "",
                      auto_paste: bool = False, delay_ms: int = 120, duration_ms: int = 0,
-                     already_translated: bool = False, source_text: str = "") -> dict[str, Any]:
+                     already_translated: bool = False, source_text: str = "",
+                     restore_clipboard: bool = True) -> dict[str, Any]:
         mode = str(mode or "smart").strip().lower()
         if mode not in VALID_MODES:
             raise ValueError(f"Unsupported dictate mode '{mode}'. Valid: {sorted(VALID_MODES)}")
@@ -364,7 +367,8 @@ class DictateEngine:
         else:
             selection = read_selection(clipboard=self._clipboard, sender=self._sender)
             final_text = str(self._llm_fn("Rewrite selection per instruction.", f"Selection:\n{selection}\n\nInstruction:\n{norm}")).strip() if self._llm_fn else (f"{selection} ({norm})".strip() if selection else norm.strip())
-        paste_info = paste_at_cursor(final_text, active_window, delay_ms=delay_ms, clipboard=self._clipboard, sender=self._sender) if (auto_paste and final_text) else None
+        paste_info = paste_at_cursor(final_text, active_window, delay_ms=delay_ms, clipboard=self._clipboard,
+                                     sender=self._sender, restore=restore_clipboard) if (auto_paste and final_text) else None
         recorded_raw = str(source_text or raw_text or "")
         entry: dict[str, Any] = {
             "id": f"dic-{uuid.uuid4().hex[:10]}", "ts": _now_iso(), "mode": mode, "raw_text": recorded_raw,

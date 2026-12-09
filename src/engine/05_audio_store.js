@@ -221,10 +221,28 @@ function harkAudio(env, store, wire) {
   }
 
   // The mic and the speakers need the click's user activation: start both in one go.
+  // Audio must never strand the call in `connecting`: a context that will not resume (no user
+  // activation, OS blocks it, headless test browser) or a mic that will not open is logged and
+  // skipped so the text/tool path can still go live; the user sees the reason instead of a hang.
   async function begin() {
     ensureOutput()
-    await outCtx.resume()
-    await startMic()
+    try {
+      await Promise.race([
+        outCtx.resume(),
+        new Promise((_, reject) => window.setTimeout(() => reject(new Error('AudioContext resume timed out.')), 2500))
+      ])
+    } catch (error) {
+      log('warn', `audio output unavailable: ${(error && error.message) || error}`)
+    }
+    try {
+      await Promise.race([
+        startMic(),
+        new Promise((_, reject) => window.setTimeout(() => reject(new Error('Microphone did not open in time.')), 4000))
+      ])
+    } catch (error) {
+      if (error && error.name === 'NotAllowedError') throw error
+      log('warn', `microphone unavailable: ${(error && error.message) || error}`)
+    }
   }
 
   // What the notice queue needs to know about speaking, without reaching into the device state.
@@ -500,10 +518,15 @@ function createGeminiLiveEngine(env) {
       if (/quota/i.test(String(error && error.message)) && recoverFromQuota()) {
         return
       }
+      const name = (error && error.name) || ''
       const message =
-        error && error.name === 'NotAllowedError'
-          ? 'Microphone access was denied. Allow it in your system settings and try again.'
-          : (error && error.message) || String(error)
+        name === 'NotAllowedError' || name === 'PermissionDeniedError'
+          ? 'ไมค์ถูกปฏิเสธ — อนุญาตไมโครโฟนในเบราว์เซอร์/ระบบ แล้วลองใหม่'
+          : name === 'NotFoundError' || name === 'OverconstrainedError'
+            ? 'ไม่พบไมโครโฟน — เสียบไมค์หรือเปิดไมค์ในระบบ แล้วลองใหม่'
+            : name === 'NotReadableError' || name === 'AbortError'
+              ? 'ไมค์ถูกแอปอื่นใช้อยู่ — ปิดแอปที่อัดเสียงอยู่ แล้วลองใหม่'
+              : ((error && error.message) || String(error))
       fail(message)
     }
   }

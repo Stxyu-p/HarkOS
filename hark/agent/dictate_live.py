@@ -18,7 +18,6 @@ import io
 import json
 import math
 import os
-import queue
 import struct
 import threading
 import time

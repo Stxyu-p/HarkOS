@@ -49,6 +49,23 @@ def test_log_survives_a_broken_payload(home):
     assert "ms" not in json.loads(lines[-1])
 
 
+def test_log_keeps_a_reason_code_but_never_the_text(home):
+    """23/23 real failures logged no reason at all, so a broken tool could not be diagnosed."""
+    c = _client()
+    c.post("/api/plugins/hark/log", json={
+        "event": "tool.end", "tool": "files", "status": "error",
+        "detail": "Path is outside the allowed roots: /private/report.txt",
+    })
+    raw = (home.path / "hark" / "events.jsonl").read_text(encoding="utf-8")
+    row = json.loads(raw.splitlines()[-1])
+    assert row["code"] == "path_refused"
+    assert "/private/report.txt" not in raw and "detail" not in row
+    # a later append must not strip the code back out
+    c.post("/api/plugins/hark/log", json={"event": "turn.end", "ms": 1200})
+    row = json.loads((home.path / "hark" / "events.jsonl").read_text(encoding="utf-8").splitlines()[-2])
+    assert row["code"] == "path_refused"
+
+
 def test_status_without_key(home):
     body = _client().get("/api/plugins/hark/status").json()
     assert body["configured"] is False and body["model"] == "gemini-4-live"

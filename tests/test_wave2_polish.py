@@ -71,7 +71,7 @@ def test_p5_bsk_driver_thread_safe_and_caches_active_url_and_labels():
         calls.append(argv)
         if "status" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(
                 argv, 0,
                 '{"url":"https://github.com/Stxyu-p/hark","nodes":[{"ref":"@e1","name":"Next page"}]}',
