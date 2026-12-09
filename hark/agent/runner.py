@@ -2041,6 +2041,8 @@ class MissionRunner:
                 text, tool_calls = str(reply.get("text") or "").strip(), list(reply.get("tool_calls") or [])
                 if not tool_calls:
                     self._set_state(rec, MissionState.VERIFYING, bus, "Verifying result", pct=90)
+                    # The verifier evaluates the final model answer, so persist it before invocation.
+                    rec.result = text
                     if verifier is not None:
                         ok, note = verifier(rec)
                         if rec._cancel_flag:
