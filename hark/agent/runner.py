@@ -313,7 +313,6 @@ class MissionSnapshot:
 class MissionRecord:
     id: str
     goal: str
-    agent_id: str = "generalist"
     state: MissionState = MissionState.QUEUED
     steps: list[dict[str, Any]] = field(default_factory=list)
     tool_invocations: list[dict[str, Any]] = field(default_factory=list)
@@ -332,6 +331,7 @@ class MissionRecord:
     _cancel_flag: bool = field(default=False, repr=False)
     _approval_queue: Any = field(default=None, repr=False)
     _state_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    agent_id: str = "generalist"
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "agent_id": self.agent_id, "state": self.state.value, "steps": list(self.steps),
