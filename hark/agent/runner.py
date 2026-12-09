@@ -363,6 +363,7 @@ class MissionRecord:
     allowed_tool_actions: tuple[tuple[str, tuple[str, ...]], ...] = ()
     _child_slot_acquired: bool = field(default=False, repr=False)
     _deadline_monotonic: Optional[float] = field(default=None, repr=False)
+    _worker_thread_id: Optional[int] = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "agent_id": self.agent_id, "state": self.state.value, "steps": list(self.steps),
@@ -1081,6 +1082,10 @@ class MissionRunner:
             with child._state_lock:
                 if child._done_ev.is_set() or child.state in TERMINAL_STATES or child._cancel_flag:
                     raise RuntimeError("artifact attachment requires an active child worker")
+                if child._worker_thread_id != threading.get_ident():
+                    raise RuntimeError(
+                        "artifact attachment must originate from the child worker thread"
+                    )
                 refs = tuple(ArtifactRef.from_dict(item) for item in child.artifacts)
                 for existing in refs:
                     if (
@@ -1581,6 +1586,8 @@ class MissionRunner:
                   allowed_tools: Optional[frozenset[str]] = None,
                   allowed_tool_actions: Optional[dict[str, frozenset[str]]] = None) -> None:
         try:
+            with rec._state_lock:
+                rec._worker_thread_id = threading.get_ident()
             if rec._cancel_flag:
                 return
             if self._deadline_expired(rec):
