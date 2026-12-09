@@ -27,6 +27,7 @@ from typing import Any, Callable, Optional
 from hark_paths import resolve_user_paths
 
 from .delegation import (
+    MAX_CHILD_TASKS_PER_PARENT,
     MAX_CHILD_TIMEOUT_SECONDS,
     TaskAcceptance,
     TaskContract,
@@ -932,6 +933,10 @@ class MissionRunner:
                     for item in self._missions.values()
                 ):
                     raise ValueError(f"Child task ID '{contract.task_id}' already exists for this parent")
+            if len(parent.child_mission_ids) >= MAX_CHILD_TASKS_PER_PARENT:
+                raise RuntimeError(
+                    f"Parent mission child-task limit reached ({MAX_CHILD_TASKS_PER_PARENT})"
+                )
             profile = get_agent(contract.agent_id)
             if profile is None or profile.allowed_tools is None:
                 raise ValueError("child specialist must have a bounded tool allowlist")
@@ -1062,6 +1067,8 @@ class MissionRunner:
             result_status = TaskStatus.UNKNOWN
 
         summary = child.result if result_status == TaskStatus.COMPLETED else (child.error or child.result)
+        if result_status == TaskStatus.COMPLETED and not str(summary or "").strip():
+            raise ValueError("completed child mission has no result summary to collect")
         if not summary:
             summary = f"Child mission ended with status '{result_status.value}'."
         result = TaskResult(
@@ -1084,9 +1091,14 @@ class MissionRunner:
         parent = self.get_mission(parent_id)
         if parent is None:
             return None
+        if child_id not in parent.child_mission_ids:
+            return None
         for payload in parent.child_acceptances:
             if str(payload.get("child_mission_id") or "") == child_id:
-                return TaskAcceptance.from_dict(payload)
+                receipt = TaskAcceptance.from_dict(payload)
+                if receipt.parent_mission_id != parent_id:
+                    raise ValueError("child acceptance receipt parent identity does not match its journal")
+                return receipt
         return None
 
     def accept_child_result(
