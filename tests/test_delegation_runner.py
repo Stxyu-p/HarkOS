@@ -599,3 +599,224 @@ def test_child_receives_only_contract_tool_schemas_with_action_enums_filtered(tm
 
     parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_parent_can_collect_only_terminal_direct_child_result_and_restore_contract(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    contract = build_task_contract(
+        task_id="task-result-collection",
+        parent_mission_id=parent_id,
+        agent_id="researcher",
+        objective="Compare two approaches with source evidence",
+        acceptance_criteria=("Cites primary sources", "Compares trade-offs"),
+    )
+    child_id = runner.start_child_mission(
+        parent_id,
+        contract,
+        brain=lambda *_args, **_kwargs: {
+            "text": "Compared both approaches and cited primary sources.",
+            "tool_calls": [],
+        },
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+
+    with pytest.raises(RuntimeError, match="still running"):
+        runner.collect_child_result(parent_id, child_id)
+
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None and child.state == MissionState.DONE
+    result = runner.collect_child_result(parent_id, child_id)
+    assert result.task_id == contract.task_id
+    assert result.child_mission_id == child_id
+    assert result.agent_id == "researcher"
+    assert result.status.value == "completed"
+    assert result.summary == child.result
+    assert result.artifact_refs == ()
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+    restored = MissionRunner(
+        snapshot_root=tmp_path / "snapshots",
+        journal_path=tmp_path / "missions.sqlite3",
+        restore_on_init=True,
+    )
+    restored_result = restored.collect_child_result(parent_id, child_id)
+    assert restored_result == result
+
+
+def test_parent_acceptance_requires_all_contract_criteria_and_is_durable(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    contract = build_task_contract(
+        task_id="task-acceptance",
+        parent_mission_id=parent_id,
+        agent_id="researcher",
+        objective="Compare two approaches",
+        acceptance_criteria=("Cites primary sources", "Compares trade-offs"),
+    )
+    child_id = runner.start_child_mission(
+        parent_id,
+        contract,
+        brain=lambda *_args, **_kwargs: {
+            "text": "Comparison complete with citations and trade-offs.",
+            "tool_calls": [],
+        },
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert runner.wait(child_id, timeout=3).state == MissionState.DONE
+
+    with pytest.raises(ValueError, match="all acceptance criteria"):
+        runner.accept_child_result(
+            parent_id,
+            child_id,
+            accepted=True,
+            note="Looks good.",
+            criteria_met=("Cites primary sources",),
+        )
+
+    receipt = runner.accept_child_result(
+        parent_id,
+        child_id,
+        accepted=True,
+        note="Both criteria are supported by the returned research summary.",
+        criteria_met=("Cites primary sources", "Compares trade-offs"),
+    )
+    assert receipt.decision.value == "accepted"
+    assert receipt.criteria_met == ("Cites primary sources", "Compares trade-offs")
+    assert receipt.child_mission_id == child_id
+
+    # Repeating the same decision is idempotent; changing a terminal decision is forbidden.
+    assert runner.accept_child_result(
+        parent_id,
+        child_id,
+        accepted=True,
+        note="Both criteria are supported by the returned research summary.",
+        criteria_met=("Cites primary sources", "Compares trade-offs"),
+    ) == receipt
+    with pytest.raises(ValueError, match="already reviewed"):
+        runner.accept_child_result(
+            parent_id,
+            child_id,
+            accepted=False,
+            note="Changed my mind.",
+        )
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+    restored = MissionRunner(
+        snapshot_root=tmp_path / "snapshots",
+        journal_path=tmp_path / "missions.sqlite3",
+        restore_on_init=True,
+    )
+    assert restored.get_child_acceptance(parent_id, child_id) == receipt
+
+
+def test_parent_may_reject_failed_child_but_cannot_accept_it(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    contract = build_task_contract(
+        task_id="task-reject-failed",
+        parent_mission_id=parent_id,
+        agent_id="researcher",
+        objective="Research a topic",
+        acceptance_criteria=("Provides source evidence",),
+    )
+
+    def failing_brain(*_args, **_kwargs):
+        raise RuntimeError("Research provider failed")
+
+    child_id = runner.start_child_mission(
+        parent_id,
+        contract,
+        brain=failing_brain,
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None and child.state == MissionState.FAILED
+
+    with pytest.raises(ValueError, match="only a completed child"):
+        runner.accept_child_result(
+            parent_id,
+            child_id,
+            accepted=True,
+            note="Accept",
+            criteria_met=("Provides source evidence",),
+        )
+
+    rejected = runner.accept_child_result(
+        parent_id,
+        child_id,
+        accepted=False,
+        note="The child failed before producing evidence.",
+    )
+    assert rejected.decision.value == "rejected"
+    assert rejected.result_status.value == "failed"
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_parent_cannot_accept_non_child_or_review_after_parent_is_terminal(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+    other_parent_id = runner.start_mission(
+        "Other parent",
+        lambda *_args, **_kwargs: {"text": "Other parent complete.", "tool_calls": []},
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    other_child_contract = build_task_contract(
+        task_id="task-other-parent-child",
+        parent_mission_id=other_parent_id,
+        agent_id="researcher",
+        objective="Research independently",
+    )
+    other_child_id = runner.start_child_mission(
+        other_parent_id,
+        other_child_contract,
+        brain=lambda *_args, **_kwargs: {"text": "Independent result.", "tool_calls": []},
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert runner.wait(other_child_id, timeout=3).state == MissionState.DONE
+
+    with pytest.raises(ValueError, match="not a direct child"):
+        runner.collect_child_result(parent_id, other_child_id)
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+    with pytest.raises(ValueError, match="active parent"):
+        runner.accept_child_result(
+            parent_id,
+            other_child_id,
+            accepted=False,
+            note="This parent is already finished.",
+        )
