@@ -39,6 +39,10 @@ def test_router_falls_back_to_generalist_when_intent_is_ambiguous():
     assert route_agent("ช่วยคิดเรื่องนี้หน่อย").id == "generalist"
 
 
+def test_router_does_not_match_short_english_trigger_inside_another_word():
+    assert route_agent("Create a specialist agent profile").id == "implementer"
+
+
 def test_explicit_agent_selection_overrides_automatic_routing():
     assert route_agent("Research the topic", requested_id="architect").id == "architect"
 
