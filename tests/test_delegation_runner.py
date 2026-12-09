@@ -456,6 +456,22 @@ def test_child_deadline_records_completed_tool_effect_before_timeout_settlement(
 
 
 def test_child_deadline_blocks_approval_resumed_after_expiry(tmp_path: Path):
+    class DelayedWakeEvent:
+        def __init__(self):
+            self._event = threading.Event()
+
+        def clear(self):
+            self._event.clear()
+
+        def set(self):
+            self._event.set()
+
+        def wait(self, timeout=None):
+            signaled = self._event.wait(timeout)
+            if signaled:
+                threading.Event().wait(0.35)
+            return signaled
+
     runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
     parent_entered, parent_release = threading.Event(), threading.Event()
     parent_id = runner.start_mission(
@@ -497,7 +513,8 @@ def test_child_deadline_blocks_approval_resumed_after_expiry(tmp_path: Path):
         child = runner.get_mission(child_id)
 
     assert child is not None and child.state == MissionState.WAITING_APPROVAL
-    assert threading.Event().wait(1.1) is False
+    child._resume_ev = DelayedWakeEvent()
+    assert threading.Event().wait(0.8) is False
     assert runner.resume(child_id, approved=True, source="ui_click") is True
 
     child = runner.wait(child_id, timeout=3)
