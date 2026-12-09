@@ -98,9 +98,9 @@ _PROFILES = (
         ),
         allowed_tools=frozenset({
             "read_file", "grep_project", "run_readonly", "system_check",
-            "edit_line", "undo_edit",
+            "edit_line",
         }),
-        approval_gated_tools=frozenset({"edit_line", "undo_edit"}),
+        approval_gated_tools=frozenset({"edit_line"}),
     ),
     AgentSpec(
         id="tester",
