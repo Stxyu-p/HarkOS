@@ -26,6 +26,7 @@ from .dictate import (
 )
 from .evolve import EvolutionEngine
 from .specialists import AgentSpec, get_agent, list_agents, route_agent
+from .delegation import TaskContract, TaskResult, TaskStatus, build_task_contract, validate_task_result
 from .runner import MissionRecord, MissionRunner, MissionSnapshot, MissionState
 
 __all__ = [
@@ -42,6 +43,11 @@ __all__ = [
     "get_agent",
     "list_agents",
     "route_agent",
+    "TaskContract",
+    "TaskResult",
+    "TaskStatus",
+    "build_task_contract",
+    "validate_task_result",
     "MissionRecord",
     "MissionRunner",
     "MissionSnapshot",
