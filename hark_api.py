@@ -603,6 +603,13 @@ def _result_preview(res: Any) -> str:
     if isinstance(res, dict):
         if res.get("error"):
             return f"error: {str(res['error'])[:140]}"
+        # A failed tool run without an "error" key (e.g. shell exit code != 0
+        # returns ok=False + returncode) must not preview as a bland "done".
+        if res.get("ok") is False:
+            rc = res.get("returncode")
+            detail = str(res.get("stderr") or res.get("output") or res.get("stdout") or "").strip()[:110]
+            label = f"exit {rc}" if rc is not None else "failed"
+            return f"{label} {detail}".strip()[:140]
         status = str(res.get("status") or ("ok" if res.get("ok") else "")).strip()
         detail = str(res.get("path") or res.get("text") or res.get("message") or res.get("result") or "")[:120]
         return f"{status} {detail}".strip() or "done"

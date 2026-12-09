@@ -182,6 +182,13 @@
               <div class="stage-phase" id="stagePhase">Ready</div>
               <div class="stage-subtitle" id="stageSubtitle">Press Start call or Alt+Shift+H to speak hands-free.</div>
               <div class="stage-error hidden" id="stageError" role="alert"></div>
+              <div class="stage-error-actions hidden" id="stageErrorActions">
+                <button type="button" class="btn btn--sm" id="micRetryBtn">ลองใหม่</button>
+                <button type="button" class="btn btn--sm btn--ghost" id="micTestBtn2">ทดสอบไมค์</button>
+              </div>
+
+              <!-- Approval mini-pill lives in flow under the subtitle so it never floats over the dock. -->
+              <aside class="approval-pill hidden" id="approvalMiniPill" role="alertdialog" aria-label="Pending approval"></aside>
 
               <!-- Floating Live Progress Pill -->
               <div class="progress-pill hidden" id="liveProgressPill" role="status">
@@ -228,6 +235,11 @@
                     <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
                     <line x1="12" y1="19" x2="12" y2="22" />
                   </svg>
+                </button>
+
+                <button type="button" class="btn btn--icon btn--ghost" id="micTestBtn" title="ทดสอบไมค์" aria-label="ทดสอบไมค์">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-2a9 9 0 0 1 18 0v2" /><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" /></svg>
+                  <span class="mic-test-label">ทดสอบไมค์</span>
                 </button>
 
                 <input type="text" class="dock__input" id="sayInput" placeholder="Ask or type… (Enter)" autocomplete="off" />
@@ -469,21 +481,34 @@
               <div>
                 <h1 class="page-title">Settings</h1>
                 <p class="page-desc" id="settingsSubline">Configure brain routing, orb skins, safety tiers, voice pace, memory, and personas.</p>
+                <div class="sys-badge-row" id="settingsSysBadges" aria-live="polite"></div>
               </div>
             </div>
 
             <div class="preset-grid" aria-label="Quick configuration presets">
-              <button type="button" class="preset-card" data-preset="handsfree">
+              <button type="button" class="preset-card" data-preset="handsfree" aria-pressed="false">
+                <span class="preset-card__badge" hidden>Active preset</span>
                 <span class="preset-card__name">Hands-Free Secretary</span>
                 <span class="preset-card__desc">Vision, Desktop, Quick Facts &amp; Voice Approve on · Balanced pace.</span>
+                <span class="preset-card__caps">
+                  <span class="cap-chip cap-chip--on">Vision</span><span class="cap-chip cap-chip--on">Desktop</span><span class="cap-chip cap-chip--on">Quick Facts</span><span class="cap-chip cap-chip--on">Voice Approve</span><span class="cap-chip">Balanced pace</span>
+                </span>
               </button>
-              <button type="button" class="preset-card" data-preset="coding">
+              <button type="button" class="preset-card" data-preset="coding" aria-pressed="false">
+                <span class="preset-card__badge" hidden>Active preset</span>
                 <span class="preset-card__name">Coding Partner</span>
                 <span class="preset-card__desc">Project files, guarded edits &amp; Vision on · Patient turn-taking.</span>
+                <span class="preset-card__caps">
+                  <span class="cap-chip cap-chip--on">Files</span><span class="cap-chip cap-chip--on">Guarded edits</span><span class="cap-chip cap-chip--on">Vision</span><span class="cap-chip cap-chip--on">Desktop</span><span class="cap-chip">Patient pace</span>
+                </span>
               </button>
-              <button type="button" class="preset-card" data-preset="private">
+              <button type="button" class="preset-card" data-preset="private" aria-pressed="false">
+                <span class="preset-card__badge" hidden>Active preset</span>
                 <span class="preset-card__name">Private Voice Chat</span>
                 <span class="preset-card__desc">Vision, Desktop &amp; file access off · Snappy voice-only mode.</span>
+                <span class="preset-card__caps">
+                  <span class="cap-chip cap-chip--off">Vision</span><span class="cap-chip cap-chip--off">Desktop</span><span class="cap-chip cap-chip--off">Files</span><span class="cap-chip">Snappy pace</span>
+                </span>
               </button>
             </div>
 
@@ -554,9 +579,6 @@
       <div class="cmdk__list" id="cmdkList" role="listbox"></div>
     </div>
   </div>
-
-  <!-- Unified Compact Floating Approval Mini-Pill (visible across every view) -->
-  <aside class="approval-pill hidden" id="approvalMiniPill" role="alertdialog" aria-label="Pending approval"></aside>
 
   <!-- Floating Toast -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

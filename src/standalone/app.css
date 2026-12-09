@@ -23,6 +23,7 @@
   --brand-amber: #f0b44c;
   --brand-rose: #f16a6a;
   --brand-sky: #6cb4ff;
+  --text-faint: #8b93a5;
   --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
   --top-gloss: inset 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -47,6 +48,7 @@
   --brand-amber: #b87c14;
   --brand-rose: #cc3b3b;
   --brand-sky: #1e6fd9;
+  --text-faint: #5f6b7d;
   --shadow-float: 0 14px 36px rgba(15, 23, 42, 0.10), 0 0 0 1px rgba(15, 23, 42, 0.06);
   --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.09);
   --top-gloss: inset 0 1px 0 rgba(255, 255, 255, 0.8);
@@ -566,6 +568,19 @@ body {
   font-size: 12.5px;
   max-width: 440px;
   text-align: center;
+}
+
+.stage-error-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+.mic-test-label {
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  margin-right: 2px;
 }
 
 .quick-prompts {
@@ -1165,6 +1180,52 @@ textarea.field-input {
 .preset-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .preset-card__name { font-size: 13px; font-weight: 500; }
 .preset-card__desc { font-size: 12px; color: var(--text-muted); }
+.preset-card--active {
+  border-color: var(--brand-emerald);
+  background: color-mix(in srgb, var(--brand-emerald) 8%, var(--bg-surface));
+  box-shadow: 0 0 0 1px var(--brand-emerald), var(--top-gloss);
+}
+.preset-card--active:hover { background: color-mix(in srgb, var(--brand-emerald) 12%, var(--bg-surface)); }
+.preset-card__badge {
+  align-self: flex-start;
+  margin-bottom: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--brand-emerald);
+  border: 1px solid color-mix(in srgb, var(--brand-emerald) 40%, transparent);
+  background: color-mix(in srgb, var(--brand-emerald) 12%, transparent);
+}
+.preset-card__caps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.cap-chip {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.cap-chip--on { color: var(--brand-emerald); border-color: color-mix(in srgb, var(--brand-emerald) 35%, transparent); background: color-mix(in srgb, var(--brand-emerald) 10%, transparent); }
+.cap-chip--off { color: var(--text-muted); text-decoration: line-through; text-decoration-thickness: 1px; }
+
+.sys-badge-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.sys-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.sys-badge b { color: var(--text-primary); font-weight: 600; }
 
 /* ── Activity Timeline ─────────────────────────────────────────────────────────────────────── */
 
@@ -1849,6 +1910,25 @@ textarea.field-input {
   .skin-grid, .two-col, .three-col { grid-template-columns: 1fr; }
   .ambient-pill--topbar { display: none; }
   .stage-wrap { padding: 14px 14px 16px; }
+  /* Phone: the transcript is a full-screen sheet, not a desktop side drawer that
+     buries the orb/dock/call controls and clips its own close button. */
+  .drawer {
+    width: 100vw;
+    border-left: 0;
+  }
+  .drawer__close {
+    width: 36px;
+    height: 36px;
+    flex: none;
+  }
+  .drawer__body { padding: 12px; }
+  /* Phone topbar: keep mode + language + transcript reachable without overflow.
+     The transcript toggle becomes icon-only (its label is what clipped). */
+  .topbar { gap: 8px; }
+  .topbar__right { gap: 6px; min-width: 0; }
+  .mode-switch__btn { padding: 4px 8px; font-size: 11.5px; white-space: nowrap; }
+  #focusBtn { padding: 0 8px; }
+  #focusBtn #focusLabel { display: none; }
   .dock { padding: 6px 8px; gap: 6px; }
   .btn--dock { padding: 0 12px; font-size: 12.5px; }
   .dock__input { padding: 0 6px; font-size: 13px; }
@@ -1920,14 +2000,11 @@ textarea.field-input {
 
 
 /* ── Wave 1: Unified Compact Floating Approval Mini-Pill ─────────────────────────────────────── */
+/* In-flow under the subtitle (not fixed) so it can never float over the dock or cover text. */
 .approval-pill {
-  position: fixed;
-  /* Above the dock and clear of the 380px transcript drawer: measured, it used to sit on the
-     Send button at any width under ~1630px and on the bottom nav under 780px. */
-  right: 400px;
-  bottom: 108px;
+  position: relative;
   z-index: 60;
-  width: min(360px, calc(100vw - 32px));
+  width: min(360px, 100%);
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
@@ -2093,12 +2170,12 @@ textarea.field-input {
 .forge-filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .forge-watch { display: flex; align-items: center; gap: 6px; }
 
-/* Narrow windows: clear the 60px bottom rail and the drawer's own gutter. */
+/* Narrow windows: keep the in-flow pill full-width of its column. */
 @media (max-width: 1120px) {
-  .approval-pill { right: 16px; }
+  .approval-pill { width: min(360px, 100%); }
 }
 @media (max-width: 780px) {
-  .approval-pill { right: 12px; bottom: calc(60px + 12px); }
+  .approval-pill { width: 100%; }
 }
 
 /* Keep the toast clear of the 380px transcript drawer on wide windows. */

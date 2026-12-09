@@ -1999,7 +1999,8 @@ def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[st
 def _files_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
     """Reads are automatic; writes park via Step 5b with a diff preview; undo is click-only."""
     action = str(args.get("action") or "list").strip().lower()
-    if action in {"list", "find", "read", "grep", "write"}:
+    # "edit" is an accepted alias for write with mode="edit" (see v3_files).
+    if action in {"list", "find", "read", "grep", "write", "edit"}:
         return 0
     if action == "undo":
         return 4
@@ -2054,6 +2055,14 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             ctx["project_root"] = str(pr)
     ctx.setdefault("fs_access_mode", str(settings.get("fs_access_mode") or "user_home"))
     action = str(args.get("action") or "list").strip().lower()
+    # Model-facing alias: files(action="edit", old=..., new=...) means an
+    # exact-text edit of an existing file == write with mode="edit". The
+    # tool schema only advertises "write", so this alias never shows up in
+    # declarations, but the live model calls "edit" often enough that the
+    # hard error (and its Tier-4 parking) was pure friction.
+    if action == "edit":
+        action = "write"
+        args = {**args, "mode": str(args.get("mode") or "edit").strip().lower() or "edit"}
     raw_path = str(args.get("path") or "").strip()
     healed_from: Optional[str] = None
     fuzzy_suggestions: list[str] = []
@@ -2129,7 +2138,7 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     elif action == "undo":
         res = fs_mod.fs_undo(path=str(args.get("path") or ""), ctx=ctx)
     else:
-        return {"error": "files action must be list, find, read, grep, write, or undo."}
+        return {"error": "files action must be list, find, read, grep, write, or undo (edit is accepted as write with mode=edit)."}
 
     if isinstance(res, dict):
         if healed_from and "error" not in res:
