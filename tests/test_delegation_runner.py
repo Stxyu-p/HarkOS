@@ -255,3 +255,59 @@ def test_parent_cannot_report_done_while_child_worker_is_still_active(tmp_path: 
 
     child_release.set()
     assert runner.wait(child_id, timeout=3).state == MissionState.CANCELLED
+
+
+def test_child_runtime_enforces_parent_tool_and_action_scopes(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Research parent",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+        agent_id="researcher",
+        allowed_tools=frozenset({"files"}),
+        allowed_tool_actions={"files": frozenset({"read"})},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    broad_contract = _contract(parent_id, "task-scope-broad")
+    with pytest.raises(ValueError, match="parent mission tool scope"):
+        runner.start_child_mission(
+            parent_id,
+            broad_contract,
+            brain=lambda *_args, **_kwargs: {"text": "Must not start.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+
+    too_many_actions = build_task_contract(
+        task_id="task-scope-actions",
+        parent_mission_id=parent_id,
+        agent_id="researcher",
+        objective="Read source files",
+        parent_allowed_tools={"files"},
+    )
+    with pytest.raises(ValueError, match="parent mission action scope"):
+        runner.start_child_mission(
+            parent_id,
+            too_many_actions,
+            brain=lambda *_args, **_kwargs: {"text": "Must not start.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+
+    narrow_contract = build_task_contract(
+        task_id="task-scope-narrow",
+        parent_mission_id=parent_id,
+        agent_id="researcher",
+        objective="Read source files",
+        parent_allowed_tools={"files"},
+        parent_allowed_tool_actions={"files": {"read"}},
+    )
+    child_id = runner.start_child_mission(
+        parent_id,
+        narrow_contract,
+        brain=lambda *_args, **_kwargs: {"text": "Read-only child complete.", "tool_calls": []},
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert runner.wait(child_id, timeout=3).state == MissionState.DONE
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
