@@ -593,7 +593,7 @@ def test_child_receives_only_contract_tool_schemas_with_action_enums_filtered(tm
     names = [item["function"]["name"] for item in visible]
     assert names == ["ask_web", "files"]
     assert visible[1]["function"]["parameters"]["properties"]["action"]["enum"] == [
-        "find", "grep", "list", "read"
+        "list", "find", "read", "grep"
     ]
     assert schemas[1]["function"]["parameters"]["properties"]["action"]["enum"] == original_file_actions
 
