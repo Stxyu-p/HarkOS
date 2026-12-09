@@ -41,7 +41,7 @@ from hark_credentials import (
 )
 
 _CORE_PATH = Path(__file__).resolve().parent / "hark_core.py"
-_CORE_NAME = "hermes_hark_core"
+_CORE_NAME = "hark_core"
 
 
 def _core():
@@ -130,18 +130,12 @@ async def get_setup_status() -> dict[str, Any]:
     """Return setup readiness and credential-store capability without exposing any secret."""
     core = _core()
     key, source = await asyncio.to_thread(core.resolve_api_key)
-    standalone = bool(core._host().is_standalone())
-    store = await asyncio.to_thread(credential_store_status) if standalone else {
-        "available": False,
-        "backend": "Hermes Secret Scope",
-        "reason": "Credentials are managed by the active Hermes profile.",
-    }
     return {
         "ok": True,
-        "host_mode": "standalone" if standalone else "hermes",
+        "host_mode": "standalone",
         "configured": bool(key),
         "key_source": source or "",
-        "credential_store": store,
+        "credential_store": await asyncio.to_thread(credential_store_status),
     }
 
 
@@ -149,9 +143,6 @@ async def get_setup_status() -> dict[str, Any]:
 async def post_setup_credentials(body: dict[str, Any], request: Request) -> dict[str, Any]:
     """Store a Gemini Live key in the OS credential manager; never echo or persist it in config."""
     _require_loopback_credential_write(request)
-    core = _core()
-    if not core._host().is_standalone():
-        raise HTTPException(status_code=409, detail="Use the active Hermes profile's secret settings.")
     payload = body if isinstance(body, dict) else {}
     value = payload.get("api_key")
     try:
@@ -160,7 +151,7 @@ async def post_setup_credentials(body: dict[str, Any], request: Request) -> dict
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except CredentialStoreUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
-    key, source = await asyncio.to_thread(core.resolve_api_key)
+    key, source = await asyncio.to_thread(_core().resolve_api_key)
     return {
         "ok": True,
         "stored": True,
@@ -174,14 +165,11 @@ async def post_setup_credentials(body: dict[str, Any], request: Request) -> dict
 async def delete_setup_credentials(request: Request) -> dict[str, Any]:
     """Remove only the HARK-managed OS credential; environment and key-pool sources are untouched."""
     _require_loopback_credential_write(request)
-    core = _core()
-    if not core._host().is_standalone():
-        raise HTTPException(status_code=409, detail="Use the active Hermes profile's secret settings.")
     try:
         removed = await asyncio.to_thread(delete_gemini_live_api_key)
     except CredentialStoreUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
-    key, source = await asyncio.to_thread(core.resolve_api_key)
+    key, source = await asyncio.to_thread(_core().resolve_api_key)
     return {"ok": True, "removed": bool(removed), "configured": bool(key), "key_source": source or ""}
 
 
@@ -323,7 +311,7 @@ async def get_privacy_data() -> dict[str, Any]:
     except OSError:
         raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
     manifest = await asyncio.to_thread(activity_manifest, files)
-    return {"ok": True, "files": manifest, "notice": "MemCore journal copies and Hermes conversation history are managed separately."}
+    return {"ok": True, "files": manifest, "notice": "MemCore journal copies are managed separately."}
 
 @router.get("/privacy/export")
 async def get_privacy_export() -> StreamingResponse:
@@ -343,7 +331,7 @@ async def get_privacy_export() -> StreamingResponse:
 async def delete_privacy_activity() -> dict[str, Any]:
     from hark_privacy import delete_activity
     deleted, bytes_removed = await asyncio.to_thread(delete_activity, _privacy_activity_files(_core()))
-    return {"ok": True, "deleted": deleted, "bytes_removed": bytes_removed, "notice": "MemCore journal copies and Hermes conversation history are not deleted."}
+    return {"ok": True, "deleted": deleted, "bytes_removed": bytes_removed, "notice": "MemCore journal copies are not deleted."}
 
 @router.post("/log")
 async def log_tool_call(body: dict[str, Any]) -> dict[str, Any]:
@@ -429,7 +417,7 @@ async def get_memory_inventory() -> dict[str, Any]:
 
 @router.post("/settings")
 async def post_settings(body: dict[str, Any]) -> dict[str, Any]:
-    """Change any writable setting from the call screen, through Hermes' own config writer."""
+    """Change any writable setting from the call screen, through the standalone config writer."""
     patch = body or {}
     try:
         settings = await asyncio.to_thread(_core().save_settings, patch)
@@ -486,14 +474,6 @@ async def remove_persona(name: str) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     return {"ok": True, "settings": settings}
-
-
-@router.get("/thread/{session_id}")
-async def read_thread(session_id: str, limit: int = 8) -> dict[str, Any]:
-    result = await asyncio.to_thread(_core().read_stored_thread, session_id, limit)
-    if "error" in result:
-        raise HTTPException(status_code=404, detail=result["error"])
-    return {"ok": True, **result}
 
 
 # ── v3 Progress, SSE Stream & Ambient Context ───────────────────────────────────────────────────

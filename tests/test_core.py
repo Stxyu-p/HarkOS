@@ -72,7 +72,7 @@ def test_overrides_are_validated(home, core, monkeypatch):
     else:
         raise AssertionError("bad model accepted")
     out = core.create_session({"persona": "not-a-persona", "voice": "x; rm -rf", "model": "gemini-2.5-flash-native-audio-latest"})
-    assert out["persona"] == "hermes" and out["voice"] == core.DEFAULT_VOICE
+    assert out["persona"] == "concise" and out["voice"] == core.DEFAULT_VOICE
     assert calls[-1]["body"]["bidiGenerateContentSetup"]["model"] == "models/gemini-2.5-flash-native-audio-latest"
 
 
@@ -165,21 +165,21 @@ def test_session_can_drop_search_after_a_quota_close(home, core, monkeypatch):
 
 
 def test_voice_uses_three_tier_hands_free_autonomy(home, core):
-    text = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
+    text = core.build_system_instruction(core.load_settings(), persona="concise", context={})
     assert "3-tier autonomy" in text
     assert "Tier 0 (auto-run immediately, no confirmation)" in text
     assert "Tier 2 (confirm first)" in text
 
 
 def test_agent_is_named_after_the_profile(home, core):
-    assert core.agent_name() == "Hermes"
+    assert core.agent_name() == "Hark"
     (core._home() / "profile.yaml").write_text("description: marketing\ndisplay_name: 'Reach'\n", encoding="utf-8")
     assert core.agent_name() == "Reach"
     (core._home() / "profile.yaml").write_text("ui_meta:\n  hermes-bots:\n    title: Soren\n", encoding="utf-8")
-    assert core.agent_name() == "Soren"
+    assert core.agent_name() == "Hark", "the legacy hermes-bots title is no longer read"
     (core._home() / "profile.yaml").write_text("display_name: Reach\n", encoding="utf-8")
     settings = core.load_settings()
-    text = core.build_system_instruction(settings, persona="hermes", context={})
+    text = core.build_system_instruction(settings, persona="concise", context={})
     assert "You are Reach" in text and "Your name is Reach" in text
     assert "HER-meez" not in text
 
@@ -403,7 +403,7 @@ def test_the_instructions_carry_the_previous_call(home, core, monkeypatch):
     monkeypatch.setattr(core, "journal_state", lambda: {
         "window_minutes": 10, "finished": [],
         "running": [{"job": "d2", "session": "s2", "request": "still going", "minutes_ago": 3}]})
-    text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
+    text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="concise", context={})
     assert "still going" in text
     assert "Never ask for it again" in text
 
@@ -411,9 +411,9 @@ def test_the_instructions_carry_the_previous_call(home, core, monkeypatch):
 def test_a_standalone_call_is_never_told_about_tools_it_cannot_call(home, core, monkeypatch):
     monkeypatch.setenv("HARK_STANDALONE", "1")
     names = {t["declaration"]["name"] for t in core.tool_catalog(core.DEFAULT_SETTINGS)}
-    assert "ask_hermes" not in names, "standalone has no delegation tool"
+    assert "ask_hermes" not in names, "no delegation tool exists"
 
-    text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
+    text = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="concise", context={})
     for tool in ("ask_hermes", "check_hermes", "list_threads", "read_thread", "message_thread", "stop_thread"):
         assert tool not in text, f"the call is told to use {tool}, which it does not have"
 

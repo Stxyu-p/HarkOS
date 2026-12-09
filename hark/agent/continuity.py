@@ -214,7 +214,7 @@ class CallContinuityStore:
         return [item[2] for item in scored[: max(1, int(limit))]]
 
     def build_call_context(self, limit: int = 3, mode: str = "standalone") -> str:
-        """Render recent Call Digests into a compact prompt block for Standalone or Hermes."""
+        """Render recent Call Digests into a compact prompt block."""
         digests = self.recent_digests(limit=limit)
         if not digests:
             return ""

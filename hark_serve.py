@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight Standalone Server for hark (FastAPI + uvicorn, no Hermes Desktop required).
+"""Lightweight Standalone Server for hark (FastAPI + uvicorn).
 
     python hark_serve.py                 # starts on http://127.0.0.1:7865
     python hark_serve.py --port 8765     # custom port
@@ -8,7 +8,7 @@
 
 Runs in Standalone mode by default using the OS-native HARK user-data directory and its
 10-key pool (see ``docs/USER_DATA_PATHS.md``), exposing the same ``/api/plugins/hark/*`` REST + SSE
-API used by Hermes Desktop and serving the Standalone Web App from ``src/standalone/``.
+API serving the Standalone Web App from ``src/standalone/``.
 """
 
 from __future__ import annotations

@@ -99,7 +99,7 @@ def export_activity(files: Iterable[tuple[str, Path]]) -> bytes:
             "README.txt",
             "HARK local activity export\n\n"
             "Included: HARK-owned event metadata and local Call Continuity digests, when present.\n"
-            "Excluded: settings/configuration, API keys, Hermes conversation history, and external "
+            "Excluded: settings/configuration, API keys, conversation history, and external "
             "memory-provider records (for example, MemCore journal copies).\n"
             "This archive may contain personal task summaries and file paths. Store it securely.\n",
         )

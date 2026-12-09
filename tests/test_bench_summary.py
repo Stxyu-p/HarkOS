@@ -38,8 +38,7 @@ def test_summary_counts_errors_detail_and_duplicate_jobs():
     assert s["tools"]["error_rate"] == 0.5
     assert s["tools"]["errors_without_detail"] == 1
     assert s["tools"]["errors_by_tool"] == {"read_file": 1}
-    assert s["jobs"] == {"started": 2, "ended": 2, "duplicate_end": 1,
-                         "started_without_end": 1, "failed": 0}
+    assert "jobs" not in s
 
 
 def test_window_excludes_rows_outside_it():

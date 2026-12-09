@@ -68,8 +68,7 @@ MODELS_URL = f"{API_ROOT}/v1beta/models"
 WS_URL = ("wss://generativelanguage.googleapis.com/ws/"
           "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained")
 
-# Our own key first; then the names Hermes' Gemini provider already uses, so a user who set up
-# Gemini for chat does not paste the same key twice.
+# Common Gemini key names. HARK's own name first, then the other conventional names.
 KEY_ENV_NAMES = ("GEMINI_LIVE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
 
 DEFAULT_MODEL = "gemini-4-live"
@@ -91,24 +90,19 @@ HTTP_TIMEOUT = 20
 # ── personas ────────────────────────────────────────────────────────────────────────────────────
 
 PERSONAS: dict[str, dict[str, str]] = {
-    "hermes": {
-        "label": "Hermes",
-        "style": ("You are Hermes, a calm, capable voice assistant. Speak naturally at an unhurried "
-                  "pace. Be clear and direct, warm but not gushing."),
-    },
     "concise": {
         "label": "Concise",
-        "style": ("You are Hermes in concise mode. Answer in one or two short sentences. No filler, "
+        "style": ("You are Hark in concise mode. Answer in one or two short sentences. No filler, "
                   "no recaps. Offer more detail only when asked."),
     },
     "coach": {
         "label": "Coach",
-        "style": ("You are Hermes as a supportive coach. Encourage, ask one good question at a "
+        "style": ("You are Hark as a supportive coach. Encourage, ask one good question at a "
                   "time, and help the user think things through before jumping to answers."),
     },
     "briefing": {
         "label": "Briefing",
-        "style": ("You are Hermes giving status briefings. Lead with the headline, then the "
+        "style": ("You are Hark giving status briefings. Lead with the headline, then the "
                   "two or three facts that matter, then what needs the user's decision."),
     },
     "mika": {
@@ -135,10 +129,9 @@ BUILTIN_PERSONAS = PERSONAS
 DEFAULT_SETTINGS: dict[str, Any] = {
     "model": DEFAULT_MODEL,
     "voice": DEFAULT_VOICE,
-    "persona": "hermes",
+    "persona": "concise",
     "custom_instructions": "",
     "google_search": True,
-    "thread_control": True,
     "system_checks": False,
     "readonly_shell": False,
     "shell_tools": True,
@@ -157,7 +150,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "call_journal": True,
     "journal_project": "hark",
     "journal_window_minutes": 10,
-    "job_history": 5,
     "file_tools": True,
     "file_edits": True,
     "browser_tools": True,
@@ -207,7 +199,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "custom_personas": {},
 }
 TURN_DETECTION = ("patient", "balanced", "snappy")
-BRAIN_MODES = ("auto", "hermes", "openai_compat", "gemini")
+BRAIN_MODES = ("auto", "openai_compat", "gemini")
 FS_ACCESS_MODES = ("project", "workspace", "user_home")
 ORB_SKINS = ("obsidian-mist", "liquid-aurora", "acoustic-rings", "constellation")
 VISION_CROPS = ("window", "cursor", "desktop")
@@ -247,7 +239,6 @@ _ENUM_SETTINGS: dict[str, tuple[str, ...]] = {
 _INT_RANGES = {
     "tool_queue_depth": (1, 32),
     "journal_window_minutes": (1, 120),
-    "job_history": (1, 20),
     "mission_max_steps": (5, 40),
     "orb_intensity": (0, 100),
 }
@@ -262,7 +253,7 @@ def _home() -> Path:
 
 
 def load_settings() -> dict[str, Any]:
-    """Effective settings: schema defaults overlaid with Hermes or standalone config."""
+    """Effective settings: schema defaults overlaid with standalone config."""
     raw = _host().read_raw_settings(PLUGIN_ID)
     out = copy.deepcopy(DEFAULT_SETTINGS)
     for key, default in DEFAULT_SETTINGS.items():
@@ -273,6 +264,8 @@ def load_settings() -> dict[str, Any]:
     for key, allowed in _ENUM_SETTINGS.items():
         if out.get(key) not in allowed:
             out[key] = DEFAULT_SETTINGS[key]
+    if out.get("persona") not in personas(out):
+        out["persona"] = DEFAULT_SETTINGS["persona"]
     for key, (low, high) in _INT_RANGES.items():
         if key in out:
             out[key] = max(low, min(int(out[key]), high))
@@ -280,10 +273,10 @@ def load_settings() -> dict[str, Any]:
 
 
 def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
-    """Write a validated patch into ``plugins.entries.<id>.settings`` and return the result.
+    """Write a validated patch into the standalone config and return the result.
 
     Only keys in ``WRITABLE`` are accepted, each must match its default's type, and the whole
-    write goes through Hermes' own config writer, so the profile stays the one source of truth.
+    write goes through the standalone config writer, which is the single source of truth.
     """
     if not isinstance(patch, dict) or not patch:
         raise ValueError("nothing to change")
@@ -363,24 +356,23 @@ def delete_persona(name: str) -> dict[str, Any]:
     current.pop(slug)
     patch: dict[str, Any] = {"custom_personas": current}
     if load_settings().get("persona") == slug:
-        patch["persona"] = "hermes"
+        patch["persona"] = DEFAULT_SETTINGS["persona"]
     return save_settings(patch)
 
 
 def agent_name() -> str:
-    """What this profile's agent is called: display name, then bot title, then profile, then Hermes."""
+    """What this profile's agent is called: display name, then title, then profile, then Hark."""
     home = _home()
     name = home.name if home.parent.name == "profiles" else ""
     try:
         text = (home / "profile.yaml").read_text(encoding="utf-8")
     except OSError:
         text = ""
-    found = (re.search(r"^display_name:[ \t]*(.+?)[ \t]*$", text, re.M)
-             or re.search(r"^[ \t]+hermes-bots:[ \t]*\n(?:[ \t]{3,}.*\n)*?[ \t]{3,}title:[ \t]*(.+?)[ \t]*$", text, re.M))
+    found = re.search(r"^display_name:[ \t]*(.+?)[ \t]*$", text, re.M)
     if found:
         name = found.group(1).strip("'\"")
     name = re.sub(r"[^\w .'\-]", "", name).strip()[:40]
-    return name or "Hermes"
+    return name or "Hark"
 
 
 def _clean_identity(raw: Any) -> str:
@@ -394,7 +386,7 @@ def effective_agent_name(settings: Optional[dict[str, Any]] = None, persona: str
     """Resolve active agent self-name: persona.self_name -> settings.agent_name -> agent_name()."""
     s = settings if isinstance(settings, dict) else load_settings()
     table = personas(s)
-    p_key = str(persona or s.get("persona") or "hermes").strip().lower()
+    p_key = str(persona or s.get("persona") or DEFAULT_SETTINGS["persona"]).strip().lower()
     p_entry = table.get(p_key) or {}
     p_self = _clean_identity(p_entry.get("self_name"))
     if p_self:
@@ -406,8 +398,8 @@ def effective_agent_name(settings: Optional[dict[str, Any]] = None, persona: str
 
 
 def _named(text: str, name: str) -> str:
-    """Puts the agent's name into voice text. ``[Hermes update]`` is a protocol tag, so it stays."""
-    return text.replace("[Hermes update]", "\0").replace("Hermes", name).replace("\0", "[Hermes update]")
+    """Puts the agent's name into voice text. ``[System update]`` is a protocol tag, so it stays."""
+    return text.replace("[System update]", "\0").replace("Hark", name).replace("\0", "[System update]")
 
 
 def personas(settings: Optional[dict[str, Any]] = None) -> dict[str, dict[str, str]]:
@@ -524,9 +516,7 @@ def valid_model_id(model: str) -> bool:
 
 
 # ── tool catalog ────────────────────────────────────────────────────────────────────────────────
-# ``where``: ``client`` tools run in the UI over Hermes' own gateway JSON-RPC (sessions, threads,
-# steering — the same doors the app uses); ``server`` tools run in plugin_api (they need Hermes
-# state the renderer has no door to); ``call`` tools control the call itself.
+# ``where``: ``client``/``call`` tools run in the UI; ``server`` tools run in the backend.
 
 def _fn(name: str, description: str, properties: Optional[dict] = None, required: Optional[list] = None,
         where: str = "client") -> dict:
@@ -537,15 +527,10 @@ def _fn(name: str, description: str, properties: Optional[dict] = None, required
 
 
 _S = {"type": "STRING"}
-_EXCLUDED_SERVER_TOOLS = {"search_conversations"}
 
 
 def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
-    server_catalog = [
-        t for t in _tools().REGISTRY.catalog(settings)
-        if t["declaration"]["name"] not in _EXCLUDED_SERVER_TOOLS
-    ]
-    tools: list[dict[str, Any]] = list(server_catalog)
+    tools: list[dict[str, Any]] = list(_tools().REGISTRY.catalog(settings))
     if settings.get("screen_look", False):
         tools.append(_fn(
             "look",
@@ -621,15 +606,12 @@ def _policy(settings: dict[str, Any]) -> str:
 
 def build_system_instruction(settings: dict[str, Any], *, persona: str, context: dict[str, Any]) -> str:
     table = personas(settings)
-    entry = table.get(persona, table["hermes"])
+    entry = table.get(persona, table[DEFAULT_SETTINGS["persona"]])
     user_name = _clean_identity(settings.get("user_name"))
     raw_style = str(entry["style"]).replace("{user_name}", user_name or "the user")
     name = effective_agent_name(settings, persona)
     parts = [_named(raw_style, name), _named(_policy(settings), name)]
-    if name == "Hermes":
-        parts.append("Your name is Hermes, said HER-meez. Say it that way every time.")
-    else:
-        parts.append(f"Your name is {name}.")
+    parts.append(f"Your name is {name}.")
     if user_name:
         parts.append(f'Address the user as "{user_name}".')
     primary_lang = str(settings.get("primary_language") or "auto").strip().lower()
@@ -839,7 +821,7 @@ def _iso(ts: _dt.datetime) -> str:
 
 
 def _persona_label(persona: str, settings: dict[str, Any]) -> str:
-    return agent_name() if persona == "hermes" else personas(settings)[persona]["label"]
+    return personas(settings)[persona]["label"]
 
 
 def create_session(body: dict[str, Any]) -> dict[str, Any]:
@@ -870,7 +852,7 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
         voice = DEFAULT_VOICE
     persona = str(body.get("persona") or settings["persona"]).strip().lower()
     if persona not in personas(settings):
-        persona = "hermes"
+        persona = DEFAULT_SETTINGS["persona"]
     # A noisy room needs a wider end-of-speech window; the engine reports what it hears.
     try:
         noise = float(body.get("noise") or 0.0)
@@ -901,7 +883,6 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
             "tool_earcon": bool(settings.get("tool_earcon", True)),
             "tool_queue": bool(settings.get("tool_queue", True)),
             "tool_queue_depth": int(settings.get("tool_queue_depth") or 8),
-            "job_history": int(settings.get("job_history") or 5),
             "expires_at": _iso(expires), "resumed": bool(handle)}
 
 
@@ -943,35 +924,35 @@ def _load_sibling(module_name: str, filename: str):
 
 
 def _host():
-    return _load_sibling("hermes_hark_host", "hark_host.py")
+    return _load_sibling("hark_host", "hark_host.py")
 
 
 def _memory():
-    return _load_sibling("hermes_hark_memory", "hark_memory.py")
+    return _load_sibling("hark_memory", "hark_memory.py")
 
 
 def _files():
-    return _load_sibling("hermes_hark_files", "hark_files.py")
+    return _load_sibling("hark_files", "hark_files.py")
 
 
 def _shell():
-    return _load_sibling("hermes_hark_shell", "hark_shell.py")
+    return _load_sibling("hark_shell", "hark_shell.py")
 
 
 def _pool():
-    return _load_sibling("hermes_hark_pool", "hark_pool.py")
+    return _load_sibling("hark_pool", "hark_pool.py")
 
 
 def _mcp():
-    return _load_sibling("hermes_hark_mcp", "hark_mcp.py")
+    return _load_sibling("hark_mcp", "hark_mcp.py")
 
 
 def _tts():
-    return _load_sibling("hermes_hark_tts", "hark_tts.py")
+    return _load_sibling("hark_tts", "hark_tts.py")
 
 
 def _tools():
-    mod = _load_sibling("hermes_hark_tools", "hark_tools.py")
+    mod = _load_sibling("hark_tools", "hark_tools.py")
     mod.register_core_tools(sys.modules[__name__])
     return mod
 
@@ -992,8 +973,6 @@ def journal_state(limit: int = 6) -> dict[str, Any]: return _memory().journal_st
 def journal_note(payload: dict[str, Any]) -> dict[str, Any]: return _memory().journal_note(payload)
 def recent_call_digests(limit: int = 3) -> list[dict[str, Any]]: return _memory().recent_call_digests(limit)
 def build_continuity_context(limit: int = 3) -> str: return _memory().build_continuity_context(limit)
-def search_conversations(query: str, sort: str = "relevance") -> dict[str, Any]: return _memory().search_conversations(query, sort)
-def read_stored_thread(session_id: str, limit: int = 8) -> dict[str, Any]: return _memory().read_stored_thread(session_id, limit)
 def condense_messages(msgs: list[dict[str, Any]], limit: int = 8) -> list[dict[str, str]]: return _memory().condense_messages(msgs, limit)
 
 
@@ -1112,7 +1091,7 @@ def run_readonly(args: dict[str, Any], context: Optional[dict[str, Any]] = None)
         transcript += f"\n(The assistant says the user wants: {why})"
     result = _shell().run_readonly(
         str(args.get("command") or ""), transcript, enabled=bool(settings.get("readonly_shell", False)),
-        key=key, model=model, cwd=_workspace_cwd(), request=_pooled_review_request, hermes_home=str(_home()))
+        key=key, model=model, cwd=_workspace_cwd(), request=_pooled_review_request, blocked_home=str(_home()))
     logger.info("hark: run_readonly %r -> %s", str(args.get("command") or "")[:120],
                 "refused (" + result.get("layer", "") + ")" if result.get("refused") else "ran")
     return result
@@ -1217,8 +1196,8 @@ _DICTATE_MODE: str = "smart"
 def _effective_brain_mode(configured: str) -> str:
     mode = str(configured or "auto").strip().lower()
     if mode == "auto":
-        return "gemini" if _host().is_standalone() else "hermes"
-    return mode if mode in ("hermes", "openai_compat", "gemini") else "gemini"
+        return "gemini"
+    return mode if mode in ("openai_compat", "gemini") else "gemini"
 
 
 def get_brain_client(
@@ -1440,11 +1419,8 @@ def status() -> dict[str, Any]:
             "brain": {
                 "mode": eff_brain,
                 "configured_mode": settings.get("brain_mode", "auto"),
-                "model": settings.get("brain_model") or (
-                    "hermes" if eff_brain == "hermes" else _pool().FAST_TEXT_LADDER[0]
-                ),
+                "model": settings.get("brain_model") or _pool().FAST_TEXT_LADDER[0],
                 "base_url": settings.get("brain_base_url", ""),
-                "delegate": eff_brain == "hermes",
             },
             "trinity": trinity_info(settings),
             "approvals_pending": [item.to_dict() for item in APPROVAL_QUEUE.list_pending()],

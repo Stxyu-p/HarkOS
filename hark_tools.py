@@ -98,7 +98,7 @@ def bind_core(core_module: Any) -> None:
 def _core() -> Any:
     if _CORE_REF is not None:
         return _CORE_REF
-    return sys.modules.get("hermes_hark_core") or sys.modules.get("hark_core")
+    return sys.modules.get("hark_core")
 
 
 def _local_tts_voice() -> str:
@@ -140,18 +140,6 @@ def register_core_tools(core: Any) -> None:
         },
         required=("text",),
         handler=lambda a, _ctx: _core().remember(a.get("text", ""), str(a.get("type") or "")),
-    ))
-    REGISTRY.register(ToolSpec(
-        name="search_conversations",
-        label="Searched past chats",
-        catalog_visible=False,
-        description="Full-text search over past conversations.",
-        properties={
-            "query": {**_S, "description": "Keywords or a phrase."},
-            "sort": {**_S, "enum": ["relevance", "newest", "oldest"]},
-        },
-        required=("query",),
-        handler=lambda a, _ctx: _core().search_conversations(a.get("query", ""), str(a.get("sort") or "")),
     ))
     REGISTRY.register(ToolSpec(
         name="system_check",

@@ -1,6 +1,5 @@
-"""Pluggable BYO Thinker (BrainClient) supporting Hermes, OpenAI-compatible, and Gemini modes.
+"""Pluggable BYO Thinker (BrainClient) supporting OpenAI-compatible and Gemini modes.
 
-- ``hermes``: returns a clean auto-delegation signal so the host routes to Hermes runtime.
 - ``openai_compat``: works with any OpenAI-compatible endpoint (9router, OpenRouter, OpenAI,
   Ollama). Never hardcodes private ports in defaults and ALWAYS sends ``"stream": false``.
 - ``gemini``: uses ``hark.llm.pool.generate_text`` with ``FAST_TEXT_LADDER``.
@@ -38,7 +37,7 @@ def _scrub_secret_text(text: str) -> str:
 
 logger = logging.getLogger(__name__)
 
-VALID_BRAIN_MODES: frozenset[str] = frozenset({"hermes", "openai_compat", "gemini"})
+VALID_BRAIN_MODES: frozenset[str] = frozenset({"openai_compat", "gemini"})
 DEFAULT_TOKEN_BLOAT_THRESHOLD = 12000
 
 
@@ -151,7 +150,7 @@ def _parse_openai_tool_calls(raw_calls: Any) -> list[dict[str, Any]]:
 
 
 class BrainClient:
-    """Unified chat client for Hermes delegation, OpenAI-compatible proxies, and Gemini Pool."""
+    """Unified chat client for OpenAI-compatible proxies and Gemini Pool."""
 
     def __init__(
         self,
@@ -185,16 +184,6 @@ class BrainClient:
     ) -> dict[str, Any]:
         """Run a unified chat turn across the configured brain backend."""
         est_tokens = _estimate_input_tokens(messages, system, tools)
-        if self.config.mode == "hermes":
-            return {
-                "text": "",
-                "tool_calls": [],
-                "model": self.config.model or "hermes",
-                "provider": "hermes",
-                "usage": {"input_tokens": est_tokens, "output_tokens": 0, "total_tokens": est_tokens},
-                "warnings": self._check_bloat(est_tokens, 0),
-                "delegate": True,
-            }
         if self.config.mode == "openai_compat":
             return self._chat_openai_compat(messages, tools=tools, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
         return self._chat_gemini(messages, tools=tools, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
@@ -481,14 +470,6 @@ class BrainClient:
         """Lightweight connectivity probe designed for the Settings UI."""
         t0 = time.monotonic()
         mode = self.config.mode
-        if mode == "hermes":
-            return {
-                "ok": True,
-                "provider": "hermes",
-                "model": self.config.model or "hermes",
-                "latency_ms": int((time.monotonic() - t0) * 1000),
-                "message": "Hermes auto-delegation mode is active.",
-            }
         try:
             res = self.chat([{"role": "user", "content": "Reply with OK"}], max_tokens=16)
             return {

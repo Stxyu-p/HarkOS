@@ -334,7 +334,7 @@ export function bootApp(deps = {}) {
     el.topbarCallBtn.classList.toggle('btn--live', active)
     el.topbarCallBtn.textContent = active ? t('btn_end_call') : t('btn_start_call')
 
-    const badgeCount = (state.approvals || []).length + (state.missions || []).filter(m => !['done', 'failed', 'cancelled'].includes(m.state)).length + (snap.jobs || []).length
+    const badgeCount = (state.approvals || []).length + (state.missions || []).filter(m => !['done', 'failed', 'cancelled'].includes(m.state)).length
     el.activityBadge.textContent = String(badgeCount)
     el.activityBadge.classList.toggle('hidden', badgeCount === 0)
     if (approvalPill) approvalPill.render(snap)

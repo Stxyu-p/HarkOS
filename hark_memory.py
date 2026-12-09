@@ -24,7 +24,7 @@ def bind_core(core_module: Any) -> None:
 def _core() -> Any:
     if _CORE_REF is not None:
         return _CORE_REF
-    return sys.modules.get("hermes_hark_core") or sys.modules.get("hark_core")
+    return sys.modules.get("hark_core")
 
 
 def active_memory_provider_name() -> str:
@@ -139,7 +139,7 @@ def memory_state() -> dict[str, Any]:
     core = _core()
     settings = core.load_settings()
     return {
-        "hermes": core._active_memory_provider_name() or "native",
+        "host": core._active_memory_provider_name() or "native",
         "effective": core.effective_memory_provider(),
         "choice": settings.get("memory_provider") or "auto",
         "options": list(core.MEMORY_PROVIDERS),
@@ -187,10 +187,10 @@ def memory_inventory() -> dict[str, Any]:
     ]
     native_present = any(item["present"] for item in native_artifacts)
     stores: list[dict[str, Any]] = [{
-        "id": "hermes-native",
-        "name": "Hermes Native Memory",
+        "id": "native-files",
+        "name": "Native Memory Files",
         "provider": "native",
-        "owner": "Hermes profile",
+        "owner": "HARK profile",
         "status": _inventory_status(native_artifacts),
         "storage": "Profile memory files",
         "artifacts": native_artifacts,
@@ -203,7 +203,7 @@ def memory_inventory() -> dict[str, Any]:
             "export": False,
             "delete": False,
         },
-        "notes": "Native memory management is owned by Hermes. HARK does not expose its add/patch/remove controls yet.",
+        "notes": "Native memory files are read for recall only. HARK does not expose add/patch/remove controls yet.",
     }]
 
     continuity_path = _continuity_store_path()
@@ -284,7 +284,7 @@ def memory_inventory() -> dict[str, Any]:
             "id": f"external-provider:{provider}",
             "name": f"{provider} Memory Provider",
             "provider": provider,
-            "owner": f"{provider} provider / Hermes profile",
+            "owner": f"{provider} provider",
             "status": "configured",
             "storage": "Provider-managed; location not inspected",
             "artifacts": [],
@@ -296,30 +296,8 @@ def memory_inventory() -> dict[str, Any]:
                 "delete": False,
                 "export": False,
             },
-            "notes": "HARK delegates provider-specific memory work to Hermes. Provider mutation capabilities have not been introspected.",
+            "notes": "HARK delegates provider-specific memory work to the configured provider. Provider mutation capabilities have not been introspected.",
         })
-
-    standalone = bool(core._host().is_standalone())
-    stores.append({
-        "id": "hermes-conversations",
-        "name": "Hermes Conversation History",
-        "provider": "hermes-session-db",
-        "owner": "Hermes profile",
-        "status": "unavailable_standalone" if standalone else "managed_externally",
-        "storage": "Hermes SessionDB",
-        "artifacts": [],
-        "hark_capabilities": {
-            "search": not standalone,
-            "read": not standalone,
-            "export": False,
-            "delete": False,
-        },
-        "notes": (
-            "Unavailable in Standalone mode; Hermes SessionDB is only accessible when hosted by Hermes."
-            if standalone else
-            "HARK can search/read through Hermes session APIs; export and deletion remain Hermes-managed."
-        ),
-    })
 
     return {
         "schema_version": 1,
@@ -338,11 +316,7 @@ def recall_memory(query: str) -> dict[str, Any]:
     if name == "off":
         return {"note": "Memory is off for this voice."}
     out: dict[str, Any] = {"builtin": core._builtin_memory(query)}
-    try:
-        from agent.memory_provider import is_core_memory_provider
-        external = bool(name) and not is_core_memory_provider(name)
-    except Exception:
-        external = bool(name) and name.lower() not in {"builtin", "default", "none", "built-in"}
+    external = bool(name) and name.lower() not in {"builtin", "default", "none", "built-in", "native"}
     if external:
         hits = core._memcore_search(query) if name.lower() == "memcore" else None
         journal_project = str(core.load_settings().get("journal_project") or "")
@@ -591,14 +565,6 @@ def journal_note(payload: dict[str, Any]) -> dict[str, Any]:
         return {"status": "refused", "detail": core._clip(failed, 200)}
     clear_memcore_cache()
     return {"status": "saved"}
-
-
-def search_conversations(_query: str, _sort: str = "relevance") -> dict[str, Any]:
-    return {"error": "Conversation search is unavailable in standalone mode."}
-
-
-def read_stored_thread(_session_id: str, _limit: int = 8) -> dict[str, Any]:
-    return {"error": "Stored thread lookup is unavailable in standalone mode."}
 
 
 def condense_messages(msgs: list[dict[str, Any]], limit: int = 8) -> list[dict[str, str]]:

@@ -1,6 +1,6 @@
 """MCP OAuth 2.1 for hark: metadata discovery, dynamic client registration, PKCE, loopback callback.
 
-Mirrors what Hermes does on this machine: a public client (``token_endpoint_auth_method: none``)
+Mirrors the machine's existing convention: a public client (``token_endpoint_auth_method: none``)
 with PKCE, a temporary loopback redirect such as ``http://127.0.0.1:60283/callback``, and three
 files per server under ``<profile>/mcp-tokens``: the tokens, the client registration, and the
 discovered authorization-server metadata.

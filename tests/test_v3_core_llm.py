@@ -360,7 +360,7 @@ def test_pool_embed_text_and_fallback_to_001():
 
 
 # ---------------------------------------------------------------------------
-# 5. BrainClient: hermes delegation, openai_compat, gemini, test_connection, bloat
+# 5. BrainClient: openai_compat, gemini, test_connection, bloat
 # ---------------------------------------------------------------------------
 
 
@@ -372,13 +372,9 @@ def test_brain_config_has_zero_hardcoded_private_ports():
         client.chat([{"role": "user", "content": "hi"}])
 
 
-def test_brain_client_hermes_delegation():
-    client = brain.BrainClient({"mode": "hermes"})
-    res = client.chat([{"role": "user", "content": "Refactor module"}])
-    assert res["delegate"] is True
-    assert res["provider"] == "hermes"
-    probe = client.test_connection()
-    assert probe["ok"] is True and probe["provider"] == "hermes"
+def test_brain_client_rejects_hermes_mode():
+    with pytest.raises(ValueError, match="Unsupported brain mode"):
+        brain.BrainClient({"mode": "hermes"})
 
 
 def test_brain_client_openai_compat_non_streaming_and_tool_calls(monkeypatch):

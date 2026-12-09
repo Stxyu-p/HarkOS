@@ -1,5 +1,5 @@
 /* hark — Studio Desk Instrument design system.
-   Shared by Hermes Desktop (--ui-*), Hermes Dashboard (--color-*), and Standalone mode.
+   Shared token layer for the standalone app (--ui-* / --color-*).
    4px spacing grid, neutral graphite surfaces, quiet hairlines, one focal point (the Orb). */
 
 .hark-page {
@@ -871,7 +871,7 @@ button.hark-cap:focus-visible {
   50% { opacity: 0.35; }
 }
 
-/* ── composer bar & status chip (Hermes Desktop) ───────────────────────────────────────────── */
+/* ── composer bar & status chip ────────────────────────────────────────────────────────── */
 
 .hark-bar {
   display: flex;

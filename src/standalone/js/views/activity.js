@@ -132,14 +132,6 @@ export function createActivityView(ctx) {
     for (const act of (snap.activity || []).slice().reverse()) {
       rows.push({ title: act.label || act.name || 'Tool', detail: act.detail || act.name || '', status: act.status || 'done', time: formatTime(act.ts) })
     }
-    for (const job of (snap.jobs || []).slice().reverse()) {
-      rows.push({
-        title: `Background · ${job.lastTool || 'task'}`,
-        detail: job.request || job.partial || job.result || '',
-        status: job.status === 'running' ? 'working' : job.status === 'error' ? 'error' : 'done',
-        time: formatTime(job.finishedAt || job.startedAt)
-      })
-    }
     const continuity = (state.status && state.status.continuity) || []
     for (const c of (Array.isArray(continuity) ? continuity : []).slice(0, 5)) {
       rows.push({ title: c.title || 'Call Continuity Digest', detail: c.summary || c.digest || '', status: 'done', time: formatTime(c.ts) || 'digest' })

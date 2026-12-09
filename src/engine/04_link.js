@@ -51,7 +51,6 @@ function harkLink(env, store, audio, wire) {
   async function mintSession(overrides) {
     const context = {
       ...(overrides.context || {}),
-      ...(wire.mcpBrief && wire.mcpBrief().length ? { mcp: wire.mcpBrief() } : {}),
       time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone
     }
     const response = await env.rest('/session', {
@@ -315,7 +314,7 @@ function harkLink(env, store, audio, wire) {
 
     if (content.inputTranscription && content.inputTranscription.text) {
       sealTranscript('assistant')
-      addTranscript('user', harkFixName(content.inputTranscription.text), false)
+      addTranscript('user', content.inputTranscription.text, false)
       nudged = false
       turnStartedAt = harkNow()
       turnFirstAudioMs = null
@@ -391,7 +390,7 @@ function harkLink(env, store, audio, wire) {
     }
   }
 
-  // Native-audio models sometimes announce an action ("I'll ask Hermes to check") and end the
+  // Native-audio models sometimes announce an action ("I'll check that") and end the
   // turn without calling the tool, so nothing happens. Catch that once and make it act or own up.
   function checkFollowThrough() {
     const spoke = turnSpeech
@@ -399,10 +398,7 @@ function harkLink(env, store, audio, wire) {
     turnSpeech = ''
     turnTools = 0
 
-    const working = state.delegation && state.delegation.status === 'working'
-
-    // While Hermes is already on it, "I'll check on that" is about the running work, not a new job.
-    if (nudged || tools > 0 || working || endAfterTurn || pendingSwap || !harkPromisedAction(spoke)) {
+    if (nudged || tools > 0 || endAfterTurn || pendingSwap || !harkPromisedAction(spoke)) {
       return
     }
 

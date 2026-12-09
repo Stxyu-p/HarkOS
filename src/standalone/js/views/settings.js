@@ -333,7 +333,7 @@ export function createSettingsView(ctx) {
     return (
       `<h2 class="settings-section-title">Brain &amp; Models</h2>` +
       `<div class="setting-card">` +
-      selectRow('brain_mode', 'Thinker Brain Mode', 'Route heavy reasoning & missions through Hermes, 9router, Direct Key, or Gemini Pool.', mode, BRAIN_MODES) +
+      selectRow('brain_mode', 'Thinker Brain Mode', 'Route heavy reasoning & missions through 9router / OpenAI-compatible, Direct Key, or the Gemini Pool.', mode, BRAIN_MODES) +
       textRow('brain_base_url', 'Base URL (OpenAI-Compatible)', 'e.g. http://127.0.0.1:20128/v1 or https://openrouter.ai/api/v1', s.brain_base_url, 'http://127.0.0.1:20128/v1') +
       textRow('brain_model', 'Model ID', 'Leave blank for provider default.', s.brain_model, 'e.g. gpt-5.4 / claude-sonnet-4-6 / gemini-3.5-flash-lite') +
       textRow('brain_api_key', 'API Key (Optional)', 'Saved locally in this HARK profile; settings exports omit it. Use an environment variable to avoid storing a raw key here.', s.brain_api_key, 'sk-…', 'password') +
@@ -442,7 +442,7 @@ export function createSettingsView(ctx) {
       const status = String(store.status || 'unknown').replace(/_/g, ' ')
       const caps = Object.entries(store.hark_capabilities || {})
         .filter(([, value]) => value === true || value === 'delegated')
-        .map(([key, value]) => key + (value === 'delegated' ? ' (via Hermes)' : ''))
+        .map(([key, value]) => key + (value === 'delegated' ? ' (via provider)' : ''))
       const providerCaps = Array.isArray(store.provider_capabilities)
         ? store.provider_capabilities.join(', ')
         : String(store.provider_capabilities || 'not inspected')
@@ -506,7 +506,7 @@ export function createSettingsView(ctx) {
       `<div id="memoryInventoryBody">${renderMemoryInventoryPanel()}</div>` +
       `</div>` +
       `<div class="setting-card">` +
-      `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Your Activity Data</span><span class="setting-row__hint">Export or clear HARK-owned local event metadata and Call Continuity files. This does not remove MemCore journal copies or Hermes conversation history.</span></div>` +
+      `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Your Activity Data</span><span class="setting-row__hint">Export or clear HARK-owned local event metadata and Call Continuity files. This does not remove MemCore journal copies.</span></div>` +
       `<div class="inline-badges"><button type="button" class="btn btn--sm" id="exportActivityBtn">Export Activity</button><button type="button" class="btn btn--sm btn--ghost" id="clearActivityBtn">Clear Local Activity</button></div></div>` +
       `</div>` +
       `<div class="setting-card">` +
