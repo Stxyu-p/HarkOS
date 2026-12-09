@@ -779,9 +779,13 @@ async def post_missions(body: dict[str, Any]) -> dict[str, Any]:
     core = _core()
     requested_agent = str(body.get("agent_id") or "").strip() or None
     try:
-        mid = await asyncio.to_thread(
-            core.start_mission, goal, max_steps=max_steps, agent_id=requested_agent
-        )
+        mission_kwargs = {"max_steps": max_steps}
+        # Preserve compatibility with existing core adapters/callbacks when no
+        # specialist was explicitly requested. Older integrations may expose
+        # start_mission(goal, max_steps=...) without an agent_id parameter.
+        if requested_agent is not None:
+            mission_kwargs["agent_id"] = requested_agent
+        mid = await asyncio.to_thread(core.start_mission, goal, **mission_kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     rec = core.MISSION_RUNNER.get_mission(mid)
