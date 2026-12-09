@@ -433,6 +433,54 @@ def test_brain_client_openai_compat_non_streaming_and_tool_calls(monkeypatch):
     assert probe["ok"] is True and probe["model"] == "qwen3-coder"
 
 
+def test_brain_client_openai_compat_normalizes_gemini_uppercase_schema_types():
+    """Regression: Gemini-style tools (STRING/OBJECT/INTEGER...) must reach
+    OpenAI-compatible providers as lowercase JSON Schema types, without
+    mutating the caller's tools (Gemini path still needs uppercase)."""
+    captured: dict = {}
+
+    def fake_post(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+        captured["payload"] = payload
+        return {"model": "Codebuddy", "choices": [{"message": {"content": "ok"}}]}
+
+    client = brain.BrainClient(
+        {"mode": "openai_compat", "base_url": "http://localhost:9999/v1", "model": "Codebuddy"},
+        requester=fake_post,
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "files",
+                "description": "Files",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {"type": "STRING", "enum": ["list", "read"]},
+                        "limit": {"type": "INTEGER"},
+                        "flag": {"type": "BOOLEAN"},
+                        "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                        "ratio": {"type": "NUMBER"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        }
+    ]
+    client.chat([{"role": "user", "content": "hi"}], tools=tools)
+    params = captured["payload"]["tools"][0]["function"]["parameters"]
+    assert params["type"] == "object"
+    assert params["properties"]["action"] == {"type": "string", "enum": ["list", "read"]}
+    assert params["properties"]["limit"]["type"] == "integer"
+    assert params["properties"]["flag"]["type"] == "boolean"
+    assert params["properties"]["tags"] == {"type": "array", "items": {"type": "string"}}
+    assert params["properties"]["ratio"]["type"] == "number"
+    assert params["required"] == ["action"]
+    # Caller's Gemini-shaped tools must stay untouched for the Gemini path.
+    assert tools[0]["function"]["parameters"]["type"] == "OBJECT"
+    assert tools[0]["function"]["parameters"]["properties"]["action"]["type"] == "STRING"
+
+
 def test_brain_client_gemini_and_ponytail_bloat_warning(monkeypatch):
     seen: dict = {}
 

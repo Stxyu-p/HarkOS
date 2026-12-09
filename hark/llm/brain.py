@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import copy
 import json
 import logging
 import os
@@ -188,6 +189,38 @@ class BrainClient:
             return self._chat_openai_compat(messages, tools=tools, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
         return self._chat_gemini(messages, tools=tools, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
 
+    @staticmethod
+    def _lowercase_schema_types(node: Any) -> Any:
+        """Recursively lowercase JSON Schema ``type`` values (Gemini STRING -> string)."""
+        if isinstance(node, list):
+            return [BrainClient._lowercase_schema_types(item) for item in node]
+        if isinstance(node, dict):
+            return {
+                key: (value.lower() if key == "type" and isinstance(value, str) else BrainClient._lowercase_schema_types(value))
+                for key, value in node.items()
+            }
+        return node
+
+    @classmethod
+    def _normalize_openai_tools(cls, tool: Any) -> Any:
+        """Lowercase schema types under ``function.parameters`` only.
+
+        The registry catalog is Gemini-shaped (OBJECT/STRING/...); OpenAI-compatible
+        providers validate strictly and reject uppercase types with HTTP 400.
+        The caller's dict is already deep-copied by the caller, so export through
+        Gemini path (which uppercases again) stays unaffected.
+        """
+        if not isinstance(tool, dict):
+            return tool
+        fn = tool.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("parameters"), dict):
+            fn["parameters"] = cls._lowercase_schema_types(fn["parameters"])
+        # Bare Gemini declarations ({"name": ..., "parameters": ...}) forwarded
+        # by older/custom callers must not leak uppercase types either.
+        if isinstance(tool.get("parameters"), dict):
+            tool["parameters"] = cls._lowercase_schema_types(tool["parameters"])
+        return tool
+
     def _chat_openai_compat(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -212,7 +245,7 @@ class BrainClient:
             "stream": False,
         }
         if tools:
-            payload["tools"] = [dict(t) for t in tools]
+            payload["tools"] = [self._normalize_openai_tools(copy.deepcopy(t)) for t in tools]
 
         headers = {"Content-Type": "application/json"}
         api_key = self.config.resolve_api_key()
