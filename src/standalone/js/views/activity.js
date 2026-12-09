@@ -21,11 +21,12 @@ export function createActivityView(ctx) {
   }
 
   async function refresh() {
+    let evoErr = null
     try {
       const [appr, miss, evo] = await Promise.all([
         api.approvals().catch(() => null),
         api.missions().catch(() => null),
-        api.evolution().catch(() => null)
+        api.evolution().catch(err => { evoErr = err; return null })
       ])
       if (appr) state.approvals = normalizeApprovals(appr)
       if (miss) state.missions = Array.isArray(miss) ? miss : (miss.missions || [])
@@ -36,7 +37,8 @@ export function createActivityView(ctx) {
           dictionary: evo.dictionary || {}
         }
       }
-    } catch {}
+    } catch (err) { evoErr = evoErr || err }
+    state._evoError = evoErr ? String(evoErr.message || evoErr) : null
     render()
   }
 
@@ -158,6 +160,9 @@ export function createActivityView(ctx) {
 
   function renderEvolution() {
     const evo = state.evolution || { incidents: [], ledger: [] }
+    if (state._evoError) {
+      el.incidentsList.innerHTML = '<div class="empty-state empty-state--compact">Could not load evolution data. ' + esc(state._evoError) + ' — incidents/ledger below may be stale or empty. Press Refresh to retry.</div>'
+    } else {
     el.incidentsList.innerHTML = (evo.incidents || []).length
       ? evo.incidents.map(inc => (
           `<div class="timeline-row">` +
@@ -170,6 +175,7 @@ export function createActivityView(ctx) {
           `</div>`
         )).join('')
       : '<div class="empty-state empty-state--compact">Zero recorded incidents. Smooth sailing.</div>'
+    }
 
     el.ledgerList.innerHTML = (evo.ledger || []).length
       ? evo.ledger.map(entry => {

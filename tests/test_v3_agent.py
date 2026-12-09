@@ -462,6 +462,36 @@ def test_evolution_incidents_and_antijunk_dictionary(tmp_path: Path):
     assert inc2["count"] == 2
     assert len(evo.list_incidents(tool="win_run")) == 2
 
+
+def test_evolution_capture_groups_browser_url_variants_as_one_issue(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+    variants = [
+        "open needs an http(s) url (scheme 'file:' is not allowed). browser cannot open local paths. Use act(action='open', target=<path>).",
+        "open needs an http(s) url (scheme 'file:' is not allowed).",
+        "open needs an http(s) url. browser open needs url=<http(s) url or bare domain>. To launch an app or a local file use act(action='open', target=<app name or path>).",
+        "open needs an http(s) url (scheme 'c:' is not allowed). browser cannot open local paths. Use act(action='open', target=<path>).",
+        "open needs an http(s) url.",
+    ]
+    results = [evo.capture_incident("browser", error) for error in variants]
+
+    assert [r["count"] for r in results] == [1, 2, 3, 4, 5]
+    rows = evo.list_incidents(tool="browser")
+    assert len(rows) == 1
+    assert rows[0]["count"] == 5
+
+    # Continued captures after variants were already merged must keep
+    # counting physical events — never the stored running totals, which
+    # double-count after every merge.
+    more = [evo.capture_incident("browser", variants[i % len(variants)]) for i in range(5)]
+    assert [r["count"] for r in more] == [6, 7, 8, 9, 10]
+    rows = evo.list_incidents(tool="browser")
+    assert len(rows) == 1
+    assert rows[0]["count"] == 10
+
+
+def test_evolution_incidents_and_antijunk_dictionary(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+
     # Anti-junk threshold: 1st implicit observation is NOT promoted
     r1 = evo.learn_dictionary_term("เม็มคอร์", "MemCore")
     assert r1["promoted"] is False and r1["count"] == 1

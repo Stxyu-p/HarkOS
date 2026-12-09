@@ -74,6 +74,29 @@ def _redact_text(value: Any, limit: int = 1000) -> str:
     return text[:max(1, int(limit))]
 
 
+def _incident_signature(error: Any) -> str:
+    """Reduce an error to the signal that identifies its root cause.
+
+    Fingerprints must not split one recurring failure into a new row every
+    time a producer appends a hint after the first sentence.  The browser
+    URL guard is the observed case: the same ``open`` refusal is emitted
+    with different schemes, with no hint, and with long 'use act(...)'
+    guidance attached to the same first sentence.
+    """
+    text = _norm_key(error)
+    text = re.sub(r"\(scheme '[^']+' is not allowed\)", "", text)
+    text = re.sub(r"\s+([.!?])", r"\1", text)
+    head = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0].strip()
+    # Keep a one-sentence browser refusal whole; generic messages collapse
+    # to their first sentence so trailing advice cannot fork the group.
+    return head or text
+
+
+def _incident_fingerprint(tool: Any, error: Any) -> str:
+    sig = _incident_signature(error)
+    return hashlib.sha256(f"{_norm_key(tool)}\0{sig}".encode("utf-8", "replace")).hexdigest()
+
+
 def _sanitize_context(value: Any, key: str = "", depth: int = 0) -> Any:
     """Bound context size and redact credential-like fields recursively."""
     if _SECRET_FIELD_RE.search(str(key or "")):
@@ -163,14 +186,22 @@ class EvolutionEngine:
         tool_s = _redact_text(tool or "unknown", 120) or "unknown"
         err_s = _redact_text(error, 1000) or "Unknown error"
         safe_context = _sanitize_context(context)
-        fingerprint = hashlib.sha256(
-            f"{_norm_key(tool_s)}\0{_norm_key(err_s)}".encode("utf-8", "replace")
-        ).hexdigest()
+        fingerprint = _incident_fingerprint(tool_s, err_s)
         now = _now_iso()
         with self._lock:
             rows = _read_jsonl(self.incidents_path)
+            # Match a canonical fingerprint first, then legacy stored
+            # fingerprints that normalize to the same root-cause signature.
+            aliases = {
+                str(row.get("fingerprint") or "")
+                for row in rows
+                if row.get("kind") != "occurrence"
+                and _incident_fingerprint(row.get("tool", ""), row.get("error", "")) == fingerprint
+            }
+            if fingerprint not in aliases:
+                aliases.add(fingerprint)
             first = next((row for row in reversed(rows)
-                          if row.get("fingerprint") == fingerprint and row.get("kind") != "occurrence"), None)
+                          if str(row.get("fingerprint") or "") in aliases and row.get("kind") != "occurrence"), None)
             if first is None:
                 entry = {
                     "id": f"inc-{uuid.uuid4().hex[:10]}", "ts": now, "last_seen": now,
@@ -180,12 +211,23 @@ class EvolutionEngine:
                 _append_jsonl(self.incidents_path, entry)
                 return dict(entry, deduplicated=False)
 
-            count = max(
-                (int(row.get("count") or 1) for row in rows if row.get("fingerprint") == fingerprint),
-                default=int(first.get("count") or 1),
-            ) + 1
+            stored_fp = str(first.get("fingerprint") or fingerprint)
+            # Running total per stored alias: base + occurrence rows are
+            # separate physical events, so count rows per alias and sum
+            # aliases.  `count` on a row is a historical running total for
+            # whichever alias was merged last and must NOT be summed —
+            # doing so double-counts after every merge.
+            per_alias: dict[str, int] = {a: 0 for a in aliases}
+            for row in rows:
+                row_fp = str(row.get("fingerprint") or "")
+                if row_fp in per_alias:
+                    per_alias[row_fp] += 1
+            prior_total = sum(per_alias.values())
+            if not prior_total:
+                prior_total = int(first.get("count") or 1)
+            count = prior_total + 1
             _append_jsonl(self.incidents_path, {
-                "id": first.get("id"), "ts": now, "fingerprint": fingerprint,
+                "id": first.get("id"), "ts": now, "fingerprint": stored_fp,
                 "kind": "occurrence", "count": count,
             })
             return {
@@ -198,24 +240,42 @@ class EvolutionEngine:
             rows = _read_jsonl(self.incidents_path)
         legacy: list[dict[str, Any]] = []
         grouped: dict[str, dict[str, Any]] = {}
+        # Physical events per canonical signature: every base/occurrence row
+        # is one event.  Row-level `count` values are historical running
+        # totals and must never be summed (that double-counts merges).
+        event_counts: dict[str, int] = {}
+        last_seen_by_key: dict[str, str] = {}
         for row in rows:
             fingerprint = str(row.get("fingerprint") or "")
             if not fingerprint:
                 legacy.append(row)
                 continue
+            key = _incident_fingerprint(row.get("tool", ""), row.get("error", "")) if row.get("kind") != "occurrence" else ""
             if row.get("kind") == "occurrence":
-                current = grouped.get(fingerprint)
-                if current is not None:
-                    current["count"] = max(int(current.get("count") or 1), int(row.get("count") or 1))
-                    current["last_seen"] = str(row.get("ts") or current.get("last_seen") or current.get("ts") or "")
+                # Occurrence rows carry no tool/error of their own; resolve
+                # them through the base row that shares their fingerprint.
+                base = next((r for r in rows if str(r.get("fingerprint") or "") == fingerprint and r.get("kind") != "occurrence"), None)
+                if base is None:
+                    continue
+                key = _incident_fingerprint(base.get("tool", ""), base.get("error", ""))
+            event_counts[key] = event_counts.get(key, 0) + 1
+            stamp = str(row.get("ts") or row.get("last_seen") or "")
+            if stamp > last_seen_by_key.get(key, ""):
+                last_seen_by_key[key] = stamp
+            if row.get("kind") == "occurrence":
                 continue
-            current = grouped.get(fingerprint)
+            current = grouped.get(key)
             if current is None:
-                grouped[fingerprint] = dict(row)
+                grouped[key] = dict(row)
             else:
-                current["count"] = max(int(current.get("count") or 1), int(row.get("count") or 1))
-                current["last_seen"] = str(row.get("ts") or current.get("last_seen") or "")
-        combined = legacy + list(grouped.values())
+                prev_stamp = str(current.get("last_seen") or current.get("ts") or "")
+                if stamp > prev_stamp:
+                    current["last_seen"] = stamp
+        merged: dict[str, dict[str, Any]] = {}
+        for key, row in grouped.items():
+            merged[key] = {**row, "count": event_counts.get(key, int(row.get("count") or 1)),
+                           "last_seen": last_seen_by_key.get(key) or row.get("last_seen") or row.get("ts") or ""}
+        combined = legacy + list(merged.values())
         if tool:
             want = _norm_key(tool)
             combined = [row for row in combined if _norm_key(row.get("tool", "")) == want]

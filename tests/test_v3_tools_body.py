@@ -188,6 +188,8 @@ def test_files_multi_root_discovery_docx_and_secret_blocklist(tmp_path: Path) ->
     docs.mkdir(parents=True)
 
     (project / "main.py").write_text("def hello():\n    return 'สวัสดี'\n", encoding="utf-8")
+    (project / "src" / "engine").mkdir(parents=True)
+    (project / "src" / "engine" / "01_utils.js").write_text("// utils\n", encoding="utf-8")
     (project / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
     (project / "keys.json").write_text('{"api_key": "xxx"}', encoding="utf-8")
     ssh_dir = user_home / ".ssh"
@@ -243,6 +245,14 @@ def test_files_multi_root_discovery_docx_and_secret_blocklist(tmp_path: Path) ->
     docx_res = fs_read(str(thai_doc), ctx=ctx)
     assert "รายงานประจำเดือน" in docx_res["text"]
     assert "ระบบ hark v3" in docx_res["text"]
+
+    # A missing relative path must name the resolved absolute target (the
+    # caller guessed a cwd-relative path) and offer the near miss that
+    # exists, so the model stops re-guessing the same wrong path.
+    missing = fs_read("src/engine/01_util.js", ctx=ctx)
+    assert "error" in missing
+    assert str(project / "src" / "engine" / "01_util.js") in missing["error"], missing
+    assert any(s.endswith("01_utils.js") for s in missing.get("suggestions", [])), missing
 
     # fs_read on .pdf gives clear hint when pypdf/pymupdf unavailable
     with mock.patch.dict("sys.modules", {"pypdf": None, "fitz": None}):
@@ -351,6 +361,13 @@ def test_win_run_execution_utf8_and_secret_block(tmp_path: Path) -> None:
     assert res["ok"] is True
     assert "สวัสดี-hark-utf8" in res["stdout"]
     assert res["returncode"] == 0
+
+    failed = win_run("python -c \"import sys; sys.stderr.write('boom-detail'); sys.exit(3)\"",
+                     cwd=str(tmp_path), timeout=15)
+    assert failed["ok"] is False
+    assert failed["returncode"] != 0
+    assert "boom-detail" in failed["error"]
+    assert "exit code" in failed["error"]
 
     blocked = win_run("Get-Content .env", cwd=str(tmp_path))
     assert blocked["ok"] is False
