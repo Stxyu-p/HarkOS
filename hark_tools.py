@@ -101,6 +101,15 @@ def _core() -> Any:
     return sys.modules.get("hermes_hark_core") or sys.modules.get("hark_core")
 
 
+def _local_tts_voice() -> str:
+    """The chosen local TTS voice, or "" for language auto-pick."""
+    core = _core()
+    if core is None:
+        return ""
+    voice = str(core.load_settings().get("tts_voice") or "auto").strip()
+    return "" if voice in ("", "auto") else voice
+
+
 def register_core_tools(core: Any) -> None:
     """Register the built-in server tools (memory, system, shell, project files) once."""
     global _CORE_TOOLS_REGISTERED
@@ -185,7 +194,10 @@ def register_core_tools(core: Any) -> None:
             "limit": {"type": "INTEGER"},
         },
         required=("path",),
-        handler=lambda a, _ctx: _core().read_project_file(a),
+        # Same scope rules as files(action='read'); the old project_file reader rejected
+        # absolute paths and dotfiles, so the "alias" failed where files succeeded.
+        handler=lambda a, ctx: v3_files({"action": "read", "path": a.get("path"),
+                                        "offset": a.get("offset"), "limit": a.get("limit")}, ctx),
     ))
     REGISTRY.register(ToolSpec(
         name="grep_project",
@@ -954,7 +966,7 @@ def read_aloud(
         if source.lower() != "clipboard":
             _save_bookmark(source, title, start_idx, len(chunks), chunk_chars)
         if speak == "local":
-            tts_res = _core()._tts().SPEAKER.speak(chunks[start_idx])
+            tts_res = _core()._tts().SPEAKER.speak(chunks[start_idx], voice=_local_tts_voice())
             if "error" in tts_res:
                 return tts_res
             return {
@@ -1044,7 +1056,7 @@ def read_aloud(
     if src_name.lower() != "clipboard":
         _save_bookmark(src_name, title, idx, total, c_size)
     if speak == "local":
-        tts_res = _core()._tts().SPEAKER.speak(text)
+        tts_res = _core()._tts().SPEAKER.speak(text, voice=_local_tts_voice())
         if "error" in tts_res:
             return tts_res
         return {
@@ -1199,7 +1211,7 @@ def _notify_timer(label: str, seconds: float = 0) -> dict[str, Any]:
         pass
     try:
         # A reminder must never wait out the full reading retry budget.
-        tts_res = _core()._tts().SPEAKER.speak(spoken, attempts=1, timeout=8)
+        tts_res = _core()._tts().SPEAKER.speak(spoken, voice=_local_tts_voice(), attempts=1, timeout=8)
     except Exception as exc:
         tts_res = {"error": f"{type(exc).__name__}: {exc}"}
     if "error" in tts_res:
@@ -1929,10 +1941,14 @@ def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
             raw_args if isinstance(raw_args, list) else [],
             raw_env if isinstance(raw_env, dict) else {},
             home_dir=home,
+            url=str(args.get("url") or ""),
+            auth=str(args.get("auth") or ""),
         )
     if action == "remove":
         return mcp_mod.remove_mcp_server(str(args.get("name") or server), home_dir=home)
-    return {"error": "action must be list, call, add, or remove."}
+    if action in ("enable", "disable"):
+        return mcp_mod.set_mcp_enabled(str(args.get("name") or server), action == "enable", home_dir=home)
+    return {"error": "action must be list, call, add, remove, enable, or disable."}
 
 
 # ── Canonical v3 Tools: files, shell, act, screen, mission, evolve ──────────────────────────────
@@ -1983,11 +1999,46 @@ def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[st
 def _files_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
     """Reads are automatic; writes park via Step 5b with a diff preview; undo is click-only."""
     action = str(args.get("action") or "list").strip().lower()
-    if action in {"list", "find", "read", "grep", "write"}:
+    # "edit" is an accepted alias for write with mode="edit" (see v3_files).
+    if action in {"list", "find", "read", "grep", "write", "edit"}:
         return 0
     if action == "undo":
         return 4
     return 4
+
+
+def _heal_into_project(raw_path: str, ctx: dict[str, Any]) -> tuple[str, list[str]]:
+    """A project-relative path that misses at the root is tried inside each project folder."""
+    root = str(ctx.get("project_root") or "").strip()
+    if not root or Path(raw_path).is_absolute():
+        return "", []
+    base = Path(root)
+    try:
+        if not base.is_dir():
+            return "", []
+    except OSError:
+        return "", []
+    hits: list[str] = []
+    for child in sorted(base.iterdir()):
+        try:
+            if not child.is_dir() or child.is_symlink():
+                continue
+            cand = child / raw_path
+            if cand.exists():
+                hits.append(str(cand))
+        except OSError:
+            continue
+    if not hits:
+        return "", []
+    # Several projects carry the same relative path (review copies): take the one edited last.
+    def _mtime(p: str) -> float:
+        try:
+            return Path(p).stat().st_mtime
+        except OSError:
+            return 0.0
+
+    hits.sort(key=_mtime, reverse=True)
+    return hits[0], hits[1:5]
 
 
 def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -2004,6 +2055,14 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             ctx["project_root"] = str(pr)
     ctx.setdefault("fs_access_mode", str(settings.get("fs_access_mode") or "user_home"))
     action = str(args.get("action") or "list").strip().lower()
+    # Model-facing alias: files(action="edit", old=..., new=...) means an
+    # exact-text edit of an existing file == write with mode="edit". The
+    # tool schema only advertises "write", so this alias never shows up in
+    # declarations, but the live model calls "edit" often enough that the
+    # hard error (and its Tier-4 parking) was pure friction.
+    if action == "edit":
+        action = "write"
+        args = {**args, "mode": str(args.get("mode") or "edit").strip().lower() or "edit"}
     raw_path = str(args.get("path") or "").strip()
     healed_from: Optional[str] = None
     fuzzy_suggestions: list[str] = []
@@ -2017,6 +2076,12 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             if resolved is not None:
                 healed_from = raw_path
                 raw_path = str(resolved)
+            else:
+                healed, options = _heal_into_project(raw_path, ctx)
+                if healed:
+                    healed_from = raw_path
+                    raw_path = healed
+                    fuzzy_suggestions = options
     _emit_progress("files", f"files.{action}", str(raw_path or args.get("pattern") or ""), pct=30)
 
     if action == "list":
@@ -2025,6 +2090,7 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             depth=int(args.get("depth") or 2),
             include_hidden=bool(args.get("include_hidden", False)),
             ctx=ctx,
+            offset=int(args.get("offset") or 0),
         )
     elif action == "find":
         res = fs_mod.fs_find(
@@ -2032,6 +2098,7 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             root=str(raw_path or args.get("root") or ""),
             limit=int(args.get("limit") or 40),
             ctx=ctx,
+            content=bool(args.get("content", True)),
         )
     elif action == "read":
         res = fs_mod.fs_read(
@@ -2071,11 +2138,13 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     elif action == "undo":
         res = fs_mod.fs_undo(path=str(args.get("path") or ""), ctx=ctx)
     else:
-        return {"error": "files action must be list, find, read, grep, write, or undo."}
+        return {"error": "files action must be list, find, read, grep, write, or undo (edit is accepted as write with mode=edit)."}
 
     if isinstance(res, dict):
         if healed_from and "error" not in res:
             res = {**res, "resolved_from": healed_from}
+            if fuzzy_suggestions:
+                res["other_matches"] = fuzzy_suggestions
         elif "error" in res and fuzzy_suggestions:
             res = {**res, "suggestions": fuzzy_suggestions, "error": f"{res['error']} Did you mean: {', '.join(fuzzy_suggestions)}?"}
 
@@ -2106,7 +2175,10 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     cmd = str(args.get("command") or "").strip()
     cwd = str(args.get("cwd") or "").strip() or None
     sh_name = str(args.get("shell") or "powershell").strip()
-    timeout = float(args.get("timeout") or shell_mod.DEFAULT_TIMEOUT_S)
+    try:
+        timeout = float(str(args.get("timeout") or shell_mod.DEFAULT_TIMEOUT_S).strip().rstrip("s"))
+    except (TypeError, ValueError):
+        return {"error": "timeout must be a number of seconds, for example 30."}
     _emit_progress("shell", "shell.run", cmd[:100], pct=25)
 
     res = shell_mod.win_run(cmd, cwd=cwd, shell=sh_name, timeout=timeout, ctx=ctx)
@@ -2204,9 +2276,10 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
                 site=str(args.get("site") or "auto"),
             )
         elif action == "open":
-            url, uerr = normalize_http_url(str(args.get("url") or ""))
+            raw = str(args.get("url") or "").strip()
+            url, uerr = normalize_http_url(raw)
             if uerr or not url:
-                return {"error": uerr or "open needs an http(s) url."}
+                return {"error": f"{uerr or 'open needs an http(s) url.'} {_open_instead(raw)}"}
             res = bsk.open(url) if bsk is not None else web.SESSION.open(url)
         elif action == "read":
             lim = int(args.get("limit") or 4000)
@@ -2238,6 +2311,18 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
         return {"error": f"browser {action} failed: {type(exc).__name__}: {exc}"}
     _emit_progress("browser", f"browser.{action}", "done", pct=100, status="error" if "error" in res else "done")
     return res
+
+
+def _open_instead(raw: str) -> str:
+    """What to call when browser open is handed something that is not http(s)."""
+    text = str(raw or "").strip()
+    if not text:
+        return "browser open needs url=<http(s) url or bare domain>. To launch an app or a local file use act(action='open', target=<app name or path>)."
+    if re.match(r"^(file:|[a-zA-Z]:[\\/]|\\\\|/)", text):
+        return ("browser cannot open local paths. Use act(action='open', target=<path>) to open it in its app, "
+                "or files(action='read', path=<path>) to read the text here.")
+    return ("Pass a full http(s) url or a bare domain (example.com). "
+            "To launch a local app or file use act(action='open', target=<app name or path>).")
 
 
 def _act_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
@@ -2284,17 +2369,23 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
         res = media_control({"action": args.get("media_action") or args.get("command") or args.get("target") or "",
                              "steps": args.get("steps", 1)}, context)
     elif action == "focus":
-        res = desk_mod.focus_window(str(args.get("target") or args.get("title") or args.get("name") or ""))
+        query = str(args.get("target") or args.get("title") or args.get("name") or "").strip()
+        if not query:
+            return {"error": "focus needs target=<part of the window title>. "
+                             "Call screen(action='windows') to list open windows, then pass the title."}
+        res = desk_mod.focus_window(query)
     elif action in ("click", "double_click", "right_click"):
         x, y = args.get("x"), args.get("y")
         if isinstance(x, (int, float)) and isinstance(y, (int, float)):
             btn = "right" if action == "right_click" else "left"
             clicks = 2 if action == "double_click" else 1
+            MOUSE_GUARD.resume()  # a move before the request is the user moving on, not an override
             res = desk_mod.desktop_click_point(int(x), int(y), button=btn, clicks=clicks, guard=MOUSE_GUARD)
         else:
             res = desktop_click(args, context)
     elif action == "drag":
         try:
+            MOUSE_GUARD.resume()
             res = desk_mod.desktop_drag(
                 int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"]),
                 guard=MOUSE_GUARD,
@@ -2304,9 +2395,13 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
     elif action == "scroll":
         x = int(args["x"]) if isinstance(args.get("x"), (int, float)) else None
         y = int(args["y"]) if isinstance(args.get("y"), (int, float)) else None
+        try:
+            amount = int(float(args.get("amount") or 3))
+        except (TypeError, ValueError):
+            return {"error": "scroll amount must be a number of wheel steps, for example 3."}
         res = desk_mod.desktop_scroll(
             direction=str(args.get("direction") or "down"),
-            amount=int(args.get("amount") or 3),
+            amount=amount,
             x=x, y=y,
         )
     elif action == "type":
@@ -2381,63 +2476,6 @@ def v3_mission(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
             return {"error": "mission_id is required to rollback."}
         return core.MISSION_RUNNER.rollback(mid)
     return {"error": "mission action must be start, status, steer, cancel, or rollback."}
-
-
-def v3_evolve(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Canonical v3 self-evolution tool: log_issue, learn_term, status, propose_fix."""
-    core = _core()
-    if core is None:
-        return {"error": "core unavailable"}
-    evo = core.get_evolution_engine()
-    action = str(args.get("action") or "status").strip().lower()
-    if action == "log_issue":
-        entry = evo.log_incident(
-            tool=str(args.get("tool") or "unknown"),
-            error=str(args.get("error") or args.get("detail") or ""),
-            context=args.get("context") or "",
-        )
-        return {"status": "logged", "incident": entry}
-    if action == "learn_term":
-        spoken = str(args.get("spoken") or "").strip()
-        canonical = str(args.get("canonical") or args.get("target") or "").strip()
-        # Model-supplied tool calls are observations, not proof of a user correction.
-        # Only repeated corroborating observations may promote a mapping.
-        explicit = False
-        if str(args.get("kind") or "term").strip().lower() == "alias":
-            return evo.learn_alias(spoken, canonical, explicit_fix=explicit)
-        return evo.learn_dictionary_term(spoken, canonical, explicit_fix=explicit)
-    if action == "status":
-        return {
-            "status": "ok",
-            "incidents": evo.list_incidents(limit=20),
-            "ledger": evo.ledger_entries(limit=30),
-            "dictionary": evo.load_dictionary(),
-        }
-    if action == "propose_fix":
-        target_file = str(args.get("target_file") or "").strip()
-        old_text = str(args.get("old_text") or "")
-        new_text = str(args.get("new_text") or "")
-        test_cmd = args.get("test_cmd") or "pytest"
-        if not target_file or not old_text:
-            return {"error": "target_file and old_text are required for propose_fix."}
-        try:
-            rec = evo.propose_code_patch(
-                incident_id=str(args.get("incident_id") or ""),
-                target_file=target_file,
-                old_text=old_text,
-                new_text=new_text,
-                test_cmd=test_cmd,
-                approval_queue=core.APPROVAL_QUEUE,
-                cwd=Path(core.__file__).resolve().parent,
-            )
-            if rec.get("approval_id"):
-                qitem = core.APPROVAL_QUEUE.get(rec["approval_id"])
-                if qitem is not None:
-                    _emit_progress("approval", "proposed", qitem.summary, status="waiting", meta=qitem.to_dict())
-            return rec
-        except Exception as exc:
-            return {"error": str(exc)}
-    return {"error": "evolve action must be log_issue, learn_term, status, or propose_fix."}
 
 
 def _parse_forge_params(raw: Any) -> dict[str, Any]:
@@ -2775,13 +2813,15 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         group="mcp",
-        routing_hint="List or call local stdio MCP server tools configured in mcp.json.",
-        description="List, call, add, or remove local stdio MCP servers in mcp.json.",
+        routing_hint="List, call, add, enable or disable MCP servers: stdio or remote HTTP.",
+        description="Manage MCP servers in mcp.json: stdio command or remote url, on/off each.",
         properties={
-            "action": {**_S, "enum": ["list", "call", "add", "remove"]},
+            "action": {**_S, "enum": ["list", "call", "add", "remove", "enable", "disable"]},
             "server": {**_S},
             "name": {**_S},
             "command": {**_S},
+            "url": {**_S},
+            "auth": {**_S},
             "args": {**_S},
             "env": {**_S},
             "tool": {**_S},
@@ -2816,7 +2856,7 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         group="files",
         routing_hint="List, find, read, grep, edit/write, or undo workspace files.",
-        description="Workspace files: list, find, read, grep, write (approval guarded), or undo.",
+        description="Workspace files: list, find, read, grep, write, undo.",
         properties={
             "action": {**_S, "enum": ["list", "find", "read", "grep", "write", "undo"]},
             "path": {**_S},
@@ -2824,6 +2864,8 @@ def _register_builtin_desktop_tools() -> None:
             "mode": {**_S, "enum": ["edit", "create", "append"]},
             "old": {**_S},
             "new": {**_S},
+            "edits": {"type": "ARRAY", "items": {**_S}, "description": "Multi-hunk [{old,new}]."},
+            "glob": {**_S, "description": "grep: *.py filter."},
             "offset": {"type": "INTEGER"},
             "limit": {"type": "INTEGER"},
             "depth": {"type": "INTEGER"},
@@ -2836,7 +2878,7 @@ def _register_builtin_desktop_tools() -> None:
     REGISTRY.register(ToolSpec(
         name="shell",
         label="Ran shell command",
-        setting="desktop_tools",
+        setting="shell_tools",
         default_enabled=True,
         async_reply=True,
         group="system",
@@ -2951,10 +2993,10 @@ def _register_builtin_desktop_tools() -> None:
         label="Checked hark status",
         group="system",
         routing_hint="Inspect hark's live tools, workspace projects, quota, Brain, incidents, latency, or update allowlisted settings (turn_detection, primary_language, screen_look, voice, deep_think_voice, visual_widgets_mode).",
-        description="Inspect hark live status/quota/workspace/incidents or configure one allowlisted setting (e.g. turn_detection, primary_language, screen_look, visual_widgets_mode, deep_think_voice).",
+        description="Inspect hark live status/quota/workspace/incidents or configure one allowlisted setting.",
         properties={
             "action": {**_S, "enum": ["status", "configure"]},
-            "key": {**_S, "description": "Setting key to update (e.g. turn_detection, primary_language, screen_look, deep_think_voice, visual_widgets_mode)."},
+            "key": {**_S, "description": "Setting key to update."},
             "value": {**_S, "description": "New value for configure."},
         },
         required=("action",),
@@ -2979,21 +3021,6 @@ def _register_builtin_desktop_tools() -> None:
         required=("action",),
         tier=_forge_tier,
         handler=v3_forge,
-    ))
-    REGISTRY.register(ToolSpec(
-        name="evolve",
-        label="Self-evolution",
-        setting="desktop_tools",
-        default_enabled=True,
-        catalog_visible=False,
-        description="Internal self-evolution tool.",
-        properties={
-            "action": {**_S, "enum": ["log_issue", "learn_term", "status", "propose_fix"]},
-            "tool": {**_S}, "error": {**_S}, "spoken": {**_S}, "canonical": {**_S},
-            "incident_id": {**_S}, "target_file": {**_S}, "old_text": {**_S}, "new_text": {**_S},
-        },
-        required=("action",),
-        handler=v3_evolve,
     ))
 
 

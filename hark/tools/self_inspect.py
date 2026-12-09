@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import difflib
 from pathlib import Path
-import shutil
 import sys
 from typing import Any, Optional
 

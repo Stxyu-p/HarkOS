@@ -20,6 +20,18 @@ def test_url_auto_heal_and_dangerous_scheme_rejection():
         assert u is None and e is not None
 
 
+def test_browser_open_refusal_names_the_tool_to_use_instead():
+    """A refusal that does not say what to do instead is why 'browser open file:' looped 78 times."""
+    for bad, needle in (
+        ("file:///C:/Windows/win.ini", "act(action='open'"),
+        ("C:/Users/x/page.html", "files(action='read'"),
+        ("", "url=<http(s) url"),
+    ):
+        res = hark_core.run_server_tool("browser", {"action": "open", "url": bad}, {})
+        assert "error" in res, res
+        assert needle in res["error"], res["error"]
+
+
 def test_browser_tiers_read_tier0_unlabeled_tier2_destructive_tier4(monkeypatch):
     assert hark_core.DEFAULT_SETTINGS["browser_tools"] is True
     for act in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot"):
@@ -78,7 +90,7 @@ def test_bsk_cli_flags_and_validate_http_url_unified():
         calls.append(argv)
         if "status" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e3","name":"Input"}]}', "")
         if "tab" in argv and "list" in argv:
             return subprocess.CompletedProcess(
@@ -335,7 +347,7 @@ def test_bsk_snapshot_caps_refs_and_clears_old_labels():
     ]
 
     def fake_run(argv, **_kwargs):
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, json.dumps(snapshots.pop(0)), "")
         raise AssertionError(f"Unexpected command: {argv}")
 
@@ -357,7 +369,7 @@ def test_bsk_refs_are_invalidated_after_click_and_require_new_snapshot():
 
     def fake_run(argv, **_kwargs):
         calls.append(argv)
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Save"}]}', "")
         if "click" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":true,"status":"clicked"}', "")
@@ -384,7 +396,7 @@ def test_bsk_failed_json_click_is_not_reported_as_success():
 
     def fake_run(argv, **_kwargs):
         calls.append(argv)
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Delete"}]}', "")
         if "click" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":false,"error":"stale element"}', "")
@@ -450,7 +462,7 @@ def test_bsk_scroll_invalidates_snapshot_refs():
 
     def fake_run(argv, **_kwargs):
         calls.append(argv)
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Save"}]}', "")
         if "wheel" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
@@ -488,7 +500,7 @@ def test_bsk_media_action_invalidates_refs_and_surfaces_failure():
             ]), "")
         if "tab" in argv and "borrow" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":true,"session_id":"s1"}', "")
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Pause"}]}', "")
         if "evaluate" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":false,"error":"No video/audio element found in tab."}', "")
@@ -642,7 +654,7 @@ def test_bsk_open_recovers_once_from_a_stale_session():
 def test_bsk_click_timeout_consumes_snapshot_ref_and_marks_action_unsafe_to_retry():
     calls = []
     def fake_run(argv, **_kwargs):
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Submit"}]}', "")
         if "click" in argv:
             calls.append(argv)
@@ -671,7 +683,7 @@ def test_bsk_click_timeout_consumes_snapshot_ref_and_marks_action_unsafe_to_retr
 
 def test_bsk_fill_timeout_marks_action_unsafe_to_retry():
     def fake_run(argv, **_kwargs):
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Search"}]}', "")
         if "fill" in argv:
             raise subprocess.TimeoutExpired(argv, timeout=10.0)
@@ -707,7 +719,7 @@ def test_bsk_media_tab_requires_an_exact_allowed_host():
 
 def test_bsk_click_success_distinguishes_command_ack_from_effect_confirmation():
     def fake_run(argv, **_kwargs):
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Open details"}]}', "")
         if "click" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
@@ -733,7 +745,7 @@ def test_bsk_click_success_distinguishes_command_ack_from_effect_confirmation():
 
 def test_bsk_fill_success_distinguishes_command_ack_from_effect_confirmation():
     def fake_run(argv, **_kwargs):
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"nodes":[{"ref":"@e1","name":"Search"}]}', "")
         if "fill" in argv:
             return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
@@ -755,7 +767,7 @@ def test_bsk_click_pins_observed_target_text_as_precondition():
     calls = []
     def fake_run(argv, **_kwargs):
         calls.append(list(argv))
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, json.dumps({"nodes": [
                 {"ref": "@e4", "name": "Open details", "text": "Open details"},
             ]}), "")
@@ -777,7 +789,7 @@ def test_bsk_click_skips_oversized_text_precondition():
     calls = []
     def fake_run(argv, **_kwargs):
         calls.append(list(argv))
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, json.dumps({"nodes": [
                 {"ref": "@e2", "name": "Long content", "text": "x" * 257},
             ]}), "")
@@ -800,7 +812,7 @@ def test_bsk_click_precondition_rejection_requires_fresh_observation(code, retur
 
     def fake_run(argv, **_kwargs):
         calls.append(list(argv))
-        if "snapshot" in argv:
+        if "snapshot" in argv or "sync" in argv:
             return subprocess.CompletedProcess(argv, 0, json.dumps({"nodes": [
                 {"ref": "@e1", "name": "Delete", "text": "Delete"},
             ]}), "")
@@ -829,3 +841,20 @@ def test_bsk_click_precondition_rejection_requires_fresh_observation(code, retur
     assert "fresh snapshot" in result["recovery_hint"].lower()
     assert result["precondition"] == {"expected": "Delete", "actual": "Archive"}
     assert len([call for call in calls if "click" in call]) == 1
+
+
+def test_a_bsk_click_that_fails_ambiguously_is_not_safe_to_retry():
+    """A plain error let the model click again; the click may already have landed (double submit)."""
+    from types import SimpleNamespace
+
+    def fake_run(argv, **_kw):
+        return SimpleNamespace(returncode=1, stdout="", stderr="target not interactable")
+
+    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
+    drv._snapshot_refs = {1: "ref-1"}
+    drv._ref_labels = {1: "Pay now"}
+    drv._ref_texts = {}
+    res = drv.click(1)
+    assert res.get("outcome") == "unknown", res
+    assert res.get("retry_safe") is False
+    assert "do not repeat" in (res.get("recovery_hint") or "").lower()

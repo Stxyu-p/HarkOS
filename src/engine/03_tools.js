@@ -602,7 +602,12 @@ function harkTools(env, store, link, wire) {
     emit()
     finishActivity(addActivity('approval', approved ? 'Approved' : 'Denied', 'running', asked.action), 'done', asked.action)
     try {
-      await env.rpc('approval.respond', { session_id: d.sessionId, request_id: asked.id, choice: approved ? 'once' : 'deny', source: resolvedSource }, 300000)
+      if (typeof env.rpc === 'function') {
+        await env.rpc('approval.respond', { session_id: d.sessionId, request_id: asked.id, choice: approved ? 'once' : 'deny', source: resolvedSource }, 300000)
+      } else {
+        // Standalone has no host RPC: the parked tool lives on the server, so answer it there.
+        await env.rest('/approvals/answer', { method: 'POST', body: { id: asked.id, approve: approved, source: resolvedSource } })
+      }
       queueNotice(`[Hermes update] The user ${approved ? 'approved' : 'denied'} that request. Acknowledge it in a few words.`)
     } catch (error) {
       addTranscript('system', `Could not send that approval: ${harkClip((error && error.message) || String(error), 160)}`, true)

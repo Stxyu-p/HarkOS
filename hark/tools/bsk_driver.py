@@ -94,15 +94,20 @@ def _bsk_response_error(data: Any) -> Optional[str]:
     return None
 
 
-def _precondition_rejection_result(action: str, target: str, data: Any) -> Optional[dict[str, Any]]:
+def _precondition_rejection_result(action: str, target: str, data: Any, message: str = "") -> Optional[dict[str, Any]]:
     """Classify BSK's explicit pre-dispatch expectation rejections."""
     if not isinstance(data, dict):
         return None
     code = str(data.get("code") or "").strip().lower()
+    detail_text = str(data.get("message") or data.get("error") or message or "").strip()
     if code not in {"precondition_failed", "precondition_invalid"}:
-        return None
+        # BSK 0.6 may report the same rejection as a plain message
+        # ("Precondition failed: @e71 text") on stdout with a nonzero exit.
+        if "precondition failed" not in detail_text.casefold():
+            return None
+        code = "precondition_failed"
 
-    detail = str(data.get("message") or data.get("error") or code.replace("_", " "))
+    detail = str(data.get("message") or data.get("error") or message or code.replace("_", " "))
     result = action_rejected_result(
         action,
         f"BSK rejected {action} before dispatch: {detail}. Take a fresh snapshot, "
@@ -146,6 +151,36 @@ def _completed_action_result(action: str, target: str, data: Any) -> dict[str, A
     )
 
 
+_VOM_REF_RE = re.compile(r'(?m)^[ \t]*@?e(\d+)[ \t]+([A-Za-z][A-Za-z0-9_-]*)[ \t]+"((?:\\.|[^"\\])*)"')
+_VOM_REF_BRACKET_RE = re.compile(r'([A-Za-z][A-Za-z0-9_-]*)[ \t]+"((?:\\.|[^"\\])*)"[^\n]*\[ref=e(\d+)\]')
+
+
+def _parse_vom_refs(text: str, cap: int) -> list[dict[str, Any]]:
+    """Parse @eN refs from a BSK VOM text snapshot, e.g. '@e1 link "Learn more"'."""
+    rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    blob = str(text or "")
+    for m in _VOM_REF_RE.finditer(blob):
+        ref_id = int(m.group(1))
+        if ref_id in seen:
+            continue
+        seen.add(ref_id)
+        label = m.group(3).replace('\\"', '"').strip()
+        rows.append({"ref": f"@e{ref_id}", "tag": m.group(2), "name": label[:160]})
+        if len(rows) >= cap:
+            return rows
+    for m in _VOM_REF_BRACKET_RE.finditer(blob):
+        ref_id = int(m.group(3))
+        if ref_id in seen:
+            continue
+        seen.add(ref_id)
+        label = m.group(2).replace('\\"', '"').strip()
+        rows.append({"ref": f"@e{ref_id}", "tag": m.group(1), "name": label[:160]})
+        if len(rows) >= cap:
+            return rows
+    return rows
+
+
 def _parse_json_output(raw: str) -> Any:
     text = str(raw or "").strip()
     if not text:
@@ -161,6 +196,35 @@ def _parse_json_output(raw: str) -> Any:
                 except ValueError:
                     continue
     return None
+
+
+def _proc_error_message(proc: Any, err: Optional[str], fallback: str = "") -> str:
+    """Best error text for a failed bsk exec: err > stdout JSON error > stderr.
+
+    bsk reports failures as JSON on stdout even with a nonzero exit code
+    (e.g. {"code": "not_found", "message": "no active session ..."}), so a
+    stderr-only read collapses to an empty error string.
+    """
+    if err:
+        return err
+    if proc is None:
+        return fallback
+    data = _parse_json_output(proc.stdout)
+    if isinstance(data, dict):
+        detail = str(data.get("error") or data.get("message") or "").strip()
+        if detail:
+            return detail
+        code = str(data.get("code") or "").strip()
+        hint = str(data.get("hint") or "").strip()
+        if code or hint:
+            extra = f" {hint}" if hint else ""
+            return f"bsk returned {code or 'an error'}.{extra}".strip()
+    stderr = (proc.stderr or "").strip()
+    if stderr:
+        return stderr
+    if fallback:
+        return fallback
+    return f"bsk failed (exit code {proc.returncode})"
 
 
 def _serialized(method):
@@ -196,6 +260,8 @@ class BskLiveDriver:
         self._ref_labels: dict[int, str] = {}
         self._ref_texts: dict[int, str] = {}
         self._snapshot_refs: set[int] = set()
+        self._snapshot_context_id: str = ""
+        self._snapshot_observation_id: str = ""
 
     def _clear_session_state(self) -> None:
         """Discard local state that is valid only inside the expired browser session."""
@@ -206,6 +272,8 @@ class BskLiveDriver:
             self._ref_labels.clear()
             self._ref_texts.clear()
             self._snapshot_refs.clear()
+            self._snapshot_context_id = ""
+            self._snapshot_observation_id = ""
 
     def _session_expired_result(self, data: Any = None, message: str = "") -> Optional[dict[str, Any]]:
         """Classify stale-session failures without silently opening or changing a tab."""
@@ -277,6 +345,18 @@ class BskLiveDriver:
             flags += ["--tab-id", str(tid)]
         return flags
 
+    def _control_flags(self) -> list[str]:
+        """BSK 0.6 gates input actions on the latest cooperate-sync control context."""
+        with self._lock:
+            ctx = self._snapshot_context_id
+            oid = self._snapshot_observation_id
+        flags: list[str] = []
+        if ctx:
+            flags += ["--context", ctx]
+        if oid:
+            flags += ["--observation", oid]
+        return flags
+
     def _capture_session(self, data: Any) -> None:
         if isinstance(data, dict):
             sid = str(data.get("session_id") or data.get("session") or "").strip()
@@ -328,9 +408,7 @@ class BskLiveDriver:
         sel_cmd.append("--json")
         proc, err = self._exec(sel_cmd, timeout=6.0)
         if err or proc is None or proc.returncode != 0:
-            detail = err or (proc.stderr.strip() if proc else "") or (
-                f"bsk tab select failed (exit code {proc.returncode})" if proc else "bsk tab select failed"
-            )
+            detail = _proc_error_message(proc, err, "bsk tab select failed")
             return None, detail
         with self._lock:
             self._active_tab_id = tid
@@ -389,9 +467,12 @@ class BskLiveDriver:
             return {"error": "Requires live browser bridge (bsk daemon/extension not connected)."}
         proc, err = self._exec(["tab", "list", "--json"])
         if err or proc is None or proc.returncode != 0:
-            message = err or (proc.stderr.strip() if proc else "bsk tab list failed")
-            expired = self._session_expired_result(None, message)
-            return expired or {"error": message}
+            message = _proc_error_message(proc, err, "bsk tab list failed")
+            data = _parse_json_output(proc.stdout) if proc is not None else None
+            expired = self._session_expired_result(data, message)
+            if expired:
+                return expired
+            return {"error": message, "code": data.get("code") if isinstance(data, dict) else None, "data": data}
         data = _parse_json_output(proc.stdout)
         response_error = _bsk_response_error(data)
         if response_error:
@@ -459,7 +540,7 @@ class BskLiveDriver:
                 cmd = ["open", "--session", active_session, clean_url, "--json"]
             proc, err = self._exec(cmd, timeout=18.0)
             data = _parse_json_output(proc.stdout) if proc is not None else None
-            message = err or (proc.stderr.strip() if proc else "")
+            message = _proc_error_message(proc, err, "") if (err or proc is None or proc.returncode != 0) else ""
             return proc, err, data, message
 
         proc, err, data, message = run_open(session_id)
@@ -491,10 +572,10 @@ class BskLiveDriver:
     def read(self, limit: int = 4000) -> dict[str, Any]:
         proc, err = self._exec(["read", *self._session_flags(), "--json"], timeout=12.0)
         if err or proc is None or proc.returncode != 0:
-            message = err or (proc.stderr.strip() if proc else "bsk read failed")
+            message = _proc_error_message(proc, err, "bsk read failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
-            return expired or {"error": message}
+            return expired or {"error": message, "data": data}
         data = _parse_json_output(proc.stdout)
         response_error = _bsk_response_error(data)
         if response_error:
@@ -526,7 +607,7 @@ class BskLiveDriver:
         dy = -mag if d in ("up", "top") else mag
         proc, err = self._exec(["wheel", *self._session_flags(), f"--delta-y={dy}", "--json"], timeout=8.0)
         if err or proc is None or proc.returncode != 0:
-            message = err or (proc.stderr.strip() if proc else "bsk wheel failed")
+            message = _proc_error_message(proc, err, "bsk wheel failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
             return expired or {"error": message}
@@ -551,9 +632,14 @@ class BskLiveDriver:
             self._ref_labels.clear()
             self._ref_texts.clear()
             self._snapshot_refs.clear()
-        proc, err = self._exec(["snapshot", *self._session_flags(), "--json"], timeout=12.0)
+            self._snapshot_context_id = ""
+            self._snapshot_observation_id = ""
+        # BSK 0.6: `bsk snapshot` alone does not grant a control context, and its
+        # observation_id cannot drive input actions. `bsk sync` returns a short
+        # context alias plus a top-level observation_id that click/fill require.
+        proc, err = self._exec(["sync", *self._session_flags(), "--json"], timeout=12.0)
         if err or proc is None or proc.returncode != 0:
-            message = err or (proc.stderr.strip() if proc else "bsk snapshot failed")
+            message = _proc_error_message(proc, err, "bsk snapshot failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
             return expired or {"error": message}
@@ -566,12 +652,31 @@ class BskLiveDriver:
             url = str(data.get("url") or "").strip()
             nodes_key = next((key for key in ("nodes", "elements", "refs") if isinstance(data.get(key), list)), None)
             nodes = data.get(nodes_key, []) if nodes_key else []
-            total = len(nodes)
-            nodes = nodes[:cap]
-            if nodes_key:
-                data[nodes_key] = nodes
-                data["returned_count"] = len(nodes)
-                data["truncated"] = total > cap
+            total = 0
+            if not nodes:
+                # BSK 0.6 returns VOM text (top-level "text" from `bsk snapshot`,
+                # or nested observation.text from `bsk sync`) with @eN refs inline
+                # instead of a nodes array. Parse those refs so click/fill can use them.
+                nested = data.get("observation") if isinstance(data.get("observation"), dict) else {}
+                vom_text = str(data.get("text") or data.get("vom") or nested.get("text") or "")
+                parsed = _parse_vom_refs(vom_text, cap)
+                if parsed:
+                    nodes = parsed
+                    reported = data.get("ref_count")
+                    try:
+                        total = int(reported) if reported is not None else len(parsed)
+                    except (TypeError, ValueError):
+                        total = len(parsed)
+                    data["nodes"] = list(nodes)
+                    data["returned_count"] = len(nodes)
+                    data["truncated"] = total > cap
+            else:
+                total = len(nodes)
+                nodes = nodes[:cap]
+                if nodes_key:
+                    data[nodes_key] = nodes
+                    data["returned_count"] = len(nodes)
+                    data["truncated"] = total > cap
         elif isinstance(data, list):
             total = len(data)
             data = data[:cap]
@@ -606,6 +711,11 @@ class BskLiveDriver:
             self._snapshot_refs = refs
             self._ref_labels = labels
             self._ref_texts = texts
+            if isinstance(data, dict):
+                self._snapshot_context_id = str(data.get("context_id") or data.get("ctx") or "").strip()
+                # Prefer the top-level observation_id (sync/step contract); the
+                # nested observation.observation_id is a different capture id.
+                self._snapshot_observation_id = str(data.get("observation_id") or "").strip()
             if url:
                 self._active_tab_url = url
         return {
@@ -637,23 +747,26 @@ class BskLiveDriver:
                     driver="bsk", target=target, verification_level="stale_observation",
                 )
         # Preserve only the exact observed text as a precondition; never infer it from the label.
+        control_flags = self._control_flags()
         with self._lock:
             expected_text = self._ref_texts.get(ref_id)
             self._snapshot_refs.clear()
             self._ref_labels.clear()
             self._ref_texts.clear()
-        cmd = ["click", *self._session_flags(), target]
+            self._snapshot_context_id = ""
+            self._snapshot_observation_id = ""
+        cmd = ["click", *self._session_flags(), *control_flags, target]
         if expected_text is not None:
             expected = [{"target": target, "field": "text", "equals": expected_text}]
             cmd.extend(["--expect", json.dumps(expected, ensure_ascii=False)])
         cmd.append("--json")
         proc, err = self._exec(cmd, timeout=10.0)
         if err or proc is None or proc.returncode != 0:
-            message = err or (proc.stderr.strip() if proc else "bsk click failed")
+            message = _proc_error_message(proc, err, "bsk click failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
-            precondition = _precondition_rejection_result("click", target, data)
+            precondition = _precondition_rejection_result("click", target, data, message)
             expired = self._session_expired_result(data, message)
-            return precondition or expired or _ambiguous_action_timeout("click", message, target) or {"error": message}
+            return precondition or expired or _ambiguous_action_timeout("click", message, target) or action_unknown_result("click", message, driver="bsk", target=target)
         data = _parse_json_output(proc.stdout)
         precondition = _precondition_rejection_result("click", target, data)
         if precondition:
@@ -692,16 +805,19 @@ class BskLiveDriver:
                     "fill", "Unknown or stale ref; take a fresh snapshot before acting.",
                     driver="bsk", target=target, verification_level="stale_observation",
                 )
+        control_flags = self._control_flags()
         with self._lock:
             self._snapshot_refs.clear()
             self._ref_labels.clear()
             self._ref_texts.clear()
-        proc, err = self._exec(["fill", *self._session_flags(), "--value", str(text), target, "--json"], timeout=10.0)
+            self._snapshot_context_id = ""
+            self._snapshot_observation_id = ""
+        proc, err = self._exec(["fill", *self._session_flags(), *control_flags, "--value", str(text), target, "--json"], timeout=10.0)
         if err or proc is None or proc.returncode != 0:
-            message = err or (proc.stderr.strip() if proc else "bsk fill failed")
+            message = _proc_error_message(proc, err, "bsk fill failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
-            return expired or _ambiguous_action_timeout("fill", message, target) or {"error": message}
+            return expired or _ambiguous_action_timeout("fill", message, target) or action_unknown_result("fill", message, driver="bsk", target=target)
         data = _parse_json_output(proc.stdout)
         response_error = _bsk_response_error(data)
         if response_error:
@@ -793,7 +909,7 @@ class BskLiveDriver:
             nav_js = f"(() => {{ window.location.href = {json.dumps(target_url)}; return {{ok: true, url: {json.dumps(target_url)}, same_tab: true}}; }})()"
             proc, err = self._exec(["evaluate", "--unverified", *self._session_flags(tab_id=target_tid), nav_js, "--json"], timeout=10.0)
             if err or proc is None or proc.returncode != 0:
-                message = err or (proc.stderr.strip() if proc else "bsk same-tab navigate failed")
+                message = _proc_error_message(proc, err, "bsk same-tab navigate failed")
                 data = _parse_json_output(proc.stdout) if proc is not None else None
                 expired = self._session_expired_result(data, message)
                 return expired or {"error": message}
@@ -850,7 +966,7 @@ class BskLiveDriver:
         )
         proc, err = self._exec(["evaluate", "--unverified", *self._session_flags(tab_id=target_tid), js, "--json"], timeout=10.0)
         if err or proc is None or proc.returncode != 0:
-            message = err or (proc.stderr.strip() if proc else "bsk media evaluate failed")
+            message = _proc_error_message(proc, err, "bsk media evaluate failed")
             data = _parse_json_output(proc.stdout) if proc is not None else None
             expired = self._session_expired_result(data, message)
             return expired or {"error": message}
