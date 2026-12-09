@@ -996,3 +996,26 @@ def test_invalid_open_does_not_reset_unavailable_bsk_provider(monkeypatch):
     assert first["driver"] == "bsk"
     assert "error" in invalid
     assert getattr(session, "_hark_browser_provider") == "bsk"
+
+
+def test_bsk_provider_handoff_clears_all_local_session_and_snapshot_refs():
+    driver = BskLiveDriver(binary="")
+    driver._capture_session({"session_id": "old-session"})
+    driver._active_tab_id = "old-tab"
+    driver._active_tab_url = "https://stale.example"
+    driver._ref_labels[7] = "Delete account"
+    driver._ref_texts[7] = "stale text"
+    driver._snapshot_refs.add(7)
+    driver._snapshot_context_id = "old-context"
+    driver._snapshot_observation_id = "old-observation"
+
+    driver.invalidate_local_context()
+
+    assert driver._session_id is None
+    assert driver._active_tab_id is None
+    assert driver.active_tab_url == ""
+    assert driver.label_for_ref(7) == ""
+    assert driver._ref_texts == {}
+    assert driver._snapshot_refs == set()
+    assert driver._snapshot_context_id == ""
+    assert driver._snapshot_observation_id == ""
