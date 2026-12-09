@@ -1,6 +1,6 @@
 # HARK Specialist Agents
 
-**Status:** Phase 1 — specialist profiles and bounded routing  
+**Status:** Phase 2 foundation — specialist profiles, bounded routing, and internal child lifecycle primitives  
 **Owner:** HARK  
 **Runtime:** Existing MissionRunner + configured BrainClient (Hermes Bridge when the active host resolves to Hermes; Gemini in standalone mode)
 
@@ -20,7 +20,9 @@ The profile is not a permission grant. Runtime tool dispatch enforces the allowl
 | Component | Owns | Does not own |
 |---|---|---|
 | HARK MissionRunner | Mission lifecycle, durable journal, progress, steering, approval pause/resume, cancellation, snapshots, verification | A second runtime or memory database |
-| Specialist profile | Task focus, instructions, tool scope, routing metadata | Approval, permissions, arbitrary child-agent spawning |
+| Specialist profile | Task focus, instructions, tool scope, routing metadata | Approval, permission escalation, recursive delegation |
+| Child task contract | Immutable parent/task identity, read-only role, intersected tool/action scope, bounded steps/time/result | Execution, approval, parent acceptance |
+| MissionRunner child lifecycle | Parent/child lineage, shared journal, global child concurrency cap, one-level cancellation propagation | Hard interruption of a synchronous provider/tool call, model-facing delegation UX, artifact acceptance |
 | Hermes / BrainClient | Model/runtime execution selected by the active HARK host/configuration | HARK mission persistence or authority policy |
 | MemCore | Long-term memory and recall through Trinity | A duplicate specialist memory store |
 | Skill-Proof / TrimTok | Existing skill selection and context optimization | Specialist identity or approval policy |
@@ -84,15 +86,29 @@ The response includes `agent_id`; mission journal records retain that identity a
 5. Role instructions are appended beneath the global MissionRunner safety rules. They cannot override user instructions, policy, or approvals.
 6. If routing is ambiguous, HARK uses the existing generalist behavior instead of guessing.
 
+## Delegation foundation (Phase 2, partial)
+
+The first delegation slice adds immutable TaskContract and TaskResult types. Contracts:
+- bind a child task ID to one parent mission ID and one registered read-only specialist;
+- intersect the child's tool/action scope with the parent's scope and always materialize profile-level action restrictions;
+- reject recursive depth, invalid identity, and non-integer or out-of-range resource budgets;
+- bound the child result summary and artifact reference count; child output is still untrusted evidence, not parent acceptance.
+
+MissionRunner.start_child_mission() starts a child through the existing MissionRunner and journal. It persists parent_mission_id, task_id, and the parent's child IDs. Child fan-out uses one global bounded semaphore (default two active children). A slot is released only in the worker's finally block after the synchronous BrainClient/tool call returns and the worker exits. Cancelling a parent propagates one level to its children. The runtime never claims a blocked worker has stopped just because cancellation was requested.
+
+This is an internal lifecycle primitive only. It is not yet exposed as a model-facing tool or HTTP endpoint, and the parent does not yet receive a structured child-result/acceptance pipeline. The contract's timeout field is still a budget declaration; it does not preempt a synchronous call. A blocked call retains its concurrency slot until it actually returns. No parallel delegation should be enabled in the product flow until provider/tool deadlines and result acceptance are implemented.
+
 ## Phase boundaries
 
-**Phase 1 (this change):** specialist catalog, deterministic routing, role instructions, tool-schema filtering, runtime allowlist enforcement, API discovery/selection, and durable mission identity.
+**Phase 1:** specialist catalog, deterministic routing, role instructions, tool-schema filtering, runtime allowlist enforcement, API discovery/selection, and durable specialist identity.
 
-**Not yet implemented:** independent child-agent spawning, parallel specialist execution, parent/child artifact handoffs, cross-agent debate, or specialist-specific performance scoring. Those need a separate delegation contract and bounded resource policy; they must not be smuggled into MissionRunner as recursive unbounded missions.
+**Phase 2 foundation (this change):** immutable child contract/result schemas, strict least-privilege validation, parent/child journal lineage, bounded child concurrency, and one-level parent cancellation propagation.
+
+**Not yet implemented:** model-facing delegation tool/API, provider/tool hard deadlines, timed-out outcome settlement after a worker returns, parent-side result acceptance, immutable artifact storage/handoff, cross-agent debate, and specialist performance scoring.
 
 ## Next acceptance gates
 
 - Verify the catalog and mission-selection API in the running HARK host.
 - Verify the selected runtime is Hermes in Bridge mode and standalone BrainClient in standalone mode.
-- Test a real researcher mission, an implementer proposal that pauses for approval, and a reviewer mission with no write tools.
-- Only then design Phase 2: bounded parent/child delegation with explicit input/output artifacts, timeout/cancellation propagation, and independent verification.
+- Test one researcher child through the internal MissionRunner primitive, then validate a reviewer child remains read-only.
+- Add a model-facing delegation entrypoint only after provider/tool deadline semantics and parent-side result acceptance are independently tested.
