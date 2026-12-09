@@ -108,10 +108,10 @@ export function createStudioView(ctx) {
       const isOpen = openChip === ch.key && !ch.disabled
       const menu = isOpen
         ? `<div class="chip-popover" role="listbox">${ch.items.map(it =>
-            `<button type="button" class="chip-popover__item${it.id === selected[ch.key] ? ' is-selected' : ''}" data-chip-pick="${esc(ch.key)}" data-chip-val="${esc(it.id)}">${esc(it.label)}</button>`
+            `<button type="button" role="option" aria-selected="${it.id === selected[ch.key] ? 'true' : 'false'}" class="chip-popover__item${it.id === selected[ch.key] ? ' is-selected' : ''}" data-chip-pick="${esc(ch.key)}" data-chip-val="${esc(it.id)}">${esc(it.label)}</button>`
           ).join('')}</div>`
         : ''
-      return `<div class="chip-wrap"><button type="button" class="chip-btn${isOpen ? ' is-open' : ''}" data-chip-open="${esc(ch.key)}"${ch.disabled ? ' disabled' : ''}>${esc(ch.label)} ▾</button>${menu}</div>`
+      return `<div class="chip-wrap"><button type="button" class="chip-btn${isOpen ? ' is-open' : ''}" data-chip-open="${esc(ch.key)}" aria-haspopup="listbox" aria-expanded="${isOpen ? 'true' : 'false'}"${ch.disabled ? ' disabled' : ''}>${esc(ch.label)} ▾</button>${menu}</div>`
     }).join('')
   }
 
@@ -393,6 +393,37 @@ export function createStudioView(ctx) {
       if (!el.chipBar.contains(e.target)) {
         openChip = ''
         renderPickers()
+      }
+    })
+    el.chipBar.addEventListener('keydown', e => {
+      const openBtn = e.target.closest('[data-chip-open]')
+      if (openBtn && e.key === 'ArrowDown') {
+        e.preventDefault()
+        openChip = openBtn.dataset.chipOpen
+        renderPickers()
+        const first = el.chipBar.querySelector('[data-chip-pick]')
+        if (first) first.focus()
+        return
+      }
+      if (!openChip || !el.chipBar.contains(e.target)) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        const key = openChip
+        openChip = ''
+        renderPickers()
+        const btn = el.chipBar.querySelector(`[data-chip-open="${key}"]`)
+        if (btn) btn.focus()
+        return
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const items = [...el.chipBar.querySelectorAll('[data-chip-pick]')]
+        if (!items.length) return
+        e.preventDefault()
+        const idx = items.indexOf(document.activeElement)
+        const next = e.key === 'ArrowDown'
+          ? items[(idx + 1) % items.length]
+          : items[(idx <= 0 ? items.length : idx) - 1]
+        next.focus()
       }
     })
   }
