@@ -248,6 +248,10 @@ def test_parent_cannot_report_done_while_child_worker_is_still_active(tmp_path: 
     assert parent is not None
     assert parent.state == MissionState.FAILED
     assert "child worker" in parent.error.lower()
+    child = runner.get_mission(child_id)
+    assert child is not None
+    assert child._cancel_flag is True
+    assert not child._done_ev.is_set()
 
     child_release.set()
-    assert runner.wait(child_id, timeout=3).state == MissionState.DONE
+    assert runner.wait(child_id, timeout=3).state == MissionState.CANCELLED
