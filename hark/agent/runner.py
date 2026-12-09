@@ -941,8 +941,22 @@ class MissionRunner:
             # transition acquires the lock first determines the terminal state.
             if rec._cancel_flag and state in TERMINAL_STATES and state != MissionState.CANCELLED:
                 state, detail = MissionState.CANCELLED, "Cancelled"
+            if state == MissionState.DONE and rec.child_mission_ids:
+                with self._lock:
+                    active_children = [
+                        child_id for child_id in rec.child_mission_ids
+                        if (
+                            self._missions.get(child_id) is None
+                            or not self._missions[child_id]._done_ev.is_set()
+                        )
+                    ]
+                if active_children:
+                    rec.error = (
+                        "Parent mission cannot report done while child worker(s) are still running: "
+                        + ", ".join(active_children)
+                    )
+                    state, detail = MissionState.FAILED, rec.error
             rec.state, rec.updated_at = state, time.time()
-        self._persist(rec)
         st = "done" if state == MissionState.DONE else ("error" if state == MissionState.FAILED else "working")
         _emit(bus, "mission", state.value, detail or rec.goal, pct=pct, status=st, meta={"mission_id": rec.id})
 
