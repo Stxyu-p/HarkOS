@@ -222,3 +222,32 @@ def test_cancelling_parent_propagates_to_children_but_does_not_claim_stopped_ear
     parent_release.set()
     assert runner.wait(child_id, timeout=3).state == MissionState.CANCELLED
     assert runner.wait(parent_id, timeout=3).state == MissionState.CANCELLED
+
+
+def test_parent_cannot_report_done_while_child_worker_is_still_active(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    child_entered, child_release = threading.Event(), threading.Event()
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-parent-settlement"),
+        brain=_child_brain(child_entered, child_release),
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+
+    parent_release.set()
+    parent = runner.wait(parent_id, timeout=3)
+    assert parent is not None
+    assert parent.state == MissionState.FAILED
+    assert "child worker" in parent.error.lower()
+
+    child_release.set()
+    assert runner.wait(child_id, timeout=3).state == MissionState.DONE
