@@ -2281,7 +2281,9 @@ def _resolve_browser_provider(web_mod: Any, action: str) -> tuple[Any, Optional[
             if live_bsk is not None:
                 return live_bsk, None, False
             if action == "open":
-                # Explicit navigation may establish a new Playwright context after BSK disappears.
+                # Drop the old BSK session and refs before establishing a new Playwright context.
+                from hark.tools.bsk_driver import BSK_DRIVER
+                BSK_DRIVER.invalidate_local_context()
                 setattr(session, _BROWSER_PROVIDER_ATTR, "playwright")
                 return None, None, True
             return None, {
