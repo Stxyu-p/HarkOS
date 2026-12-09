@@ -58,8 +58,13 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
     runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
     parent_tools_seen: list[set[str]] = []
     child_tools_seen: list[set[str]] = []
+    child_schemas_seen: list[list[dict[str, Any]]] = []
     parent_turn = {"count": 0}
+    parent_id_holder: list[str] = []
+    child_id_holder: list[str] = []
+    child_id_ready = threading.Event()
     generic_calls: list[tuple[str, dict[str, Any]]] = []
+    artifact_bytes = b"Source evidence captured by the child worker."
 
     def brain(messages, system="", tools=None):
         goal = str(messages[0].get("content") or "")
@@ -85,6 +90,8 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
                 }
             child_id = _last_tool_output(messages, "delegate_start")["child_mission_id"]
             if turn == 2:
+                child_id_holder.append(child_id)
+                child_id_ready.set()
                 return {
                     "text": "Wait for the researcher.",
                     "tool_calls": [{
@@ -98,11 +105,25 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
                     "text": "Read the child result.",
                     "tool_calls": [{
                         "name": "delegate_read_result",
-                        "id": "call-read",
+                        "id": "call-read-metadata",
                         "args": {"child_mission_id": child_id},
                     }],
                 }
             if turn == 4:
+                metadata = _last_tool_output(messages, "delegate_read_result")
+                artifact_id = metadata["artifacts"][0]["artifact_id"]
+                return {
+                    "text": "Inspect the evidence artifact.",
+                    "tool_calls": [{
+                        "name": "delegate_read_result",
+                        "id": "call-read-content",
+                        "args": {"child_mission_id": child_id, "artifact_id": artifact_id},
+                    }],
+                }
+            if turn == 5:
+                evidence = _last_tool_output(messages, "delegate_read_result")
+                assert evidence["artifact_content"] == artifact_bytes.decode("utf-8")
+                assert evidence["artifact_content_untrusted"] is True
                 return {
                     "text": "Accept the reviewed result.",
                     "tool_calls": [{
@@ -119,6 +140,15 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
             return {"text": "Child result reviewed and accepted.", "tool_calls": []}
 
         child_tools_seen.append(names)
+        child_schemas_seen.append(list(tools or []))
+        assert child_id_ready.wait(timeout=5)
+        runner.attach_child_artifact(
+            parent_id_holder[0],
+            child_id_holder[0],
+            artifact_bytes,
+            filename="source-evidence.txt",
+            media_type="text/plain",
+        )
         return {"text": "Compared the primary sources and recorded the findings.", "tool_calls": []}
 
     def tool_executor(name, args, **kwargs):
@@ -132,6 +162,7 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
         tools=_base_tools(),
         max_steps=8,
     )
+    parent_id_holder.append(parent_id)
     parent = runner.wait(parent_id, timeout=8)
     assert parent is not None and parent.state == MissionState.DONE
 
@@ -149,12 +180,19 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
     assert child_tools_seen
     assert not any(name.startswith("delegate_") for name in child_tools_seen[0])
     assert "shell" not in child_tools_seen[0]
-    file_schema = next(
+    child_files = next(
+        item["function"]["parameters"]
+        for item in child_schemas_seen[0]
+        if item["function"]["name"] == "files"
+    )
+    assert child_files["properties"]["action"]["enum"] == ["list", "find", "read", "grep"]
+    source_files = next(
         item["function"]["parameters"]
         for item in _base_tools()
         if item["function"]["name"] == "files"
     )
-    assert "write" in file_schema["properties"]["action"]["enum"]  # source schema untouched
+    assert "write" in source_files["properties"]["action"]["enum"]  # source schema untouched
+    assert parent.steps and any(step.get("tool") == "delegate_accept" for step in parent.steps)
     assert not any(name.startswith("delegate_") for name, _ in generic_calls)
 
     receipt = runner.get_child_acceptance(parent_id, child_id)
@@ -287,6 +325,7 @@ def test_hermes_bridge_brain_does_not_receive_unsupported_delegation_tools(tmp_p
         max_steps=1,
     )
     mission = runner.wait(mission_id, timeout=4)
-    assert mission is not None
+    assert mission is not None and mission.state == MissionState.FAILED
+    assert "Hermes Bridge" in mission.error
     assert brain.tools_seen
     assert not any(name.startswith("delegate_") for name in brain.tools_seen[0])
