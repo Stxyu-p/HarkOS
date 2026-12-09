@@ -12,3 +12,6 @@ bench/out/
 bench/.pcm_cache/
 .superpowers/
 .preview/
+
+# Local docs — intentionally not tracked (removed 2026-12-09)
+docs/
