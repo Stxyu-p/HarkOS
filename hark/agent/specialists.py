@@ -6,6 +6,7 @@ memory stores, approval systems, or authority boundaries.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from types import MappingProxyType
 from typing import Optional
 
@@ -112,7 +113,7 @@ _PROFILES = (
             "and never claim a test passed unless it ran."
         ),
         trigger_terms=(
-            "test", "testing", "verify", "verification", "regression", "ci",
+            "test", "testing", "verify", "verification", "regression", "continuous integration", "pipeline",
             "ทดสอบ", "พิสูจน์", "ตรวจผล", "ยืนยันผล",
         ),
         allowed_tools=frozenset({
@@ -196,8 +197,16 @@ def route_agent(goal: str, requested_id: Optional[str] = None) -> AgentSpec:
         return profile
 
     normalized = str(goal or "").casefold()
+
+    def matches(term: str) -> bool:
+        candidate = term.casefold()
+        if any(ord(char) > 127 for char in candidate):
+            return candidate in normalized
+        pattern = r"(?<![a-z0-9_])" + re.escape(candidate) + r"(?![a-z0-9_])"
+        return re.search(pattern, normalized) is not None
+
     scored = [
-        (sum(1 for term in profile.trigger_terms if term.casefold() in normalized), profile)
+        (sum(1 for term in profile.trigger_terms if matches(term)), profile)
         for profile in _PROFILES
         if profile.id != "generalist"
     ]
