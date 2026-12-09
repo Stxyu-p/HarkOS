@@ -1208,138 +1208,29 @@ def _emit_progress(kind: str, step: str, detail: str = "", pct: Optional[float] 
             pass
 
 
-def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Universal web Q&A: search the web via Gemini Grounding OR read and answer about a specific URL."""
-    query = str(args.get("query") or "").strip()[:500]
-    raw_url = str(args.get("url") or "").strip()
-    if not query and not raw_url:
-        return {"error": "query or url is required"}
-    core = _core()
-    pool_mod = core._pool()
-    fallback_key, _ = core.resolve_api_key()
-    system = (
-        "Answer accurately in 2-4 concise spoken sentences in the same language as the user. "
-        "No markdown, no bullet symbols, no raw URLs."
-    )
+# ── Web search / ask_web cluster lives in hark.tools.web_search (pure code motion) ──
+# Facade wrapper forwards through live hark_tools globals at call time, so tests
+# monkeypatching _core, _fetch_url_text, _search_snippets, _validate_http_url, or
+# _emit_progress still reach the real consumer (see tests/test_pool.py,
+# tests/test_v3_agent.py, tests/test_v3_api.py). _emit_progress stays here because
+# the v3 tool families below also emit through it.
+from hark.tools import web_search as _web_search_mod  # noqa: E402
 
-    if raw_url:
-        _emit_progress("web", "🔍 กำลังค้นหา...", raw_url, pct=20)
-        try:
-            url = _validate_http_url(raw_url)
-            title, page_text = _fetch_url_text(url)
-        except Exception as exc:
-            _emit_progress("web", "❌ ดึงหน้าเว็บไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
-            return {"error": f"Could not fetch URL: {exc}"}
-        _emit_progress("web", "📄 กำลังสรุป...", title or url, pct=65)
-        prompt = f"Page title: {title}\nQuestion: {query or 'Summarise the main points of this page.'}\n\nContent:\n{page_text[:10000]}"
-        try:
-            out = pool_mod.generate_text(
-                prompt,
-                models=pool_mod.FAST_TEXT_LADDER,
-                google_search=False,
-                system=system,
-                max_tokens=360,
-                timeout=15,
-                fallback_key=fallback_key or "",
-            )
-        except Exception as exc:
-            _emit_progress("web", "❌ สรุปหน้าเว็บไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
-            return {"error": f"Page summary failed: {exc}"}
-        if not out.get("text"):
-            return {"error": "No answer came back from page summary."}
-        _emit_progress("web", "✅ ได้ข้อมูลแล้ว", title or url, pct=100, status="done")
-        return {"answer": out["text"], "sources": [title or url], "model": out.get("model") or ""}
-
-    _emit_progress("web", "🔍 กำลังค้นหา...", query, pct=20)
-    grounded = None
-    grounded_error = ""
-    pool_inst = getattr(pool_mod, "POOL", None)
-    grounding_cooling = bool(
-        pool_inst is not None and callable(getattr(pool_inst, "is_grounding_cooling", None))
-        and pool_inst.is_grounding_cooling()
-    )
-    if not grounding_cooling:
-        try:
-            grounded = pool_mod.generate_text(
-                query,
-                models=pool_mod.SEARCH_LADDER,
-                google_search=True,
-                system=system,
-                max_tokens=320,
-                timeout=15,
-                fallback_key=fallback_key or "",
-            )
-        except Exception as exc:
-            grounded_error = str(exc)
-    else:
-        grounded_error = "Search grounding cooling down"
-    if grounded and grounded.get("text"):
-        _emit_progress("web", "📄 กำลังสรุป...", query, pct=75)
-        _emit_progress("web", "✅ ได้ข้อมูลแล้ว", query, pct=100, status="done")
-        return {
-            "answer": grounded["text"],
-            "sources": grounded.get("sources") or [],
-            "model": grounded.get("model") or "",
-        }
-
-    # Grounding is unavailable or cooling down, so search snippets directly and summarise.
-    try:
-        hits = _search_snippets(query)
-    except Exception as exc:
-        _emit_progress("web", "❌ ค้นหาไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
-        details = [f"search fallback: {str(exc)[:240]}"]
-        if grounded_error:
-            details.append(f"grounding: {grounded_error[:240]}")
-        return {"error": "Web lookup failed (" + "; ".join(details) + ")."}
-    if not hits:
-        _emit_progress("web", "❌ ไม่พบข้อมูล", query, pct=100, status="error")
-        return {"error": f"Web lookup failed: {grounded_error or 'no results'}"}
-    _emit_progress("web", "📄 กำลังสรุป...", f"{len(hits)} แหล่งข้อมูล", pct=65)
-    listing = "\n".join(f"- {h['title']}: {h['snippet']} ({h['url']})" for h in hits)
-    try:
-        out = pool_mod.generate_text(
-            f"Search results:\n{listing}\n\nQuestion: {query}",
-            models=pool_mod.FAST_TEXT_LADDER,
-            google_search=False,
-            system=system,
-            max_tokens=320,
-            timeout=20,
-            fallback_key=fallback_key or "",
-        )
-    except Exception as exc:
-        _emit_progress("web", "❌ สรุปข้อมูลไม่สำเร็จ", str(exc)[:120], pct=100, status="error")
-        return {"error": f"Web lookup failed: {exc}"}
-    if not out.get("text"):
-        return {"error": "No answer came back from web lookup."}
-    _emit_progress("web", "✅ ได้ข้อมูลแล้ว", query, pct=100, status="done")
-    return {"answer": out["text"], "sources": [h["url"] for h in hits[:3]],
-            "model": out.get("model") or "", "via": "search"}
+_plain = _web_search_mod._plain
 
 
 def _search_snippets(query: str, limit: int = 6) -> list[dict[str, str]]:
-    """DuckDuckGo lite results as title/url/snippet, for when Gemini grounding is unavailable."""
-    q = urllib.parse.quote(str(query or "")[:300])
-    req = urllib.request.Request(f"https://lite.duckduckgo.com/lite/?q={q}",
-                                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        body = resp.read(_READER_MAX_BYTES).decode("utf-8", "replace")
-    links = re.findall(r"<a[^>]*href=\"([^\"]+)\"[^>]*class='result-link'[^>]*>(.*?)</a>", body, re.S)
-    snips = re.findall(r"class='result-snippet'[^>]*>(.*?)</td>", body, re.S)
-    hits: list[dict[str, str]] = []
-    for (href, title), snippet in zip(links, snips):
-        redirect = re.search(r"uddg=([^&]+)", href)
-        hits.append({
-            "title": _plain(title),
-            "url": urllib.parse.unquote(redirect.group(1)) if redirect else href,
-            "snippet": _plain(snippet)[:400],
-        })
-        if len(hits) >= limit:
-            break
-    return [h for h in hits if h["snippet"]]
+    return _web_search_mod._search_snippets(query, limit, reader_max_bytes=_READER_MAX_BYTES)
 
 
-def _plain(fragment: str) -> str:
-    return _html.unescape(re.sub(r"<[^>]+>", " ", fragment or "")).strip()
+def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Universal web Q&A: search the web via Gemini Grounding OR read and answer about a specific URL."""
+    return _web_search_mod.ask_web(
+        args, _context, core_resolver=_core, emit_progress_fn=_emit_progress,
+        validate_http_url_fn=_validate_http_url, fetch_url_text_fn=_fetch_url_text,
+        search_snippets_fn=_search_snippets)
+
+
 
 
 # ── Desktop apps & direct music playback ────────────────────────────────────────────────────────
