@@ -1126,6 +1126,19 @@ class MissionRunner:
             raise ValueError("child result has already been reviewed")
 
         with parent._state_lock:
+            # Re-check under the parent lock so concurrent review calls cannot
+            # create conflicting terminal receipts for the same child.
+            for payload in parent.child_acceptances:
+                if str(payload.get("child_mission_id") or "") == child_id:
+                    existing = TaskAcceptance.from_dict(payload)
+                    same_decision = (
+                        existing.decision == (TaskDecision.ACCEPTED if accepted else TaskDecision.REJECTED)
+                        and existing.note == normalized_note
+                        and existing.criteria_met == criteria
+                    )
+                    if same_decision:
+                        return existing
+                    raise ValueError("child result has already been reviewed")
             if parent._done_ev.is_set() or parent.state in TERMINAL_STATES or parent._cancel_flag:
                 raise ValueError("child results can only be reviewed by an active parent mission")
             result = self.collect_child_result(parent_id, child_id)
