@@ -1105,6 +1105,9 @@ class MissionRunner:
         while not rec._resume_ev.wait(timeout=0.1):
             if rec._cancel_flag:
                 break
+            if self._deadline_expired(rec):
+                rec._resume_decision = {"approved": False, "timed_out": True}
+                break
             if approval_queue is not None and aid:
                 getter = getattr(approval_queue, "get", None)
                 if callable(getter):
@@ -1129,6 +1132,9 @@ class MissionRunner:
         self._set_state(rec, MissionState.EXECUTING, bus, f"Resumed ({dec.get('approved')})", pct=pct)
         if dec.get("expired"):
             return {"error": f"Approval expired for {t_name}", "approval_expired": True}, f"Approval expired for {t_name}", []
+        if dec.get("timed_out"):
+            message = f"Child mission timed out after {rec.timeout_seconds} second(s) while awaiting approval."
+            return {"timed_out": True, "error": message}, message, []
         if not dec.get("approved"):
             return {"rejected": True, "note": dec.get("note") or "User denied approval"}, "", []
         pre = [rec.snapshot.capture_pre_state(p) for p in _candidate_paths(t_args)]
@@ -1154,6 +1160,8 @@ class MissionRunner:
         try:
             if rec._cancel_flag:
                 return
+            if self._deadline_expired(rec):
+                return self._mark_timed_out(rec, bus, "before planning")
             self._set_state(rec, MissionState.PLANNING, bus, f"Planning: {rec.goal}", pct=5)
             sys_prompt = (
                 "You are hark MissionRunner executing a multi-step autonomous mission. "
@@ -1176,14 +1184,22 @@ class MissionRunner:
                         sys_prompt += f"\n\n[PLAYBOOK]\n{rec.playbook}"
                 except Exception:
                     pass
+            if self._deadline_expired(rec):
+                return self._mark_timed_out(rec, bus, "skill loading")
             messages: list[dict[str, Any]] = [{"role": "user", "content": rec.goal}]
             last_fail_tool, fail_streak = "", 0
             self._set_state(rec, MissionState.EXECUTING, bus, "Executing mission steps", pct=15)
             for step_idx in range(1, max_steps + 1):
                 if rec._cancel_flag:
                     return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled by user")
+                if self._deadline_expired(rec):
+                    return self._mark_timed_out(rec, bus, "between execution steps")
                 if rec.state == MissionState.PAUSED_HUMAN:
-                    rec._resume_ev.wait()
+                    while not rec._resume_ev.wait(timeout=0.1):
+                        if rec._cancel_flag:
+                            return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled while paused")
+                        if self._deadline_expired(rec):
+                            return self._mark_timed_out(rec, bus, "while paused for human input")
                     if rec._cancel_flag:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled while paused")
                     rec.pending_approval = None
@@ -1195,6 +1211,8 @@ class MissionRunner:
                 reply = _call_brain(brain, messages, sys_prompt, tools=tools)
                 if rec._cancel_flag:
                     return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
+                if self._deadline_expired(rec):
+                    return self._mark_timed_out(rec, bus, "during BrainClient execution")
                 text, tool_calls = str(reply.get("text") or "").strip(), list(reply.get("tool_calls") or [])
                 if not tool_calls:
                     self._set_state(rec, MissionState.VERIFYING, bus, "Verifying result", pct=90)
@@ -1202,6 +1220,8 @@ class MissionRunner:
                         ok, note = verifier(rec)
                         if rec._cancel_flag:
                             return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
+                        if self._deadline_expired(rec):
+                            return self._mark_timed_out(rec, bus, "during independent verification")
                         if not ok:
                             rec.error = note or "Verification failed"
                             return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
@@ -1224,6 +1244,8 @@ class MissionRunner:
                 for call_idx, tc in enumerate(tool_calls, start=1):
                     if rec._cancel_flag:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
+                    if self._deadline_expired(rec):
+                        return self._mark_timed_out(rec, bus, "before tool dispatch")
                     t_name, t_args = str(tc.get("name") or tc.get("tool") or "").strip(), dict(tc.get("args") or tc.get("arguments") or {})
                     tool_allowed = allowed_tools is None or t_name in allowed_tools
                     action_scope = (allowed_tool_actions or {}).get(t_name)
@@ -1298,8 +1320,12 @@ class MissionRunner:
                         )
                         pre = approved_pre or pre
                         if invocation.get("state") == "needs_approval":
-                            # Rejected, expired, or cancelled before the approved dispatch.
+                            # Rejected, expired, timed out, or cancelled before approved dispatch.
                             self._set_tool_invocation_state(rec, invocation, "not_executed", output=out)
+                        if isinstance(out, dict) and out.get("timed_out"):
+                            for ps in pre:
+                                rec.snapshot.commit_if_changed(ps)
+                            return self._mark_timed_out(rec, bus, "while awaiting approval")
                         if isinstance(out, dict) and out.get("approval_expired"):
                             for ps in pre:
                                 rec.snapshot.commit_if_changed(ps)
@@ -1353,6 +1379,8 @@ class MissionRunner:
                     self._persist(rec)
                     tool_content = json.dumps(out, ensure_ascii=False, default=str) if isinstance(out, (dict, list)) else str(out)
                     messages.append({"role": "tool", "name": t_name, "content": tool_content})
+                    if self._deadline_expired(rec):
+                        return self._mark_timed_out(rec, bus, "during tool execution")
                     if fail_streak >= self._strike_limit:
                         rec.error = f"3-strike stuck guard triggered on '{t_name}': {err_msg}"
                         return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
