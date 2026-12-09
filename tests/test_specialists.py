@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from hark.agent import MissionRunner, MissionState
-from hark.agent.specialists import get_agent, list_agents, route_agent
+from hark.agent.specialists import get_agent, list_agents, route_agent, restrict_tool_parameters
 
 
 def test_specialist_registry_has_unique_stable_ids_and_public_contracts():
@@ -50,6 +50,23 @@ def test_explicit_agent_selection_overrides_automatic_routing():
 def test_unknown_explicit_agent_is_rejected():
     with pytest.raises(ValueError, match="Unknown specialist"):
         route_agent("Build something", requested_id="does-not-exist")
+
+
+
+def test_tool_schema_action_filter_is_narrow_and_does_not_mutate_registry_schema():
+    original = {
+        "type": "OBJECT",
+        "properties": {
+            "action": {"type": "STRING", "enum": ["list", "read", "write", "undo"]},
+            "path": {"type": "STRING"},
+        },
+    }
+
+    filtered = restrict_tool_parameters(original, frozenset({"list", "read"}))
+
+    assert filtered["properties"]["action"]["enum"] == ["list", "read"]
+    assert original["properties"]["action"]["enum"] == ["list", "read", "write", "undo"]
+
 
 
 def test_read_only_specialists_receive_only_read_file_actions():
