@@ -26,6 +26,12 @@ from typing import Any, Callable, Optional
 
 from hark_paths import resolve_user_paths
 
+from .artifacts import (
+    MAX_ARTIFACT_BYTES_PER_CHILD,
+    MAX_ARTIFACTS_PER_CHILD,
+    ArtifactRef,
+    ArtifactStore,
+)
 from .delegation import (
     MAX_CHILD_TASKS_PER_PARENT,
     MAX_CHILD_TIMEOUT_SECONDS,
@@ -352,6 +358,7 @@ class MissionRecord:
     child_mission_ids: list[str] = field(default_factory=list)
     task_contract: Optional[dict[str, Any]] = None
     child_acceptances: list[dict[str, Any]] = field(default_factory=list)
+    artifacts: list[dict[str, Any]] = field(default_factory=list)
     allowed_tools: Optional[tuple[str, ...]] = None
     allowed_tool_actions: tuple[tuple[str, tuple[str, ...]], ...] = ()
     _child_slot_acquired: bool = field(default=False, repr=False)
@@ -368,6 +375,7 @@ class MissionRecord:
                 "child_mission_ids": list(self.child_mission_ids),
                 "task_contract": dict(self.task_contract) if self.task_contract is not None else None,
                 "child_acceptances": [dict(item) for item in self.child_acceptances],
+                "artifacts": [dict(item) for item in self.artifacts],
                 "allowed_tools": list(self.allowed_tools) if self.allowed_tools is not None else None,
                 "allowed_tool_actions": {
                     tool: list(actions) for tool, actions in self.allowed_tool_actions
@@ -512,6 +520,7 @@ class MissionJournal:
             "child_mission_ids": list(rec.child_mission_ids),
             "task_contract": dict(rec.task_contract) if rec.task_contract is not None else None,
             "child_acceptances": [dict(item) for item in rec.child_acceptances],
+            "artifacts": [dict(item) for item in rec.artifacts],
             "allowed_tools": list(rec.allowed_tools) if rec.allowed_tools is not None else None,
             "allowed_tool_actions": {
                 tool: list(actions) for tool, actions in rec.allowed_tool_actions
@@ -594,12 +603,22 @@ class MissionRunner:
         restore_on_init: bool = True,
         incident_callback: Optional[Callable[[str, str, dict[str, Any], dict[str, Any]], Any]] = None,
         max_child_concurrency: int = 2,
+        artifact_root: Optional[Path] = None,
     ) -> None:
         if isinstance(max_child_concurrency, bool) or not isinstance(max_child_concurrency, int):
             raise ValueError("max_child_concurrency must be an integer between 1 and 8")
         if not 1 <= max_child_concurrency <= 8:
             raise ValueError("max_child_concurrency must be an integer between 1 and 8")
         self._snapshot_root = Path(snapshot_root) if snapshot_root is not None else None
+        resolved_artifact_root = (
+            Path(artifact_root) if artifact_root is not None
+            else (
+                self._snapshot_root.parent / "artifacts"
+                if self._snapshot_root is not None
+                else _default_hark_home() / "artifacts"
+            )
+        )
+        self._artifact_store = ArtifactStore(base_dir=resolved_artifact_root)
         self._strike_limit = max(2, int(strike_limit))
         self._incident_callback = incident_callback
         self._child_slots = threading.BoundedSemaphore(max_child_concurrency)
@@ -752,6 +771,10 @@ class MissionRunner:
                 ),
                 child_acceptances=[
                     dict(item) for item in (payload.get("child_acceptances") or [])
+                    if isinstance(item, dict)
+                ],
+                artifacts=[
+                    dict(item) for item in (payload.get("artifacts") or [])
                     if isinstance(item, dict)
                 ],
                 allowed_tools=(
@@ -1024,6 +1047,124 @@ class MissionRunner:
                     self.cancel(child_id)
                 raise
 
+    def attach_child_artifact(
+        self,
+        parent_mission_id: str,
+        child_mission_id: str,
+        data: bytes,
+        *,
+        filename: str,
+        media_type: str,
+    ) -> ArtifactRef:
+        """Attach bounded bytes to an active direct child; owner IDs are runner-derived."""
+        parent_id = str(parent_mission_id or "").strip()
+        child_id = str(child_mission_id or "").strip()
+        parent = self.get_mission(parent_id)
+        child = self.get_mission(child_id)
+        if parent is None:
+            raise ValueError(f"Unknown parent mission '{parent_id}'")
+        if (
+            child is None or child.parent_mission_id != parent_id
+            or child_id not in parent.child_mission_ids or not child.task_contract
+        ):
+            raise ValueError("mission is not a direct child of this parent")
+        contract = TaskContract.from_dict(child.task_contract)
+        if contract.parent_mission_id != parent_id or contract.task_id != child.task_id:
+            raise ValueError("persisted child task contract does not match mission lineage")
+        with parent._state_lock:
+            if parent._done_ev.is_set() or parent.state in TERMINAL_STATES or parent._cancel_flag:
+                raise RuntimeError("artifact attachment requires an active parent mission")
+            with child._state_lock:
+                if child._done_ev.is_set() or child.state in TERMINAL_STATES or child._cancel_flag:
+                    raise RuntimeError("artifact attachment requires an active child worker")
+                refs = tuple(ArtifactRef.from_dict(item) for item in child.artifacts)
+                if len(refs) >= MAX_ARTIFACTS_PER_CHILD:
+                    raise ValueError(f"child artifact count exceeds {MAX_ARTIFACTS_PER_CHILD}")
+                if sum(ref.size_bytes for ref in refs) + (
+                    len(data) if isinstance(data, bytes) else 0
+                ) > MAX_ARTIFACT_BYTES_PER_CHILD:
+                    raise ValueError(
+                        f"child artifacts exceed {MAX_ARTIFACT_BYTES_PER_CHILD}-byte total limit"
+                    )
+                ref = self._artifact_store.put(
+                    data,
+                    parent_mission_id=parent_id,
+                    task_id=contract.task_id,
+                    child_mission_id=child_id,
+                    filename=filename,
+                    media_type=media_type,
+                )
+                child.artifacts.append(ref.to_dict())
+                child.updated_at = time.time()
+                self._persist(child)
+                return ref
+
+    def list_child_artifacts(
+        self,
+        parent_mission_id: str,
+        child_mission_id: str,
+    ) -> tuple[ArtifactRef, ...]:
+        """List and integrity-check only artifacts belonging to one direct child."""
+        parent_id = str(parent_mission_id or "").strip()
+        child_id = str(child_mission_id or "").strip()
+        parent = self.get_mission(parent_id)
+        child = self.get_mission(child_id)
+        if parent is None:
+            raise ValueError(f"Unknown parent mission '{parent_id}'")
+        if child is None or child.parent_mission_id != parent_id or child_id not in parent.child_mission_ids:
+            raise ValueError("mission is not a direct child of this parent")
+        if not child.task_contract:
+            raise ValueError("child task contract is missing from the mission journal")
+        contract = TaskContract.from_dict(child.task_contract)
+        refs: list[ArtifactRef] = []
+        seen: set[str] = set()
+        total = 0
+        if len(child.artifacts) > MAX_ARTIFACTS_PER_CHILD:
+            raise ValueError("child artifact count exceeds the configured limit")
+        for payload in child.artifacts:
+            ref = ArtifactRef.from_dict(payload)
+            if (
+                ref.parent_mission_id != parent_id
+                or ref.task_id != contract.task_id
+                or ref.child_mission_id != child_id
+            ):
+                raise ValueError("artifact owner identity does not match the child mission lineage")
+            if ref.artifact_id in seen:
+                raise ValueError("duplicate child artifact reference")
+            seen.add(ref.artifact_id)
+            total += ref.size_bytes
+            if total > MAX_ARTIFACT_BYTES_PER_CHILD:
+                raise ValueError("child artifacts exceed the configured total byte limit")
+            self._artifact_store.read(
+                ref,
+                parent_mission_id=parent_id,
+                task_id=contract.task_id,
+                child_mission_id=child_id,
+            )
+            refs.append(ref)
+        return tuple(refs)
+
+    def read_child_artifact(
+        self,
+        parent_mission_id: str,
+        child_mission_id: str,
+        artifact_id: str,
+    ) -> bytes:
+        """Read one explicitly referenced artifact after rechecking child ownership and integrity."""
+        artifact_key = str(artifact_id or "").strip()
+        if not artifact_key:
+            raise ValueError("artifact ID is required")
+        refs = self.list_child_artifacts(parent_mission_id, child_mission_id)
+        for ref in refs:
+            if ref.artifact_id == artifact_key:
+                return self._artifact_store.read(
+                    ref,
+                    parent_mission_id=ref.parent_mission_id,
+                    task_id=ref.task_id,
+                    child_mission_id=ref.child_mission_id,
+                )
+        raise ValueError("artifact reference does not belong to this direct child")
+
     def collect_child_result(
         self,
         parent_mission_id: str,
@@ -1071,12 +1212,13 @@ class MissionRunner:
             raise ValueError("completed child mission has no result summary to collect")
         if not summary:
             summary = f"Child mission ended with status '{result_status.value}'."
+        artifact_refs = self.list_child_artifacts(parent_id, child_id)
         result = TaskResult(
             task_id=contract.task_id,
             agent_id=contract.agent_id,
             status=result_status,
             summary=summary,
-            artifact_refs=(),
+            artifact_refs=tuple(ref.artifact_id for ref in artifact_refs),
             child_mission_id=child_id,
         )
         return validate_task_result(contract, result, child_mission_id=child_id)
@@ -1166,13 +1308,22 @@ class MissionRunner:
             elif criteria:
                 raise ValueError("rejected results cannot mark acceptance criteria as met")
 
+            artifact_proofs = [
+                {
+                    "artifact_id": ref.artifact_id,
+                    "sha256": ref.sha256,
+                    "size_bytes": ref.size_bytes,
+                    "media_type": ref.media_type,
+                }
+                for ref in self.list_child_artifacts(parent_id, child_id)
+            ]
             digest = _canonical_digest({
                 "task_id": result.task_id,
                 "child_mission_id": result.child_mission_id,
                 "agent_id": result.agent_id,
                 "status": result.status.value,
                 "summary": result.summary,
-                "artifact_refs": list(result.artifact_refs),
+                "artifacts": artifact_proofs,
             })
             receipt = TaskAcceptance(
                 parent_mission_id=parent_id,
