@@ -172,11 +172,11 @@ def test_voice_uses_three_tier_hands_free_autonomy(home, core):
 
 
 def test_agent_is_named_after_the_profile(home, core):
-    assert core.agent_name() == "Hark"
+    assert core.agent_name() == "HarkOS"
     (core._home() / "profile.yaml").write_text("description: marketing\ndisplay_name: 'Reach'\n", encoding="utf-8")
     assert core.agent_name() == "Reach"
     (core._home() / "profile.yaml").write_text("ui_meta:\n  hermes-bots:\n    title: Soren\n", encoding="utf-8")
-    assert core.agent_name() == "Hark", "the legacy hermes-bots title is no longer read"
+    assert core.agent_name() == "HarkOS", "the legacy hermes-bots title is no longer read"
     (core._home() / "profile.yaml").write_text("display_name: Reach\n", encoding="utf-8")
     settings = core.load_settings()
     text = core.build_system_instruction(settings, persona="concise", context={})

@@ -18,7 +18,7 @@ def test_default_persona_is_concise_and_no_hermes_persona_exists(core):
     assert "thread_control" not in core.WRITABLE
     assert "job_history" not in core.WRITABLE
     assert "job_history" not in core.DEFAULT_SETTINGS
-    assert core.agent_name() == "Hark"
+    assert core.agent_name() == "HarkOS"
 
 
 def test_recorded_hermes_values_degrade_to_safe_defaults(home, core):

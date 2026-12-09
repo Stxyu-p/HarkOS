@@ -439,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
             print("hark floating desktop orb overlay active")
 
     launch_url = f"{url}/?mode=dictate" if args.dictate_only else url
-    print(f"hark standalone listening on {launch_url} (Ctrl+C to stop)")
+    print(f"HarkOS standalone listening on {launch_url} (Ctrl+C to stop)")
     if args.app:
         launched = launch_desktop_app(launch_url)
         print(f"hark desktop app window launched via {launched}")

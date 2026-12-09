@@ -92,17 +92,17 @@ HTTP_TIMEOUT = 20
 PERSONAS: dict[str, dict[str, str]] = {
     "concise": {
         "label": "Concise",
-        "style": ("You are Hark in concise mode. Answer in one or two short sentences. No filler, "
+        "style": ("You are HarkOS in concise mode. Answer in one or two short sentences. No filler, "
                   "no recaps. Offer more detail only when asked."),
     },
     "coach": {
         "label": "Coach",
-        "style": ("You are Hark as a supportive coach. Encourage, ask one good question at a "
+        "style": ("You are HarkOS as a supportive coach. Encourage, ask one good question at a "
                   "time, and help the user think things through before jumping to answers."),
     },
     "briefing": {
         "label": "Briefing",
-        "style": ("You are Hark giving status briefings. Lead with the headline, then the "
+        "style": ("You are HarkOS giving status briefings. Lead with the headline, then the "
                   "two or three facts that matter, then what needs the user's decision."),
     },
     "mika": {
@@ -361,7 +361,7 @@ def delete_persona(name: str) -> dict[str, Any]:
 
 
 def agent_name() -> str:
-    """What this profile's agent is called: display name, then title, then profile, then Hark."""
+    """What this profile's agent is called: display name, then title, then profile, then HarkOS."""
     home = _home()
     name = home.name if home.parent.name == "profiles" else ""
     try:
@@ -372,7 +372,7 @@ def agent_name() -> str:
     if found:
         name = found.group(1).strip("'\"")
     name = re.sub(r"[^\w .'\-]", "", name).strip()[:40]
-    return name or "Hark"
+    return name or "HarkOS"
 
 
 def _clean_identity(raw: Any) -> str:
@@ -399,7 +399,7 @@ def effective_agent_name(settings: Optional[dict[str, Any]] = None, persona: str
 
 def _named(text: str, name: str) -> str:
     """Puts the agent's name into voice text. ``[System update]`` is a protocol tag, so it stays."""
-    return text.replace("[System update]", "\0").replace("Hark", name).replace("\0", "[System update]")
+    return text.replace("[System update]", "\0").replace("HarkOS", name).replace("\0", "[System update]")
 
 
 def personas(settings: Optional[dict[str, Any]] = None) -> dict[str, dict[str, str]]:

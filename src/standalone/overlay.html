@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>hark · Broadcast Overlay</title>
+  <title>HarkOS · Broadcast Overlay</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     :root {
@@ -224,7 +224,7 @@
       <div class="sub-pill is-idle" id="overlaySub" aria-live="polite">
         <div class="sub-pill__meta">
           <span class="sub-pill__dot is-idle" id="subDot"></span>
-          <span id="subSpeaker">hark</span>
+          <span id="subSpeaker">HarkOS</span>
         </div>
         <div class="sub-pill__text" id="subText"></div>
       </div>
@@ -275,10 +275,10 @@
         working: false,
         input: 0,
         output: 0,
-        agentName: 'hark',
+        agentName: 'HarkOS',
         lastActivityAt: 0,
         subtitle: '',
-        speaker: 'hark',
+        speaker: 'HarkOS',
         cards: []
       }
 
@@ -307,7 +307,7 @@
       function setSubtitle(speaker, text) {
         const clean = String(text || '').trim()
         if (!clean) return
-        state.speaker = String(speaker || state.agentName || 'hark')
+        state.speaker = String(speaker || state.agentName || 'HarkOS')
         state.subtitle = clean
         subSpeaker.textContent = state.speaker
         subText.textContent = clean
