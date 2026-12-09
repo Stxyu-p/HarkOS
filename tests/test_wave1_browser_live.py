@@ -858,3 +858,50 @@ def test_a_bsk_click_that_fails_ambiguously_is_not_safe_to_retry():
     assert res.get("outcome") == "unknown", res
     assert res.get("retry_safe") is False
     assert "do not repeat" in (res.get("recovery_hint") or "").lower()
+
+def test_browser_provider_stays_pinned_to_bsk_when_bridge_disappears(monkeypatch):
+    """A BSK session must not silently fall back to Playwright and reuse its refs."""
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class FakeBsk:
+        def snapshot(self, limit=60):
+            return {"status": "snapshot", "driver": "bsk", "count": 1}
+
+    session = BrowserSession()
+    monkeypatch.setattr(web, "SESSION", session)
+    available = iter([FakeBsk(), None])
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: next(available))
+    playwright_calls = []
+    monkeypatch.setattr(session, "read", lambda limit=4000: playwright_calls.append("read") or {"status": "ok"})
+
+    first = hark_tools.v3_browser({"action": "snapshot"})
+    second = hark_tools.v3_browser({"action": "read"})
+
+    assert first["driver"] == "bsk"
+    assert "error" in second
+    assert second.get("code") == "browser_provider_unavailable"
+    assert playwright_calls == []
+
+
+def test_browser_provider_stays_pinned_to_playwright_when_bsk_appears(monkeypatch):
+    """A later BSK availability change must not move an existing Playwright context."""
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class FakeBsk:
+        def read(self, limit=4000):
+            raise AssertionError("provider switched to BSK mid-session")
+
+    session = BrowserSession()
+    monkeypatch.setattr(web, "SESSION", session)
+    available = iter([None, FakeBsk()])
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: next(available))
+    monkeypatch.setattr(session, "snapshot", lambda limit=60: {"status": "snapshot", "driver": "playwright"})
+    monkeypatch.setattr(session, "read", lambda limit=4000: {"status": "ok", "driver": "playwright"})
+
+    first = hark_tools.v3_browser({"action": "snapshot"})
+    second = hark_tools.v3_browser({"action": "read"})
+
+    assert first["driver"] == "playwright"
+    assert second["driver"] == "playwright"
