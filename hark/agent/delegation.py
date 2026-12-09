@@ -21,6 +21,12 @@ MAX_CHILD_RESULT_CHARS = 12_000
 MAX_ARTIFACT_REFS = 10
 
 
+def _bounded_integer(name: str, value: object, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be an integer between {minimum} and {maximum}")
+    return value
+
+
 class TaskStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
@@ -57,7 +63,7 @@ class TaskContract:
             raise ValueError("parent mission ID must be non-empty and at most 128 characters")
         if not objective or len(objective) > 1_000:
             raise ValueError("objective must be non-empty and at most 1000 characters")
-        if self.contract_version != 1:
+        if isinstance(self.contract_version, bool) or self.contract_version != 1:
             raise ValueError("unsupported task contract version")
         if agent_id not in READ_ONLY_CHILD_AGENTS:
             raise ValueError("only a read-only specialist may be delegated in Phase 2")
@@ -65,6 +71,8 @@ class TaskContract:
         if profile is None or profile.allowed_tools is None:
             raise ValueError("child specialist must have a bounded tool allowlist")
 
+        if isinstance(self.allowed_tools, (str, bytes)):
+            raise ValueError("allowed_tools must be a collection of tool names")
         tools = tuple(sorted({str(tool).strip() for tool in self.allowed_tools if str(tool).strip()}))
         if not tools:
             raise ValueError("child contract must allow at least one tool")
@@ -72,26 +80,38 @@ class TaskContract:
             raise ValueError("child tool scope exceeds the specialist profile")
 
         profile_actions = dict(profile.allowed_tool_actions)
-        action_rows: list[tuple[str, tuple[str, ...]]] = []
-        seen_tools: set[str] = set()
+        supplied_actions: dict[str, tuple[str, ...]] = {}
         for tool, actions in self.allowed_tool_actions:
             tool_name = str(tool).strip()
+            if isinstance(actions, (str, bytes)):
+                raise ValueError("child tool actions must be a collection of action names")
             normalized = tuple(sorted({str(action).strip().lower() for action in actions if str(action).strip()}))
-            if tool_name in seen_tools or tool_name not in tools or not normalized:
+            if tool_name in supplied_actions or tool_name not in tools or not normalized:
                 raise ValueError("child tool action scope is invalid")
             permitted = profile_actions.get(tool_name)
             if permitted is None or not set(normalized) <= set(permitted):
                 raise ValueError("child action scope exceeds the specialist profile")
-            seen_tools.add(tool_name)
-            action_rows.append((tool_name, normalized))
+            supplied_actions[tool_name] = normalized
 
-        if not 1 <= int(self.max_steps) <= MAX_CHILD_STEPS:
-            raise ValueError(f"max_steps must be between 1 and {MAX_CHILD_STEPS}")
-        if not 1 <= int(self.timeout_seconds) <= MAX_CHILD_TIMEOUT_SECONDS:
-            raise ValueError(f"timeout_seconds must be between 1 and {MAX_CHILD_TIMEOUT_SECONDS}")
-        if not 1 <= int(self.max_result_chars) <= MAX_CHILD_RESULT_CHARS:
-            raise ValueError(f"max_result_chars must be between 1 and {MAX_CHILD_RESULT_CHARS}")
-        if self.depth != 1:
+        # Always materialize profile-level action restrictions. An omitted action row
+        # must never turn a restricted tool (such as files) into an unrestricted one.
+        action_rows: list[tuple[str, tuple[str, ...]]] = []
+        for tool_name, permitted in profile_actions.items():
+            if tool_name not in tools:
+                continue
+            effective = supplied_actions.get(tool_name, tuple(sorted(permitted)))
+            if not effective or not set(effective) <= set(permitted):
+                raise ValueError("child action scope exceeds the specialist profile")
+            action_rows.append((tool_name, tuple(sorted(effective))))
+
+        max_steps = _bounded_integer("max_steps", self.max_steps, 1, MAX_CHILD_STEPS)
+        timeout_seconds = _bounded_integer(
+            "timeout_seconds", self.timeout_seconds, 1, MAX_CHILD_TIMEOUT_SECONDS
+        )
+        max_result_chars = _bounded_integer(
+            "max_result_chars", self.max_result_chars, 1, MAX_CHILD_RESULT_CHARS
+        )
+        if isinstance(self.depth, bool) or not isinstance(self.depth, int) or self.depth != 1:
             raise ValueError("child delegation depth must be exactly 1")
 
         object.__setattr__(self, "task_id", task_id)
@@ -100,6 +120,9 @@ class TaskContract:
         object.__setattr__(self, "objective", objective)
         object.__setattr__(self, "allowed_tools", tools)
         object.__setattr__(self, "allowed_tool_actions", tuple(sorted(action_rows)))
+        object.__setattr__(self, "max_steps", max_steps)
+        object.__setattr__(self, "timeout_seconds", timeout_seconds)
+        object.__setattr__(self, "max_result_chars", max_result_chars)
 
 
 @dataclass(frozen=True)
@@ -161,6 +184,8 @@ def build_task_contract(
 
     tools = set(profile.allowed_tools)
     if parent_allowed_tools is not None:
+        if isinstance(parent_allowed_tools, (str, bytes)):
+            raise ValueError("parent_allowed_tools must be a collection of tool names")
         tools &= {str(tool).strip() for tool in parent_allowed_tools if str(tool).strip()}
 
     parent_actions = parent_allowed_tool_actions or {}
@@ -171,7 +196,10 @@ def build_task_contract(
             continue
         effective = set(permitted)
         if tool in parent_actions:
-            effective &= {str(action).strip().lower() for action in parent_actions[tool]}
+            parent_tool_actions = parent_actions[tool]
+            if isinstance(parent_tool_actions, (str, bytes)):
+                raise ValueError("parent tool actions must be a collection of action names")
+            effective &= {str(action).strip().lower() for action in parent_tool_actions}
         if effective:
             action_rows[tool] = tuple(sorted(effective))
         else:
