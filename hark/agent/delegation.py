@@ -36,6 +36,24 @@ class TaskStatus(str, Enum):
     UNKNOWN = "unknown"
 
 
+class TaskDecision(str, Enum):
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+
+
+def _normalized_text_tuple(name: str, values: Iterable[str], *, max_items: int, max_chars: int) -> tuple[str, ...]:
+    if isinstance(values, (str, bytes)):
+        raise ValueError(f"{name} must be a collection of text values")
+    normalized = tuple(str(value).strip() for value in values)
+    if (
+        len(normalized) > max_items
+        or any(not value or len(value) > max_chars for value in normalized)
+        or len(set(normalized)) != len(normalized)
+    ):
+        raise ValueError(f"{name} must contain unique, non-empty text values within its limits")
+    return normalized
+
+
 @dataclass(frozen=True)
 class TaskContract:
     """Frozen child-task request; its scope can only narrow the selected profile."""
@@ -51,6 +69,7 @@ class TaskContract:
     max_result_chars: int = 4_000
     depth: int = 1
     contract_version: int = 1
+    acceptance_criteria: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         task_id = str(self.task_id or "").strip()
@@ -113,6 +132,9 @@ class TaskContract:
         )
         if isinstance(self.depth, bool) or not isinstance(self.depth, int) or self.depth != 1:
             raise ValueError("child delegation depth must be exactly 1")
+        acceptance_criteria = _normalized_text_tuple(
+            "acceptance_criteria", self.acceptance_criteria, max_items=10, max_chars=300
+        )
 
         object.__setattr__(self, "task_id", task_id)
         object.__setattr__(self, "parent_mission_id", parent_id)
@@ -123,6 +145,50 @@ class TaskContract:
         object.__setattr__(self, "max_steps", max_steps)
         object.__setattr__(self, "timeout_seconds", timeout_seconds)
         object.__setattr__(self, "max_result_chars", max_result_chars)
+        object.__setattr__(self, "acceptance_criteria", acceptance_criteria)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "task_id": self.task_id,
+            "parent_mission_id": self.parent_mission_id,
+            "agent_id": self.agent_id,
+            "objective": self.objective,
+            "allowed_tools": list(self.allowed_tools),
+            "allowed_tool_actions": {
+                tool: list(actions) for tool, actions in self.allowed_tool_actions
+            },
+            "max_steps": self.max_steps,
+            "timeout_seconds": self.timeout_seconds,
+            "max_result_chars": self.max_result_chars,
+            "depth": self.depth,
+            "contract_version": self.contract_version,
+            "acceptance_criteria": list(self.acceptance_criteria),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, object]) -> "TaskContract":
+        if not isinstance(payload, Mapping):
+            raise ValueError("task contract payload must be a mapping")
+        raw_actions = payload.get("allowed_tool_actions", {})
+        if not isinstance(raw_actions, Mapping):
+            raise ValueError("task contract action scope must be a mapping")
+        return cls(
+            task_id=str(payload.get("task_id") or ""),
+            parent_mission_id=str(payload.get("parent_mission_id") or ""),
+            agent_id=str(payload.get("agent_id") or ""),
+            objective=str(payload.get("objective") or ""),
+            allowed_tools=tuple(payload.get("allowed_tools") or ()),
+            allowed_tool_actions=tuple(
+                (str(tool), tuple(actions or ()))
+                for tool, actions in raw_actions.items()
+            ),
+            max_steps=payload.get("max_steps", 5),
+            timeout_seconds=payload.get("timeout_seconds", 60),
+            max_result_chars=payload.get("max_result_chars", 4_000),
+            depth=payload.get("depth", 1),
+            contract_version=payload.get("contract_version", 1),
+            acceptance_criteria=tuple(payload.get("acceptance_criteria") or ()),
+        )
 
 
 @dataclass(frozen=True)
@@ -134,6 +200,7 @@ class TaskResult:
     status: TaskStatus
     summary: str
     artifact_refs: tuple[str, ...] = ()
+    child_mission_id: str = ""
 
     def __post_init__(self) -> None:
         if not str(self.task_id or "").strip() or len(str(self.task_id)) > 128:
@@ -147,6 +214,9 @@ class TaskResult:
                 raise ValueError("result status is not recognized") from exc
         if not isinstance(self.summary, str):
             raise ValueError("result summary must be text")
+        child_mission_id = str(self.child_mission_id or "").strip()
+        if child_mission_id and len(child_mission_id) > 128:
+            raise ValueError("result child mission ID must be at most 128 characters")
         refs = tuple(str(ref).strip() for ref in self.artifact_refs)
         if len(refs) > MAX_ARTIFACT_REFS or any(not ref or len(ref) > 128 for ref in refs):
             raise ValueError(f"artifact references must be non-empty and limited to {MAX_ARTIFACT_REFS}")
@@ -155,6 +225,78 @@ class TaskResult:
         object.__setattr__(self, "task_id", str(self.task_id).strip())
         object.__setattr__(self, "agent_id", str(self.agent_id).strip().casefold())
         object.__setattr__(self, "artifact_refs", refs)
+        object.__setattr__(self, "child_mission_id", child_mission_id)
+
+
+@dataclass(frozen=True)
+class TaskAcceptance:
+    """Durable parent decision about one child result."""
+
+    task_id: str
+    child_mission_id: str
+    decision: TaskDecision
+    result_status: TaskStatus
+    note: str
+    result_digest: str
+    criteria_met: tuple[str, ...] = ()
+    reviewed_at: float = 0.0
+
+    def __post_init__(self) -> None:
+        task_id = str(self.task_id or "").strip()
+        child_id = str(self.child_mission_id or "").strip()
+        note = str(self.note or "").strip()
+        if not task_id or len(task_id) > 128 or not child_id or len(child_id) > 128:
+            raise ValueError("acceptance task and child mission IDs must be non-empty and at most 128 characters")
+        if not note or len(note) > 1_000:
+            raise ValueError("acceptance note must be non-empty and at most 1000 characters")
+        decision = self.decision if isinstance(self.decision, TaskDecision) else TaskDecision(str(self.decision))
+        result_status = (
+            self.result_status if isinstance(self.result_status, TaskStatus)
+            else TaskStatus(str(self.result_status))
+        )
+        criteria = _normalized_text_tuple(
+            "criteria_met", self.criteria_met, max_items=10, max_chars=300
+        )
+        if decision == TaskDecision.REJECTED and criteria:
+            raise ValueError("rejected results cannot mark acceptance criteria as met")
+        digest = str(self.result_digest or "").strip().lower()
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            raise ValueError("acceptance result digest must be a SHA-256 hex digest")
+        if isinstance(self.reviewed_at, bool) or not isinstance(self.reviewed_at, (int, float)) or self.reviewed_at <= 0:
+            raise ValueError("acceptance reviewed_at must be a positive timestamp")
+        object.__setattr__(self, "task_id", task_id)
+        object.__setattr__(self, "child_mission_id", child_id)
+        object.__setattr__(self, "decision", decision)
+        object.__setattr__(self, "result_status", result_status)
+        object.__setattr__(self, "note", note)
+        object.__setattr__(self, "result_digest", digest)
+        object.__setattr__(self, "criteria_met", criteria)
+        object.__setattr__(self, "reviewed_at", float(self.reviewed_at))
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "task_id": self.task_id,
+            "child_mission_id": self.child_mission_id,
+            "decision": self.decision.value,
+            "result_status": self.result_status.value,
+            "note": self.note,
+            "result_digest": self.result_digest,
+            "criteria_met": list(self.criteria_met),
+            "reviewed_at": self.reviewed_at,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, object]) -> "TaskAcceptance":
+        return cls(
+            task_id=str(payload.get("task_id") or ""),
+            child_mission_id=str(payload.get("child_mission_id") or ""),
+            decision=TaskDecision(str(payload.get("decision") or "")),
+            result_status=TaskStatus(str(payload.get("result_status") or "")),
+            note=str(payload.get("note") or ""),
+            result_digest=str(payload.get("result_digest") or ""),
+            criteria_met=tuple(payload.get("criteria_met") or ()),
+            reviewed_at=payload.get("reviewed_at", 0.0),
+        )
 
 
 def build_task_contract(
@@ -169,6 +311,7 @@ def build_task_contract(
     timeout_seconds: int = 60,
     max_result_chars: int = 4_000,
     depth: int = 1,
+    acceptance_criteria: Iterable[str] = (),
 ) -> TaskContract:
     """Build a child contract by intersecting parent authority with profile scope.
 
@@ -216,15 +359,23 @@ def build_task_contract(
         timeout_seconds=timeout_seconds,
         max_result_chars=max_result_chars,
         depth=depth,
+        acceptance_criteria=tuple(acceptance_criteria),
     )
 
 
-def validate_task_result(contract: TaskContract, result: TaskResult) -> TaskResult:
+def validate_task_result(
+    contract: TaskContract,
+    result: TaskResult,
+    *,
+    child_mission_id: str | None = None,
+) -> TaskResult:
     """Validate a child return against its immutable task identity and result budget."""
     if result.task_id != contract.task_id:
         raise ValueError("child result task ID does not match its contract")
     if result.agent_id != contract.agent_id:
         raise ValueError("child result agent ID does not match its contract")
+    if child_mission_id is not None and result.child_mission_id != child_mission_id:
+        raise ValueError("child result mission ID does not match its mission record")
     if len(result.summary) > contract.max_result_chars:
         raise ValueError("child result exceeds the contract result budget")
     if len(result.artifact_refs) > MAX_ARTIFACT_REFS:
