@@ -2252,6 +2252,16 @@ def _use_live_bsk(web_mod: Any) -> Any:
     return BSK_DRIVER if BSK_DRIVER.available() else None
 
 
+def _serialize_browser_provider(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Keep provider selection and the corresponding browser action in one critical section."""
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        with _BROWSER_PROVIDER_LOCK:
+            return fn(*args, **kwargs)
+    wrapped.__name__ = getattr(fn, "__name__", "browser_action")
+    wrapped.__doc__ = getattr(fn, "__doc__", None)
+    return wrapped
+
+
 def _resolve_browser_provider(web_mod: Any, action: str) -> tuple[Any, Optional[dict[str, str]], bool]:
     """Pin one backend to the shared BrowserSession; never migrate refs across providers.
 
@@ -2305,6 +2315,7 @@ def _resolve_browser_provider(web_mod: Any, action: str) -> tuple[Any, Optional[
         return live_bsk, None, False
 
 
+@_serialize_browser_provider
 def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Browser actions stay on one provider for the lifetime of the active browser session."""
     _ensure_hark_pkg()
