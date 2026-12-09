@@ -1096,7 +1096,7 @@ def test_child_result_collection_fails_closed_when_artifact_blob_is_corrupt(tmp_
     child_release.set()
     assert runner.wait(child_id, timeout=3).state == MissionState.DONE
 
-    runner._artifact_store.blob_path(ref.sha256).write_bytes(b"tampered")
+    runner._artifact_store.blob_path(ref.sha256).write_bytes(b"x" * len(b"trusted before corruption"))
     with pytest.raises(ValueError, match="SHA-256"):
         runner.collect_child_result(parent_id, child_id)
     with pytest.raises(ValueError, match="SHA-256"):
