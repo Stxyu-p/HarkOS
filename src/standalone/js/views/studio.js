@@ -29,6 +29,8 @@ export function createStudioView(ctx) {
     progressUndoBtn: $('progressUndoBtn'),
     quickPrompts: $('quickPrompts'), callBtn: $('callBtn'), callBtnText: $('callBtnText'),
     muteBtn: $('muteBtn'), sayInput: $('sayInput'), sendBtn: $('sendBtn'),
+    micTestBtn: $('micTestBtn'), micTestBtn2: $('micTestBtn2'), micRetryBtn: $('micRetryBtn'),
+    errorActions: $('stageErrorActions'),
     chipBar: $('studioChipBar'),
     drawerBackdrop: $('drawerBackdrop'), drawerCloseBtn: $('drawerCloseBtn'),
     transcriptCount: $('transcriptCount'), transcriptBody: $('transcriptBody')
@@ -166,6 +168,12 @@ export function createStudioView(ctx) {
 
     el.error.classList.toggle('hidden', !s.error)
     if (s.error) el.error.textContent = s.error
+    if (el.errorActions) {
+      const showActions = s.phase === 'error'
+      el.errorActions.classList.toggle('hidden', !showActions)
+      if (el.micRetryBtn) el.micRetryBtn.textContent = t('mic_retry') || 'ลองใหม่'
+      if (el.micTestBtn2) el.micTestBtn2.textContent = t('mic_test') || 'ทดสอบไมค์'
+    }
     el.quickPrompts.classList.toggle('hidden', active)
     el.callBtn.classList.toggle('btn--primary', !active)
     el.callBtn.classList.toggle('btn--live', active)
@@ -267,6 +275,76 @@ export function createStudioView(ctx) {
   // Event wiring
   el.callBtn.addEventListener('click', ctx.toggleCall)
   el.muteBtn.addEventListener('click', () => ctx.engine.toggleMute())
+
+  // Voice-first simplify: one-tap mic check + retry when the mic fails.
+  // The check opens the real mic once, listens for ~2.5s of level, then stops it.
+  // It never starts a call and never sends audio anywhere else.
+  let micTestStream = null
+  async function runMicTest() {
+    const testing = async (msg) => { el.subtitle.textContent = msg; toast(msg) }
+    const failed = async (key, fallback) => {
+      const msg = t(key) || fallback
+      el.error.textContent = msg
+      el.error.classList.remove('hidden')
+      if (el.errorActions) el.errorActions.classList.remove('hidden')
+      el.subtitle.textContent = msg
+      toast(msg)
+      if (ctx.pulseGesture) ctx.pulseGesture('fail', 650)
+    }
+    if (ctx.engine && ctx.engine.snapshot && ctx.engine.snapshot().phase === 'live') {
+      const msg = t('mic_ok') || 'ไมค์ใช้ได้ ✓ พูดสั่งงานได้เลย'
+      el.subtitle.textContent = msg
+      toast(msg)
+      return
+    }
+    await testing(t('mic_checking') || 'กำลังทดสอบไมค์… พูดอะไรสักอย่าง')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      })
+      micTestStream = stream
+      const Ctx = window.AudioContext || window.webkitAudioContext
+      const actx = new Ctx({ sampleRate: 16000 })
+      const src = actx.createMediaStreamSource(stream)
+      const an = actx.createAnalyser()
+      an.fftSize = 512
+      src.connect(an)
+      const buf = new Float32Array(an.fftSize)
+      let peak = 0
+      const started = Date.now()
+      await new Promise(res => {
+        const tick = () => {
+          an.getFloatTimeDomainData(buf)
+          for (const v of buf) peak = Math.max(peak, Math.abs(v))
+          if (Date.now() - started > 2500) res()
+          else window.setTimeout(tick, 120)
+        }
+        tick()
+      })
+      try { src.disconnect() } catch {}
+      stream.getTracks().forEach(tr => { try { tr.stop() } catch {} })
+      micTestStream = null
+      await actx.close().catch(() => {})
+      const heard = peak > 0.01
+      const msg = heard ? (t('mic_heard') || 'ได้ยินเสียงคุณแล้ว ✓ พูดสั่งงานได้เลย') : (t('mic_ok') || 'ไมค์ใช้ได้ ✓ พูดสั่งงานได้เลย')
+      el.subtitle.textContent = msg
+      el.error.classList.add('hidden')
+      if (el.errorActions) el.errorActions.classList.add('hidden')
+      toast(msg)
+      if (ctx.pulseGesture) ctx.pulseGesture('pass', 1000)
+    } catch (err) {
+      const name = (err && err.name) || ''
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') await failed('mic_denied', 'ไมค์ถูกปฏิเสธ — อนุญาตไมโครโฟนในเบราว์เซอร์/ระบบ แล้วลองใหม่')
+      else if (name === 'NotFoundError' || name === 'OverconstrainedError') await failed('mic_none', 'ไม่พบไมโครโฟน — เสียบไมค์หรือเปิดไมค์ในระบบ แล้วลองใหม่')
+      else if (name === 'NotReadableError' || name === 'AbortError') await failed('mic_busy', 'ไมค์ถูกแอปอื่นใช้อยู่ — ปิดแอปที่อัดเสียงอยู่ แล้วลองใหม่')
+      else await failed('mic_timeout', 'ไมค์ไม่ตอบสนอง — ลองใหม่ หรือพิมพ์สั่งงานในช่องด้านล่าง')
+      if (micTestStream) { micTestStream.getTracks().forEach(tr => { try { tr.stop() } catch {} }); micTestStream = null }
+    }
+  }
+  if (el.micTestBtn) el.micTestBtn.addEventListener('click', runMicTest)
+  if (el.micTestBtn2) el.micTestBtn2.addEventListener('click', runMicTest)
+  if (el.micRetryBtn) el.micRetryBtn.addEventListener('click', () => ctx.toggleCall())
+  if (el.micTestBtn) el.micTestBtn.title = t('mic_test') || 'ทดสอบไมค์'
   el.orbCanvas.addEventListener('click', () => (ctx.engine.snapshot().phase === 'live' ? ctx.engine.toggleMute() : ctx.toggleCall()))
   const sendNow = () => ctx.submitSay(el.sayInput.value, () => { el.sayInput.value = '' })
   el.sendBtn.addEventListener('click', sendNow)
