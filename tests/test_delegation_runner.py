@@ -340,3 +340,116 @@ def test_child_runtime_falls_back_to_parent_specialist_profile_scope(tmp_path: P
 
     parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_deadline_expires_after_blocking_brain_returns_without_dispatching_tools(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    child_entered, child_release = threading.Event(), threading.Event()
+    dispatched: list[str] = []
+
+    def timed_brain(_messages, system="", tools=None):
+        child_entered.set()
+        child_release.wait(timeout=5)
+        return {
+            "text": "The deadline elapsed while the model call was in flight.",
+            "tool_calls": [{"name": "ask_web", "args": {"query": "must not dispatch"}}],
+        }
+
+    child_id = runner.start_child_mission(
+        parent_id,
+        build_task_contract(
+            task_id="task-brain-deadline",
+            parent_mission_id=parent_id,
+            agent_id="researcher",
+            objective="Research within a strict time budget",
+            timeout_seconds=1,
+        ),
+        brain=timed_brain,
+        tool_executor=lambda name, _args, **_kwargs: dispatched.append(name) or {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+    assert child_release.wait(timeout=1.1) is False
+
+    child = runner.get_mission(child_id)
+    assert child is not None
+    assert not child._done_ev.is_set()
+
+    child_release.set()
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None
+    assert child.state == MissionState.FAILED
+    assert child.task_status == "timed_out"
+    assert "timed out" in child.error.lower()
+    assert dispatched == []
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_deadline_records_completed_tool_effect_before_timeout_settlement(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    tool_entered, tool_release = threading.Event(), threading.Event()
+    brain_calls: list[int] = []
+    dispatched: list[str] = []
+
+    def child_brain(_messages, system="", tools=None):
+        brain_calls.append(1)
+        return {
+            "text": "Perform one read-only source lookup.",
+            "tool_calls": [{"name": "ask_web", "args": {"query": "one lookup only"}}],
+        }
+
+    def blocking_tool(name, _args, **_kwargs):
+        dispatched.append(name)
+        tool_entered.set()
+        tool_release.wait(timeout=5)
+        return {"ok": True, "result": "source lookup completed"}
+
+    child_id = runner.start_child_mission(
+        parent_id,
+        build_task_contract(
+            task_id="task-tool-deadline",
+            parent_mission_id=parent_id,
+            agent_id="researcher",
+            objective="Perform one bounded source lookup",
+            timeout_seconds=1,
+        ),
+        brain=child_brain,
+        tool_executor=blocking_tool,
+    )
+    assert tool_entered.wait(timeout=2)
+    assert tool_release.wait(timeout=1.1) is False
+
+    child = runner.get_mission(child_id)
+    assert child is not None
+    assert not child._done_ev.is_set()
+
+    tool_release.set()
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None
+    assert child.state == MissionState.FAILED
+    assert child.task_status == "timed_out"
+    assert brain_calls == [1]
+    assert dispatched == ["ask_web"]
+    assert len(child.steps) == 1
+    assert child.steps[0]["output"]["result"] == "source lookup completed"
+    assert child.tool_invocations[0]["state"] == "succeeded"
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
