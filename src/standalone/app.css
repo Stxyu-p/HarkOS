@@ -2105,3 +2105,14 @@ textarea.field-input {
 @media (min-width: 1121px) {
   .toast { right: 400px; }
 }
+
+/* Integrations: the developer-only panels stay folded away. */
+.advanced-block > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  list-style: none;
+  margin-bottom: 8px;
+}
+.advanced-block > summary::-webkit-details-marker { display: none; }
+.advanced-block > summary::before { content: '▸ '; }
+.advanced-block[open] > summary::before { content: '▾ '; }

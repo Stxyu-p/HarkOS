@@ -383,14 +383,14 @@
         </div>
       </section>
 
-      <!-- View 4: Plugins & Capabilities (keeps id="view-tools" for test compatibility) -->
-      <section class="view" id="view-tools" data-view-alias="plugins" aria-label="Plugins, Trinity and MCP">
+      <!-- View 4: Integrations (keeps id="view-tools" for test compatibility) -->
+      <section class="view" id="view-tools" data-view-alias="plugins" aria-label="Integrations, MCP and capabilities">
         <div class="page-scroll">
           <div class="page-container">
             <div class="page-header">
               <div>
-                <h1 class="page-title">Plugins &amp; Capabilities</h1>
-                <p class="page-desc">Monitor Brain &amp; Key Pool health, toggle Global Agent Trinity, manage MCP servers, and control local tools.</p>
+                <h1 class="page-title">Integrations</h1>
+                <p class="page-desc">Connect MCP servers, turn capabilities on or off, and keep reusable routines.</p>
               </div>
               <button type="button" class="btn btn--sm" id="refreshToolsBtn">Refresh</button>
             </div>
@@ -415,6 +415,24 @@
             </div>
 
             <div class="section-block">
+              <h2 class="section-title">MCP Servers</h2>
+              <p class="setting-row__hint">A command runs a local server; a https:// url connects a remote one. Turn each on or off without deleting it.</p>
+              <div class="inline-form">
+                <input type="text" class="field-input mono" id="mcpAddName" placeholder="name (e.g. filesystem)" />
+                <input type="text" class="field-input mono" id="mcpAddCmd" placeholder="command (npx) or https://host/mcp" />
+                <input type="text" class="field-input mono" id="mcpAddArgs" placeholder="args (quotes supported)" />
+                <input type="text" class="field-input mono" id="mcpAddEnv" placeholder="env (e.g. NOTION_TOKEN=$NOTION_TOKEN)" />
+                <button type="button" class="btn btn--primary btn--sm" id="mcpAddBtn">Add MCP</button>
+              </div>
+              <div class="stack-sm" id="mcpList"></div>
+            </div>
+
+            <div class="section-block">
+              <h2 class="section-title">Core Capabilities</h2>
+              <div class="card-grid" id="toolsGrid"></div>
+            </div>
+
+            <div class="section-block">
               <h2 class="section-title">Unified Forge Workshop</h2>
               <div class="forge-bar">
                 <div class="forge-filters" id="forgeFilterBar">
@@ -432,32 +450,13 @@
               <div class="card-grid" id="forgeGrid"></div>
             </div>
 
-            <div class="section-block">
+            <details class="section-block advanced-block">
+              <summary class="section-title">Advanced (Trinity &amp; model registry)</summary>
               <h2 class="section-title">Global Agent Trinity</h2>
               <div class="card-grid" id="trinityGrid"></div>
-            </div>
-
-            <div class="section-block">
-              <h2 class="section-title">MCP Servers Manager</h2>
-              <div class="inline-form">
-                <input type="text" class="field-input mono" id="mcpAddName" placeholder="name (e.g. filesystem)" />
-                <input type="text" class="field-input mono" id="mcpAddCmd" placeholder="command (npx) or https://host/mcp" />
-                <input type="text" class="field-input mono" id="mcpAddArgs" placeholder="args (quotes supported)" />
-                <input type="text" class="field-input mono" id="mcpAddEnv" placeholder="env (e.g. NOTION_TOKEN=$NOTION_TOKEN)" />
-                <button type="button" class="btn btn--primary btn--sm" id="mcpAddBtn">Add MCP</button>
-              </div>
-              <div class="stack-sm" id="mcpList"></div>
-            </div>
-
-            <div class="section-block">
               <h2 class="section-title">Model Registry &amp; Quota Hub</h2>
               <div class="stack-sm" id="modelRegistryList"></div>
-            </div>
-
-            <div class="section-block">
-              <h2 class="section-title">Core Capabilities</h2>
-              <div class="card-grid" id="toolsGrid"></div>
-            </div>
+            </details>
           </div>
         </div>
       </section>
