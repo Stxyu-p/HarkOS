@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import copy
 import hashlib
+import hmac
 import inspect
 import json
 import os
@@ -58,6 +59,8 @@ TERMINAL_STATES = frozenset({
     MissionState.DONE, MissionState.FAILED, MissionState.CANCELLED, MissionState.INTERRUPTED,
 })
 _PATH_KEYS = ("path", "file_path", "target_file", "filename", "filepath")
+_HERMES_CHILD_TOOLS = frozenset({"ask_web", "recall_memory", "files"})
+_HERMES_CHILD_FILE_ACTIONS = frozenset({"list", "find", "read", "grep"})
 # These mutate without a path argument, so a snapshot cannot cover them.
 _UNCOVERED_TOOLS = frozenset({"shell", "act", "browser", "mission"})
 _DELEGATION_TOOL_NAMES = frozenset({
@@ -496,6 +499,8 @@ class MissionRecord:
     _child_slot_acquired: bool = field(default=False, repr=False)
     _deadline_monotonic: Optional[float] = field(default=None, repr=False)
     _worker_thread_id: Optional[int] = field(default=None, repr=False)
+    # Private, MissionJournal-only metadata for external runtimes such as Hermes.
+    external_runtime: Optional[dict[str, Any]] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "agent_id": self.agent_id, "state": self.state.value, "steps": list(self.steps),
@@ -509,6 +514,13 @@ class MissionRecord:
                 "task_contract": dict(self.task_contract) if self.task_contract is not None else None,
                 "child_acceptances": [dict(item) for item in self.child_acceptances],
                 "artifacts": [dict(item) for item in self.artifacts],
+                "external_runtime": (
+                    {
+                        key: value for key, value in self.external_runtime.items()
+                        if key not in {"token_sha256", "conversation_sha256"}
+                    }
+                    if self.external_runtime is not None else None
+                ),
                 "allowed_tools": list(self.allowed_tools) if self.allowed_tools is not None else None,
                 "allowed_tool_actions": {
                     tool: list(actions) for tool, actions in self.allowed_tool_actions
@@ -654,6 +666,7 @@ class MissionJournal:
             "task_contract": dict(rec.task_contract) if rec.task_contract is not None else None,
             "child_acceptances": [dict(item) for item in rec.child_acceptances],
             "artifacts": [dict(item) for item in rec.artifacts],
+            "external_runtime": dict(rec.external_runtime) if rec.external_runtime is not None else None,
             "allowed_tools": list(rec.allowed_tools) if rec.allowed_tools is not None else None,
             "allowed_tool_actions": {
                 tool: list(actions) for tool, actions in rec.allowed_tool_actions
@@ -910,6 +923,10 @@ class MissionRunner:
                     dict(item) for item in (payload.get("artifacts") or [])
                     if isinstance(item, dict)
                 ],
+                external_runtime=(
+                    dict(payload["external_runtime"])
+                    if isinstance(payload.get("external_runtime"), dict) else None
+                ),
                 allowed_tools=(
                     tuple(sorted({str(tool).strip() for tool in payload.get("allowed_tools", []) if str(tool).strip()}))
                     if isinstance(payload.get("allowed_tools"), list) else None
@@ -958,6 +975,13 @@ class MissionRunner:
                 prior = state.value
                 interruption = f"Process restarted while mission was {prior}; automatic resume is disabled."
                 rec.error = f"{rec.error} {interruption}".strip()
+                if rec.external_runtime is not None:
+                    rec.external_runtime["status"] = "interrupted"
+                    rec.external_runtime["capability_revoked"] = True
+                    rec.external_runtime["token_sha256"] = ""
+                    rec.external_runtime["slot_held"] = False
+                    if rec.parent_mission_id:
+                        rec.task_status = TaskStatus.INTERRUPTED.value
                 rec.updated_at = time.time()
                 self._persist(rec)
             elif recovered_invocation:
