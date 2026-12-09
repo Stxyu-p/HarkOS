@@ -910,6 +910,7 @@ def test_browser_provider_stays_pinned_to_playwright_when_bsk_appears(monkeypatc
 def test_browser_open_is_explicit_recovery_from_unavailable_pinned_bsk(monkeypatch):
     from hark.tools import browser as web
     from hark.tools.browser import BrowserSession
+    from hark.tools.bsk_driver import BSK_DRIVER
 
     class FakeBsk:
         def snapshot(self, limit=60):
@@ -919,6 +920,8 @@ def test_browser_open_is_explicit_recovery_from_unavailable_pinned_bsk(monkeypat
     monkeypatch.setattr(web, "SESSION", session)
     available = iter([FakeBsk(), None])
     monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: next(available))
+    invalidations = []
+    monkeypatch.setattr(BSK_DRIVER, "invalidate_local_context", lambda: invalidations.append(True))
     monkeypatch.setattr(session, "open", lambda url: {"status": "opened", "url": url, "driver": "playwright"})
 
     first = hark_tools.v3_browser({"action": "snapshot"})
@@ -932,6 +935,7 @@ def test_browser_open_is_explicit_recovery_from_unavailable_pinned_bsk(monkeypat
         "reason": "explicit_open_after_bsk_unavailable",
     }
     assert getattr(session, "_hark_browser_provider") == "playwright"
+    assert invalidations == [True]
 
 
 def test_browser_tier_does_not_use_stale_bsk_labels_when_playwright_is_pinned(monkeypatch):
