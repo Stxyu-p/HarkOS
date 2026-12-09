@@ -1,0 +1,204 @@
+"""Immutable, least-privilege contracts for bounded specialist child tasks.
+
+This module defines the delegation wire contract only. It does not launch workers,
+create runtimes, grant approvals, or treat a child's completion as parent acceptance.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Iterable, Mapping
+
+from .specialists import get_agent
+
+
+READ_ONLY_CHILD_AGENTS = frozenset({
+    "researcher", "architect", "tester", "security", "reviewer", "verifier",
+})
+MAX_CHILD_STEPS = 8
+MAX_CHILD_TIMEOUT_SECONDS = 300
+MAX_CHILD_RESULT_CHARS = 12_000
+MAX_ARTIFACT_REFS = 10
+
+
+class TaskStatus(str, Enum):
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
+    INTERRUPTED = "interrupted"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class TaskContract:
+    """Frozen child-task request; its scope can only narrow the selected profile."""
+
+    task_id: str
+    parent_mission_id: str
+    agent_id: str
+    objective: str
+    allowed_tools: tuple[str, ...]
+    allowed_tool_actions: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    max_steps: int = 5
+    timeout_seconds: int = 60
+    max_result_chars: int = 4_000
+    depth: int = 1
+    contract_version: int = 1
+
+    def __post_init__(self) -> None:
+        task_id = str(self.task_id or "").strip()
+        parent_id = str(self.parent_mission_id or "").strip()
+        objective = str(self.objective or "").strip()
+        agent_id = str(self.agent_id or "").strip().casefold()
+        if not task_id or len(task_id) > 128:
+            raise ValueError("task ID must be non-empty and at most 128 characters")
+        if not parent_id or len(parent_id) > 128:
+            raise ValueError("parent mission ID must be non-empty and at most 128 characters")
+        if not objective or len(objective) > 1_000:
+            raise ValueError("objective must be non-empty and at most 1000 characters")
+        if self.contract_version != 1:
+            raise ValueError("unsupported task contract version")
+        if agent_id not in READ_ONLY_CHILD_AGENTS:
+            raise ValueError("only a read-only specialist may be delegated in Phase 2")
+        profile = get_agent(agent_id)
+        if profile is None or profile.allowed_tools is None:
+            raise ValueError("child specialist must have a bounded tool allowlist")
+
+        tools = tuple(sorted({str(tool).strip() for tool in self.allowed_tools if str(tool).strip()}))
+        if not tools:
+            raise ValueError("child contract must allow at least one tool")
+        if not set(tools) <= set(profile.allowed_tools):
+            raise ValueError("child tool scope exceeds the specialist profile")
+
+        profile_actions = dict(profile.allowed_tool_actions)
+        action_rows: list[tuple[str, tuple[str, ...]]] = []
+        seen_tools: set[str] = set()
+        for tool, actions in self.allowed_tool_actions:
+            tool_name = str(tool).strip()
+            normalized = tuple(sorted({str(action).strip().lower() for action in actions if str(action).strip()}))
+            if tool_name in seen_tools or tool_name not in tools or not normalized:
+                raise ValueError("child tool action scope is invalid")
+            permitted = profile_actions.get(tool_name)
+            if permitted is None or not set(normalized) <= set(permitted):
+                raise ValueError("child action scope exceeds the specialist profile")
+            seen_tools.add(tool_name)
+            action_rows.append((tool_name, normalized))
+
+        if not 1 <= int(self.max_steps) <= MAX_CHILD_STEPS:
+            raise ValueError(f"max_steps must be between 1 and {MAX_CHILD_STEPS}")
+        if not 1 <= int(self.timeout_seconds) <= MAX_CHILD_TIMEOUT_SECONDS:
+            raise ValueError(f"timeout_seconds must be between 1 and {MAX_CHILD_TIMEOUT_SECONDS}")
+        if not 1 <= int(self.max_result_chars) <= MAX_CHILD_RESULT_CHARS:
+            raise ValueError(f"max_result_chars must be between 1 and {MAX_CHILD_RESULT_CHARS}")
+        if self.depth != 1:
+            raise ValueError("child delegation depth must be exactly 1")
+
+        object.__setattr__(self, "task_id", task_id)
+        object.__setattr__(self, "parent_mission_id", parent_id)
+        object.__setattr__(self, "agent_id", agent_id)
+        object.__setattr__(self, "objective", objective)
+        object.__setattr__(self, "allowed_tools", tools)
+        object.__setattr__(self, "allowed_tool_actions", tuple(sorted(action_rows)))
+
+
+@dataclass(frozen=True)
+class TaskResult:
+    """Bounded, untrusted child output; acceptance belongs to the parent."""
+
+    task_id: str
+    agent_id: str
+    status: TaskStatus
+    summary: str
+    artifact_refs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not str(self.task_id or "").strip() or len(str(self.task_id)) > 128:
+            raise ValueError("result task ID must be non-empty and at most 128 characters")
+        if not str(self.agent_id or "").strip() or len(str(self.agent_id)) > 64:
+            raise ValueError("result agent ID must be non-empty and at most 64 characters")
+        if not isinstance(self.status, TaskStatus):
+            try:
+                object.__setattr__(self, "status", TaskStatus(str(self.status)))
+            except ValueError as exc:
+                raise ValueError("result status is not recognized") from exc
+        if not isinstance(self.summary, str):
+            raise ValueError("result summary must be text")
+        refs = tuple(str(ref).strip() for ref in self.artifact_refs)
+        if len(refs) > MAX_ARTIFACT_REFS or any(not ref or len(ref) > 128 for ref in refs):
+            raise ValueError(f"artifact references must be non-empty and limited to {MAX_ARTIFACT_REFS}")
+        if len(set(refs)) != len(refs):
+            raise ValueError("artifact references must be unique")
+        object.__setattr__(self, "task_id", str(self.task_id).strip())
+        object.__setattr__(self, "agent_id", str(self.agent_id).strip().casefold())
+        object.__setattr__(self, "artifact_refs", refs)
+
+
+def build_task_contract(
+    *,
+    task_id: str,
+    parent_mission_id: str,
+    agent_id: str,
+    objective: str,
+    parent_allowed_tools: Iterable[str] | None = None,
+    parent_allowed_tool_actions: Mapping[str, Iterable[str]] | None = None,
+    max_steps: int = 5,
+    timeout_seconds: int = 60,
+    max_result_chars: int = 4_000,
+    depth: int = 1,
+) -> TaskContract:
+    """Build a child contract by intersecting parent authority with profile scope.
+
+    A missing parent tool allowlist means the parent is using HARK's existing
+    generalist surface; it does not widen the selected child specialist profile.
+    """
+    normalized_agent = str(agent_id or "").strip().casefold()
+    if normalized_agent not in READ_ONLY_CHILD_AGENTS:
+        raise ValueError("only a read-only specialist may be delegated in Phase 2")
+    profile = get_agent(normalized_agent)
+    if profile is None or profile.allowed_tools is None:
+        raise ValueError("child specialist must have a bounded tool allowlist")
+
+    tools = set(profile.allowed_tools)
+    if parent_allowed_tools is not None:
+        tools &= {str(tool).strip() for tool in parent_allowed_tools if str(tool).strip()}
+
+    parent_actions = parent_allowed_tool_actions or {}
+    profile_actions = dict(profile.allowed_tool_actions)
+    action_rows: dict[str, tuple[str, ...]] = {}
+    for tool, permitted in profile_actions.items():
+        if tool not in tools:
+            continue
+        effective = set(permitted)
+        if tool in parent_actions:
+            effective &= {str(action).strip().lower() for action in parent_actions[tool]}
+        if effective:
+            action_rows[tool] = tuple(sorted(effective))
+        else:
+            tools.discard(tool)
+
+    return TaskContract(
+        task_id=task_id,
+        parent_mission_id=parent_mission_id,
+        agent_id=normalized_agent,
+        objective=objective,
+        allowed_tools=tuple(sorted(tools)),
+        allowed_tool_actions=tuple(sorted(action_rows.items())),
+        max_steps=max_steps,
+        timeout_seconds=timeout_seconds,
+        max_result_chars=max_result_chars,
+        depth=depth,
+    )
+
+
+def validate_task_result(contract: TaskContract, result: TaskResult) -> TaskResult:
+    """Validate a child return against its immutable task identity and result budget."""
+    if result.task_id != contract.task_id:
+        raise ValueError("child result task ID does not match its contract")
+    if result.agent_id != contract.agent_id:
+        raise ValueError("child result agent ID does not match its contract")
+    if len(result.summary) > contract.max_result_chars:
+        raise ValueError("child result exceeds the contract result budget")
+    if len(result.artifact_refs) > MAX_ARTIFACT_REFS:
+        raise ValueError("child result has too many artifact references")
+    return result
