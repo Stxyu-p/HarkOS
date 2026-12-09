@@ -905,3 +905,70 @@ def test_browser_provider_stays_pinned_to_playwright_when_bsk_appears(monkeypatc
 
     assert first["driver"] == "playwright"
     assert second["driver"] == "playwright"
+
+def test_browser_open_is_explicit_recovery_from_unavailable_pinned_bsk(monkeypatch):
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class FakeBsk:
+        def snapshot(self, limit=60):
+            return {"status": "snapshot", "driver": "bsk"}
+
+    session = BrowserSession()
+    monkeypatch.setattr(web, "SESSION", session)
+    available = iter([FakeBsk(), None])
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: next(available))
+    monkeypatch.setattr(session, "open", lambda url: {"status": "opened", "url": url, "driver": "playwright"})
+
+    first = hark_tools.v3_browser({"action": "snapshot"})
+    recovered = hark_tools.v3_browser({"action": "open", "url": "https://example.com"})
+
+    assert first["driver"] == "bsk"
+    assert recovered["driver"] == "playwright"
+    assert recovered["provider_reset"] == {
+        "from": "bsk",
+        "to": "playwright",
+        "reason": "explicit_open_after_bsk_unavailable",
+    }
+    assert getattr(session, "_hark_browser_provider") == "playwright"
+
+
+def test_browser_tier_does_not_use_stale_bsk_labels_when_playwright_is_pinned(monkeypatch):
+    from hark.llm import router
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+    from hark.tools.bsk_driver import BSK_DRIVER
+
+    class Router:
+        def classify_browser_click(self, label, url):
+            assert label == ""
+            assert url == ""
+            return 2
+
+    session = BrowserSession()
+    setattr(session, "_hark_browser_provider", "playwright")
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(session, "label_for_ref", lambda ref: "")
+    monkeypatch.setattr(BSK_DRIVER, "label_for_ref", lambda ref: "Delete account")
+    monkeypatch.setattr(BSK_DRIVER, "active_tab_url", "https://bank.example")
+    monkeypatch.setattr(router, "SMART_ROUTER", Router())
+
+    assert hark_tools._browser_tier({"action": "click", "ref": 1}, {}) == 2
+
+
+def test_bsk_only_actions_do_not_switch_a_pinned_playwright_session(monkeypatch):
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    session = BrowserSession()
+    setattr(session, "_hark_browser_provider", "playwright")
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(
+        hark_tools, "_use_live_bsk",
+        lambda _web: (_ for _ in ()).throw(AssertionError("must not probe or switch to BSK")),
+    )
+
+    result = hark_tools.v3_browser({"action": "tabs"})
+
+    assert result["code"] == "browser_provider_mismatch"
+    assert getattr(session, "_hark_browser_provider") == "playwright"
