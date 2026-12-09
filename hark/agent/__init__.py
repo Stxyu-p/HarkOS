@@ -25,6 +25,7 @@ from .dictate import (
     read_selection,
 )
 from .evolve import EvolutionEngine
+from .specialists import AgentSpec, get_agent, list_agents, route_agent
 from .runner import MissionRecord, MissionRunner, MissionSnapshot, MissionState
 
 __all__ = [
@@ -37,6 +38,10 @@ __all__ = [
     "score_unicode_match",
     "search_digests",
     "sync_to_memcore",
+    "AgentSpec",
+    "get_agent",
+    "list_agents",
+    "route_agent",
     "MissionRecord",
     "MissionRunner",
     "MissionSnapshot",

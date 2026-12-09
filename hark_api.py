@@ -776,6 +776,12 @@ async def post_telemetry(body: dict[str, Any]) -> dict[str, Any]:
 
 # ── v3 Autonomous Missions ──────────────────────────────────────────────────────────────────────
 
+@router.get("/agents")
+async def get_agents() -> dict[str, Any]:
+    """Discover available specialist profiles and their public tool scopes."""
+    return {"ok": True, "agents": _core().list_agents()}
+
+
 @router.get("/missions")
 async def get_missions() -> dict[str, Any]:
     return {"ok": True, "missions": _core().MISSION_RUNNER.list_missions()}
@@ -792,9 +798,24 @@ async def post_missions(body: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         max_steps = 20
     core = _core()
-    mid = await asyncio.to_thread(core.start_mission, goal, max_steps=max_steps)
+    requested_agent = str(body.get("agent_id") or "").strip() or None
+    try:
+        mission_kwargs = {"max_steps": max_steps}
+        # Preserve compatibility with existing core adapters/callbacks when no
+        # specialist was explicitly requested. Older integrations may expose
+        # start_mission(goal, max_steps=...) without an agent_id parameter.
+        if requested_agent is not None:
+            mission_kwargs["agent_id"] = requested_agent
+        mid = await asyncio.to_thread(core.start_mission, goal, **mission_kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     rec = core.MISSION_RUNNER.get_mission(mid)
-    return {"ok": True, "mission_id": mid, "mission": rec.to_dict() if rec else {"id": mid}}
+    return {
+        "ok": True,
+        "mission_id": mid,
+        "agent_id": rec.agent_id if rec else "",
+        "mission": rec.to_dict() if rec else {"id": mid},
+    }
 
 
 @router.post("/missions/{mission_id}/steer")

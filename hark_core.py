@@ -45,6 +45,9 @@ from hark.core.events import PROGRESS_BUS  # noqa: E402
 from hark.core.approvals import APPROVAL_QUEUE, APPROVAL_SCOPES, UI_SESSIONS  # noqa: E402
 from hark.agent.runner import MissionRunner  # noqa: E402
 from hark.agent.evolve import EvolutionEngine  # noqa: E402
+from hark.agent.specialists import (  # noqa: E402
+    list_agents as _list_specialists, route_agent, restrict_tool_parameters,
+)
 from hark.agent.dictate import DictateEngine, VALID_MODES as DICTATE_MODES  # noqa: E402
 from hark.llm.brain import BrainClient, BrainConfig  # noqa: E402
 from hark.plugins.trinity import (  # noqa: E402
@@ -1295,11 +1298,20 @@ def trinity_info(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     return {"plugins": raw, "any_available": any_avail}
 
 
-def start_mission(goal: str, *, max_steps: Optional[int] = None, brain: Any = None, tool_executor: Any = None) -> str:
-    """Start a background autonomous mission via MISSION_RUNNER."""
+def list_agents() -> list[dict[str, Any]]:
+    """Return the public specialist catalog exposed by HARK."""
+    return _list_specialists()
+
+
+def start_mission(
+    goal: str, *, max_steps: Optional[int] = None, agent_id: Optional[str] = None,
+    brain: Any = None, tool_executor: Any = None,
+) -> str:
+    """Start a background mission using one bounded specialist profile."""
     settings = load_settings()
     steps = max(5, min(int(max_steps if max_steps is not None else settings.get("mission_max_steps", 20)), 40))
     use_brain = brain or get_brain_client(settings)
+    agent = route_agent(goal, requested_id=agent_id)
     trinity = get_trinity(settings)
 
     def _exec_tool(name: str, args: dict[str, Any], approved: bool = False) -> dict[str, Any]:
@@ -1312,19 +1324,27 @@ def start_mission(goal: str, *, max_steps: Optional[int] = None, brain: Any = No
             return sp.select_skill(mission_goal)
         return None
 
-    def _mission_tool_schemas() -> list[dict[str, Any]]:
+    def _mission_tool_schemas(
+        allowed_tools: Optional[frozenset[str]] = None,
+        allowed_tool_actions: Optional[dict[str, frozenset[str]]] = None,
+    ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for entry in _tools().REGISTRY.catalog(settings):
             decl = entry.get("declaration") or {}
             name = str(decl.get("name") or "").strip()
             if not name or name in ("mission", "look"):
                 continue
+            if allowed_tools is not None and name not in allowed_tools:
+                continue
             fn_obj: dict[str, Any] = {
                 "name": name,
                 "description": str(decl.get("description") or ""),
             }
             if decl.get("parameters"):
-                fn_obj["parameters"] = decl["parameters"]
+                fn_obj["parameters"] = copy.deepcopy(decl["parameters"])
+            action_scope = (allowed_tool_actions or {}).get(name)
+            if action_scope is not None and isinstance(fn_obj.get("parameters"), dict):
+                fn_obj["parameters"] = restrict_tool_parameters(fn_obj["parameters"], action_scope)
             out.append({"type": "function", "function": fn_obj})
         return out
 
@@ -1337,7 +1357,11 @@ def start_mission(goal: str, *, max_steps: Optional[int] = None, brain: Any = No
         approval_queue=APPROVAL_QUEUE,
         max_steps=steps,
         verifier=_mission_verifier,
-        tools=_mission_tool_schemas(),
+        tools=_mission_tool_schemas(agent.allowed_tools, dict(agent.allowed_tool_actions)),
+        agent_id=agent.id,
+        system_prompt=agent.instructions,
+        allowed_tools=agent.allowed_tools,
+        allowed_tool_actions=dict(agent.allowed_tool_actions),
     )
 
 
