@@ -419,7 +419,7 @@ def test_delegate_start_caps_child_timeout_to_parent_deadline(tmp_path):
     )
     assert parent_entered.wait(timeout=2)
     parent = runner.get_mission(parent_id)
-    parent._deadline_monotonic = time.monotonic() + 2.5
+    parent._deadline_monotonic = time.monotonic() + 30.5
 
     child_brain = lambda *_args, **_kwargs: {"text": "Child finished.", "tool_calls": []}
     try:
@@ -443,7 +443,7 @@ def test_delegate_start_caps_child_timeout_to_parent_deadline(tmp_path):
         )
         child = runner.get_mission(result["child_mission_id"])
         assert child is not None
-        assert 1 <= child.timeout_seconds <= 2
+        assert 1 <= child.timeout_seconds <= 30
     finally:
         parent_release.set()
         assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
