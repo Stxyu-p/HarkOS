@@ -859,7 +859,8 @@ def test_a_bsk_click_that_fails_ambiguously_is_not_safe_to_retry():
     assert res.get("retry_safe") is False
     assert "do not repeat" in (res.get("recovery_hint") or "").lower()
 
-# Provider-selection regressions: never reuse refs across browser backends.\ndef test_browser_provider_stays_pinned_to_bsk_when_bridge_disappears(monkeypatch):
+# Provider-selection regressions: never reuse refs across browser backends.
+def test_browser_provider_stays_pinned_to_bsk_when_bridge_disappears(monkeypatch):
     """A BSK session must not silently fall back to Playwright and reuse its refs."""
     from hark.tools import browser as web
     from hark.tools.browser import BrowserSession
