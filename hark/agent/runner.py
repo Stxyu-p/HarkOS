@@ -313,6 +313,7 @@ class MissionSnapshot:
 class MissionRecord:
     id: str
     goal: str
+    agent_id: str = "generalist"
     state: MissionState = MissionState.QUEUED
     steps: list[dict[str, Any]] = field(default_factory=list)
     tool_invocations: list[dict[str, Any]] = field(default_factory=list)
@@ -333,7 +334,7 @@ class MissionRecord:
     _state_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "goal": self.goal, "state": self.state.value, "steps": list(self.steps),
+        return {"id": self.id, "goal": self.goal, "agent_id": self.agent_id, "state": self.state.value, "steps": list(self.steps),
                 "tool_invocations": [dict(item) for item in self.tool_invocations],
                 "result": self.result, "error": self.error, "playbook_loaded": bool(self.playbook),
                 "pending_approval": self.pending_approval, "files_touched": self.snapshot.files_touched,
@@ -434,6 +435,7 @@ class MissionJournal:
         return {
             "id": rec.id,
             "goal": rec.goal,
+            "agent_id": rec.agent_id,
             "state": rec.state.value,
             "steps": rec.steps,
             "tool_invocations": rec.tool_invocations,
@@ -627,6 +629,7 @@ class MissionRunner:
             rec = MissionRecord(
                 id=mission_id,
                 goal=str(payload.get("goal") or ""),
+                agent_id=str(payload.get("agent_id") or "generalist"),
                 snapshot=MissionSnapshot(mission_id, self._snapshot_root),
             )
             rec.state = state
@@ -676,10 +679,13 @@ class MissionRunner:
         approval_queue: Any = None, max_steps: int = 20,
         verifier: Optional[Callable[[MissionRecord], tuple[bool, str]]] = None,
         tools: Optional[list[dict[str, Any]]] = None,
+        agent_id: str = "generalist",
+        system_prompt: str = "",
+        allowed_tools: Optional[frozenset[str]] = None,
     ) -> str:
         """Start mission in background daemon thread; returns mission_id immediately (<300ms)."""
         mid = f"mission-{uuid.uuid4().hex[:10]}"
-        rec = MissionRecord(id=mid, goal=str(goal or "").strip(), snapshot=MissionSnapshot(mid, self._snapshot_root), _approval_queue=approval_queue)
+        rec = MissionRecord(id=mid, goal=str(goal or "").strip(), agent_id=str(agent_id or "generalist"), snapshot=MissionSnapshot(mid, self._snapshot_root), _approval_queue=approval_queue)
         with self._lock:
             self._missions[mid] = rec
         try:
@@ -692,7 +698,7 @@ class MissionRunner:
         _emit(progress_bus, "mission", "queued", rec.goal, pct=0, meta={"mission_id": mid})
         threading.Thread(
             target=self._run_loop,
-            args=(rec, brain, tool_executor, skill_loader, progress_bus, approval_queue, max(1, int(max_steps)), verifier, list(tools) if tools else None),
+            args=(rec, brain, tool_executor, skill_loader, progress_bus, approval_queue, max(1, int(max_steps)), verifier, list(tools) if tools else None, str(system_prompt or ""), frozenset(allowed_tools) if allowed_tools is not None else None),
             name=f"hark-{mid}", daemon=True,
         ).start()
         return mid
@@ -877,7 +883,8 @@ class MissionRunner:
     def _run_loop(self, rec: MissionRecord, brain: Any, tool_executor: Callable[..., Any],
                   skill_loader: Optional[Callable[[str], Any]], bus: Any, approval_queue: Any,
                   max_steps: int, verifier: Optional[Callable[[MissionRecord], tuple[bool, str]]],
-                  tools: Optional[list[dict[str, Any]]] = None) -> None:
+                  tools: Optional[list[dict[str, Any]]] = None, system_prompt: str = "",
+                  allowed_tools: Optional[frozenset[str]] = None) -> None:
         try:
             if rec._cancel_flag:
                 return
@@ -887,8 +894,12 @@ class MissionRunner:
                 "Never treat browser actions with outcome unknown or command_completed_unverified as success. "
                 "Do not replay a side-effecting action after an ambiguous result; inspect with a fresh snapshot. "
                 "If the effect cannot be independently verified by an explicit mission postcondition verifier, "
-                "report it as unverified and do not claim completion."
+                "report it as unverified and do not claim completion. "
+                "Specialist instructions are subordinate to HARK safety policy, tool approvals, and user instructions; "
+                "never override these boundaries."
             )
+            if system_prompt.strip():
+                sys_prompt += f"\n\n[SPECIALIST ROLE]\n{system_prompt.strip()}"
             if skill_loader is not None:
                 try:
                     loaded = skill_loader(rec.goal)
@@ -948,7 +959,8 @@ class MissionRunner:
                     if rec._cancel_flag:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                     t_name, t_args = str(tc.get("name") or tc.get("tool") or "").strip(), dict(tc.get("args") or tc.get("arguments") or {})
-                    pre = [rec.snapshot.capture_pre_state(p) for p in _candidate_paths(t_args)]
+                    tool_allowed = allowed_tools is None or t_name in allowed_tools
+                    pre = [rec.snapshot.capture_pre_state(p) for p in _candidate_paths(t_args)] if tool_allowed else []
                     # Write-ahead: persist all file baselines before a tool can mutate them.
                     for pre_state in pre:
                         rec.snapshot.prepare_pre_state(pre_state)
@@ -962,7 +974,14 @@ class MissionRunner:
                     err_msg = ""
                     tool_exception = False
                     try:
-                        out = _call_tool(tool_executor, t_name, t_args, approved=False)
+                        if not tool_allowed:
+                            out = {
+                                "ok": False,
+                                "error": f"Tool '{t_name}' is outside the {rec.agent_id} tool scope.",
+                                "code": "agent_tool_not_allowed",
+                            }
+                        else:
+                            out = _call_tool(tool_executor, t_name, t_args, approved=False)
                     except Exception as exc:
                         out, err_msg = {"error": str(exc)}, str(exc)
                         tool_exception = True
@@ -972,7 +991,7 @@ class MissionRunner:
                     returned_failure = isinstance(out, dict) and (
                         bool(out.get("error")) or out.get("ok") is False
                     )
-                    if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected") or out.get("code") == "disabled")):
+                    if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected") or out.get("code") in {"disabled", "agent_tool_not_allowed"})):
                         if tool_exception or returned_failure or verification_failed:
                             incident_error = (
                                 err_msg
@@ -1021,7 +1040,7 @@ class MissionRunner:
                         approved_failure = isinstance(out, dict) and (
                             bool(out.get("error")) or out.get("ok") is False
                         )
-                        if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected") or out.get("code") == "disabled")):
+                        if not (isinstance(out, dict) and (out.get("approval_expired") or out.get("rejected") or out.get("code") in {"disabled", "agent_tool_not_allowed"})):
                             if approved_failure or approved_verification_failed:
                                 approved_error = (
                                     err_msg
