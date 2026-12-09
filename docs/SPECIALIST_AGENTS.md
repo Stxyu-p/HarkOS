@@ -104,19 +104,29 @@ Parent-side result handling now exists as an internal MissionRunner API:
 - `get_child_acceptance(parent_id, child_id)` retrieves the immutable TaskAcceptance receipt. The receipt binds parent, task, and child IDs, result status, a SHA-256 digest of the bounded result, review note, criteria, and review timestamp.
 - Repeating the same decision is idempotent. A conflicting second decision is rejected. The parent journal is the durable source of acceptance state.
 
-The handoff is still metadata/result-text only: artifact_refs remain empty until an immutable artifact store and reference validator exist. These methods are internal; they are not yet exposed as model-facing tools or HTTP endpoints. No product-level parallel delegation should be enabled until the model-facing lifecycle and artifact handoff are complete.
+Phase 2.3 adds an internal immutable ArtifactStore for child evidence:
+- Content bytes are stored by SHA-256 under the HARK per-user data root; the existing MissionJournal stores each artifact reference and its parent/task/child ownership metadata. No second database or memory store is introduced.
+- Each reference has a random opaque ID, digest, byte size, media type, display filename, schema version, and direct-child ownership. The filename is metadata only and is never used to construct a storage path.
+- A single artifact is limited to 2 MiB; a child may attach at most 10 artifacts and 5 MiB total. Identical bytes share a content blob but each owner receives a distinct reference.
+- Only MissionRunner derives ownership and attaches bytes while the child worker and parent are active. Parent-side list/read/collection re-check direct-child lineage and verify byte size and SHA-256. Missing, corrupt, or foreign artifacts fail closed.
+- The parent acceptance digest now binds artifact IDs, digests, sizes, and media types as well as the child result. A digest proves byte integrity and reference ownership, not factual truth; independent evidence verification remains a separate step.
+- Blob publication precedes journal persistence. A crash can leave an unreferenced blob, but it cannot be collected or accepted; no destructive garbage collection is part of this phase.
+
+Artifact attachment, listing, and reading remain internal MissionRunner APIs. They are not exposed as model-facing tools or HTTP endpoints. Do not enable product-level parallel delegation until the model-facing lifecycle and evidence-review contract have independent runtime tests.
 
 ## Phase boundaries
 
 **Phase 1:** specialist catalog, deterministic routing, role instructions, tool-schema filtering, runtime allowlist enforcement, API discovery/selection, and durable specialist identity.
 
-**Phase 2 foundation (this change):** immutable child contract/result/acceptance schemas, strict least-privilege validation, filtered child tool schemas, parent/child journal lineage, bounded child concurrency, one-level cancellation propagation, cooperative deadline settlement, and durable parent result collection/acceptance.
+**Phase 2 foundation:** immutable child contract/result/acceptance schemas, strict least-privilege validation, filtered child tool schemas, parent/child journal lineage, bounded child concurrency, one-level cancellation propagation, cooperative deadline settlement, and durable parent result collection/acceptance.
 
-**Not yet implemented:** model-facing delegation tool/API, provider/tool hard interruption or native request deadlines, immutable artifact storage/handoff and reference validation, model-driven parent result review, cross-agent debate, and specialist performance scoring.
+**Phase 2.3 (this change):** immutable content-addressed child artifacts, MissionJournal ownership metadata, bounded attachment/read paths, integrity validation during collection, and artifact-aware acceptance digests.
+
+**Not yet implemented:** model-facing delegation tool/API, provider/tool hard interruption or native request deadlines, automatic factual/source verification, model-driven parent result review, cross-agent debate, and specialist performance scoring. Retention/export/delete UI and explicit garbage-collection policy remain separate Mission data-lifecycle work.
 
 ## Next acceptance gates
 
+- Verify artifact attach/list/read, content deduplication, per-child limits, corrupt blob rejection, and journal restoration on the canonical repository test runner.
 - Verify one researcher child and one reviewer child through the internal MissionRunner primitive, including tool-schema and runtime scope enforcement.
 - Verify cancellation/deadline and approval-wake races with the actual configured BrainClient and canonical HARK tools on a running host.
-- Add an immutable artifact store with reference ownership, integrity, and size limits before allowing non-empty artifact_refs.
 - Add a model-facing delegation entrypoint only after these handoff and acceptance primitives have independent runtime tests.
