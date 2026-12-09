@@ -19,6 +19,7 @@ class AgentSpec:
     instructions: str
     trigger_terms: tuple[str, ...]
     allowed_tools: Optional[frozenset[str]]
+    allowed_tool_actions: tuple[tuple[str, frozenset[str]], ...] = ()
     approval_gated_tools: frozenset[str] = frozenset()
 
     def public_dict(self) -> dict[str, object]:
@@ -29,14 +30,15 @@ class AgentSpec:
             "description": self.description,
             "trigger_terms": list(self.trigger_terms),
             "allowed_tools": sorted(self.allowed_tools) if self.allowed_tools is not None else None,
+            "allowed_tool_actions": {
+                tool: sorted(actions) for tool, actions in self.allowed_tool_actions
+            },
             "approval_gated_tools": sorted(self.approval_gated_tools),
         }
 
 
-_READ_TOOLS = frozenset({
-    "ask_web", "recall_memory", "search_conversations",
-    "read_file", "grep_project", "run_readonly", "system_check",
-})
+_READ_TOOLS = frozenset({"ask_web", "recall_memory", "files", "shell"})
+_READ_FILE_ACTIONS = frozenset({"list", "find", "read", "grep"})
 
 _PROFILES = (
     AgentSpec(
@@ -64,9 +66,8 @@ _PROFILES = (
             "research", "investigate", "benchmark", "compare", "find sources",
             "ค้นคว้า", "วิจัย", "เปรียบเทียบ", "หาข้อมูล", "สำรวจ",
         ),
-        allowed_tools=frozenset({
-            "ask_web", "recall_memory", "search_conversations", "read_file", "grep_project",
-        }),
+        allowed_tools=frozenset({"ask_web", "recall_memory", "files"}),
+        allowed_tool_actions=(("files", _READ_FILE_ACTIONS),),
     ),
     AgentSpec(
         id="architect",
@@ -82,6 +83,7 @@ _PROFILES = (
             "ออกแบบ", "สถาปัตยกรรม", "วางระบบ", "โครงสร้างระบบ",
         ),
         allowed_tools=_READ_TOOLS,
+        allowed_tool_actions=(("files", _READ_FILE_ACTIONS),),
     ),
     AgentSpec(
         id="implementer",
@@ -97,11 +99,9 @@ _PROFILES = (
             "implement", "build", "create", "fix", "patch", "refactor",
             "สร้าง", "พัฒนา", "แก้โค้ด", "ลงมือ",
         ),
-        allowed_tools=frozenset({
-            "read_file", "grep_project", "run_readonly", "system_check",
-            "edit_line",
-        }),
-        approval_gated_tools=frozenset({"edit_line"}),
+        allowed_tools=frozenset({"files", "shell", "ask_web", "recall_memory"}),
+        allowed_tool_actions=(("files", frozenset({"list", "find", "read", "grep", "write"})),),
+        approval_gated_tools=frozenset({"files", "shell"}),
     ),
     AgentSpec(
         id="tester",
@@ -116,9 +116,8 @@ _PROFILES = (
             "test", "testing", "verify", "verification", "regression", "continuous integration", "pipeline",
             "ทดสอบ", "พิสูจน์", "ตรวจผล", "ยืนยันผล",
         ),
-        allowed_tools=frozenset({
-            "read_file", "grep_project", "run_readonly", "system_check",
-        }),
+        allowed_tools=frozenset({"files", "shell"}),
+        allowed_tool_actions=(("files", _READ_FILE_ACTIONS),),
     ),
     AgentSpec(
         id="security",
@@ -133,9 +132,8 @@ _PROFILES = (
             "security", "vulnerability", "threat", "permission", "credential", "secret",
             "ความปลอดภัย", "ช่องโหว่", "สิทธิ์", "ข้อมูลลับ",
         ),
-        allowed_tools=frozenset({
-            "ask_web", "recall_memory", "read_file", "grep_project", "run_readonly",
-        }),
+        allowed_tools=frozenset({"ask_web", "recall_memory", "files", "shell"}),
+        allowed_tool_actions=(("files", _READ_FILE_ACTIONS),),
     ),
     AgentSpec(
         id="reviewer",
@@ -151,6 +149,7 @@ _PROFILES = (
             "รีวิว", "ตรวจโค้ด", "ตรวจ pr", "ตรวจ pull request",
         ),
         allowed_tools=_READ_TOOLS,
+        allowed_tool_actions=(("files", _READ_FILE_ACTIONS),),
     ),
     AgentSpec(
         id="verifier",
@@ -165,9 +164,8 @@ _PROFILES = (
             "verify outcome", "postcondition", "confirm effect", "prove completion",
             "ตรวจว่าทำสำเร็จ", "ยืนยันการทำงาน", "พิสูจน์ผลลัพธ์",
         ),
-        allowed_tools=frozenset({
-            "read_file", "grep_project", "run_readonly", "system_check",
-        }),
+        allowed_tools=frozenset({"files", "shell"}),
+        allowed_tool_actions=(("files", _READ_FILE_ACTIONS),),
     ),
 )
 
