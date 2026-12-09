@@ -1069,7 +1069,11 @@ class MissionRunner:
         ):
             raise ValueError("mission is not a direct child of this parent")
         contract = TaskContract.from_dict(child.task_contract)
-        if contract.parent_mission_id != parent_id or contract.task_id != child.task_id:
+        if (
+            contract.parent_mission_id != parent_id
+            or contract.task_id != child.task_id
+            or contract.agent_id != child.agent_id
+        ):
             raise ValueError("persisted child task contract does not match mission lineage")
         with parent._state_lock:
             if parent._done_ev.is_set() or parent.state in TERMINAL_STATES or parent._cancel_flag:
@@ -1078,6 +1082,13 @@ class MissionRunner:
                 if child._done_ev.is_set() or child.state in TERMINAL_STATES or child._cancel_flag:
                     raise RuntimeError("artifact attachment requires an active child worker")
                 refs = tuple(ArtifactRef.from_dict(item) for item in child.artifacts)
+                for existing in refs:
+                    if (
+                        existing.parent_mission_id != parent_id
+                        or existing.task_id != contract.task_id
+                        or existing.child_mission_id != child_id
+                    ):
+                        raise ValueError("artifact owner identity does not match the child mission lineage")
                 if len(refs) >= MAX_ARTIFACTS_PER_CHILD:
                     raise ValueError(f"child artifact count exceeds {MAX_ARTIFACTS_PER_CHILD}")
                 if sum(ref.size_bytes for ref in refs) + (
@@ -1116,6 +1127,12 @@ class MissionRunner:
         if not child.task_contract:
             raise ValueError("child task contract is missing from the mission journal")
         contract = TaskContract.from_dict(child.task_contract)
+        if (
+            contract.parent_mission_id != parent_id
+            or contract.task_id != child.task_id
+            or contract.agent_id != child.agent_id
+        ):
+            raise ValueError("persisted child task contract does not match mission lineage")
         refs: list[ArtifactRef] = []
         seen: set[str] = set()
         total = 0
