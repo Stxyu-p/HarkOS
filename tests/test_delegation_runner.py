@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from hark.agent import MissionRunner, MissionState
-from hark.agent.delegation import build_task_contract
+from hark.agent.delegation import MAX_CHILD_TASKS_PER_PARENT, build_task_contract
 
 
 def _parent_brain(entered: threading.Event, release: threading.Event):
@@ -824,3 +824,34 @@ def test_parent_cannot_accept_non_child_or_review_after_parent_is_terminal(tmp_p
             accepted=False,
             note="This parent is already finished.",
         )
+
+
+def test_parent_has_a_fixed_total_child_task_budget(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    for index in range(MAX_CHILD_TASKS_PER_PARENT):
+        child_id = runner.start_child_mission(
+            parent_id,
+            _contract(parent_id, f"task-budget-{index}"),
+            brain=lambda *_args, **_kwargs: {"text": "Child result.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+        assert runner.wait(child_id, timeout=3).state == MissionState.DONE
+
+    with pytest.raises(RuntimeError, match="child-task limit"):
+        runner.start_child_mission(
+            parent_id,
+            _contract(parent_id, "task-budget-overflow"),
+            brain=lambda *_args, **_kwargs: {"text": "Must not start.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
