@@ -1110,3 +1110,68 @@ def test_child_result_collection_fails_closed_when_artifact_blob_is_corrupt(tmp_
 
     parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_parent_acceptance_digest_binds_artifact_content_metadata(tmp_path: Path):
+    from hark.agent.runner import _canonical_digest
+
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    contract = build_task_contract(
+        task_id="task-artifact-digest",
+        parent_mission_id=parent_id,
+        agent_id="researcher",
+        objective="Produce source-backed findings",
+        acceptance_criteria=("Includes an evidence artifact",),
+    )
+    child_entered, child_release = threading.Event(), threading.Event()
+    child_id = runner.start_child_mission(
+        parent_id,
+        contract,
+        brain=_child_brain(child_entered, child_release),
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+    ref = runner.attach_child_artifact(
+        parent_id,
+        child_id,
+        b"verified content bytes",
+        filename="evidence.txt",
+        media_type="text/plain",
+    )
+    child_release.set()
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None and child.state == MissionState.DONE
+    result = runner.collect_child_result(parent_id, child_id)
+    receipt = runner.accept_child_result(
+        parent_id,
+        child_id,
+        accepted=True,
+        note="The evidence artifact is attached and integrity-checked.",
+        criteria_met=("Includes an evidence artifact",),
+    )
+
+    expected_digest = _canonical_digest({
+        "task_id": result.task_id,
+        "child_mission_id": result.child_mission_id,
+        "agent_id": result.agent_id,
+        "status": result.status.value,
+        "summary": result.summary,
+        "artifacts": [{
+            "artifact_id": ref.artifact_id,
+            "sha256": ref.sha256,
+            "size_bytes": ref.size_bytes,
+            "media_type": ref.media_type,
+        }],
+    })
+    assert receipt.result_digest == expected_digest
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
