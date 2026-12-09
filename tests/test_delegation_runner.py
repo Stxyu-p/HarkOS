@@ -487,7 +487,9 @@ def test_child_deadline_blocks_approval_resumed_after_expiry(tmp_path: Path):
         def wait(self, timeout=None):
             signaled = self._event.wait(timeout)
             if signaled:
-                threading.Event().wait(0.35)
+                # The approval is posted before the deadline; this fake worker
+                # deliberately observes the wake only after the deadline.
+                threading.Event().wait(0.9)
             return signaled
 
     runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
@@ -532,7 +534,8 @@ def test_child_deadline_blocks_approval_resumed_after_expiry(tmp_path: Path):
 
     assert child is not None and child.state == MissionState.WAITING_APPROVAL
     child._resume_ev = DelayedWakeEvent()
-    assert threading.Event().wait(0.8) is False
+    # Preserve enough headroom for the resume persistence call on slower CI hosts.
+    assert threading.Event().wait(0.1) is False
     assert runner.resume(child_id, approved=True, source="ui_click") is True
 
     child = runner.wait(child_id, timeout=3)
