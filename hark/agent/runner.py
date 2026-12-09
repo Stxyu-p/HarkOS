@@ -26,7 +26,15 @@ from typing import Any, Callable, Optional
 
 from hark_paths import resolve_user_paths
 
-from .delegation import MAX_CHILD_TIMEOUT_SECONDS, TaskContract, TaskStatus
+from .delegation import (
+    MAX_CHILD_TIMEOUT_SECONDS,
+    TaskAcceptance,
+    TaskContract,
+    TaskDecision,
+    TaskResult,
+    TaskStatus,
+    validate_task_result,
+)
 from .specialists import get_agent, restrict_tool_parameters
 
 
@@ -341,6 +349,8 @@ class MissionRecord:
     timeout_seconds: Optional[int] = None
     task_status: Optional[str] = None
     child_mission_ids: list[str] = field(default_factory=list)
+    task_contract: Optional[dict[str, Any]] = None
+    child_acceptances: list[dict[str, Any]] = field(default_factory=list)
     allowed_tools: Optional[tuple[str, ...]] = None
     allowed_tool_actions: tuple[tuple[str, tuple[str, ...]], ...] = ()
     _child_slot_acquired: bool = field(default=False, repr=False)
@@ -355,6 +365,8 @@ class MissionRecord:
                 "parent_mission_id": self.parent_mission_id, "task_id": self.task_id,
                 "timeout_seconds": self.timeout_seconds, "task_status": self.task_status,
                 "child_mission_ids": list(self.child_mission_ids),
+                "task_contract": dict(self.task_contract) if self.task_contract is not None else None,
+                "child_acceptances": [dict(item) for item in self.child_acceptances],
                 "allowed_tools": list(self.allowed_tools) if self.allowed_tools is not None else None,
                 "allowed_tool_actions": {
                     tool: list(actions) for tool, actions in self.allowed_tool_actions
@@ -497,6 +509,8 @@ class MissionJournal:
             "timeout_seconds": rec.timeout_seconds,
             "task_status": rec.task_status,
             "child_mission_ids": list(rec.child_mission_ids),
+            "task_contract": dict(rec.task_contract) if rec.task_contract is not None else None,
+            "child_acceptances": [dict(item) for item in rec.child_acceptances],
             "allowed_tools": list(rec.allowed_tools) if rec.allowed_tools is not None else None,
             "allowed_tool_actions": {
                 tool: list(actions) for tool, actions in rec.allowed_tool_actions
@@ -731,6 +745,14 @@ class MissionRunner:
                     str(child_id) for child_id in (payload.get("child_mission_ids") or [])
                     if str(child_id).strip()
                 ],
+                task_contract=(
+                    dict(payload["task_contract"])
+                    if isinstance(payload.get("task_contract"), dict) else None
+                ),
+                child_acceptances=[
+                    dict(item) for item in (payload.get("child_acceptances") or [])
+                    if isinstance(item, dict)
+                ],
                 allowed_tools=(
                     tuple(sorted({str(tool).strip() for tool in payload.get("allowed_tools", []) if str(tool).strip()}))
                     if isinstance(payload.get("allowed_tools"), list) else None
@@ -802,6 +824,7 @@ class MissionRunner:
         task_id: Optional[str] = None,
         _child_slot_acquired: bool = False,
         _timeout_seconds: Optional[int] = None,
+        _task_contract: Optional[TaskContract] = None,
     ) -> str:
         """Start mission in background daemon thread; returns mission_id immediately (<300ms)."""
         if _timeout_seconds is not None and (
@@ -812,6 +835,12 @@ class MissionRunner:
             raise ValueError(
                 f"_timeout_seconds must be an integer between 1 and {MAX_CHILD_TIMEOUT_SECONDS}"
             )
+        if _task_contract is not None and (
+            not isinstance(_task_contract, TaskContract)
+            or _task_contract.parent_mission_id != str(parent_mission_id or "").strip()
+            or _task_contract.task_id != str(task_id or "").strip()
+        ):
+            raise ValueError("child task contract identity does not match mission identity")
         mid = f"mission-{uuid.uuid4().hex[:10]}"
         rec = MissionRecord(
             id=mid,
@@ -819,6 +848,7 @@ class MissionRunner:
             agent_id=str(agent_id or "generalist"),
             parent_mission_id=str(parent_mission_id or "").strip() or None,
             task_id=str(task_id or "").strip() or None,
+            task_contract=_task_contract.to_dict() if _task_contract is not None else None,
             timeout_seconds=_timeout_seconds,
             _deadline_monotonic=(
                 time.monotonic() + _timeout_seconds if _timeout_seconds is not None else None
@@ -973,6 +1003,7 @@ class MissionRunner:
                     task_id=contract.task_id,
                     _child_slot_acquired=True,
                     _timeout_seconds=contract.timeout_seconds,
+                    _task_contract=contract,
                 )
                 slot_transferred = True
                 parent.child_mission_ids.append(child_id)
@@ -987,6 +1018,152 @@ class MissionRunner:
                 if child_id:
                     self.cancel(child_id)
                 raise
+
+    def collect_child_result(
+        self,
+        parent_mission_id: str,
+        child_mission_id: str,
+    ) -> TaskResult:
+        """Return a bounded result from one direct child after its worker has stopped."""
+        parent_id = str(parent_mission_id or "").strip()
+        child_id = str(child_mission_id or "").strip()
+        parent = self.get_mission(parent_id)
+        if parent is None:
+            raise ValueError(f"Unknown parent mission '{parent_id}'")
+        child = self.get_mission(child_id)
+        if child is None or child.parent_mission_id != parent_id or child_id not in parent.child_mission_ids:
+            raise ValueError("mission is not a direct child of this parent")
+        if not child._done_ev.is_set() or child.state not in TERMINAL_STATES:
+            raise RuntimeError("child worker is still running; result collection requires worker completion")
+        if child.task_contract is None:
+            raise ValueError("child task contract is missing from the mission journal")
+        contract = TaskContract.from_dict(child.task_contract)
+        if (
+            contract.parent_mission_id != parent_id
+            or contract.task_id != child.task_id
+            or contract.agent_id != child.agent_id
+        ):
+            raise ValueError("persisted child task contract does not match mission lineage")
+
+        if child.task_status:
+            try:
+                result_status = TaskStatus(child.task_status)
+            except ValueError:
+                result_status = TaskStatus.UNKNOWN
+        elif child.state == MissionState.DONE:
+            result_status = TaskStatus.COMPLETED
+        elif child.state == MissionState.FAILED:
+            result_status = TaskStatus.FAILED
+        elif child.state == MissionState.CANCELLED:
+            result_status = TaskStatus.CANCELLED
+        elif child.state == MissionState.INTERRUPTED:
+            result_status = TaskStatus.INTERRUPTED
+        else:
+            result_status = TaskStatus.UNKNOWN
+
+        summary = child.result if result_status == TaskStatus.COMPLETED else (child.error or child.result)
+        if not summary:
+            summary = f"Child mission ended with status '{result_status.value}'."
+        result = TaskResult(
+            task_id=contract.task_id,
+            agent_id=contract.agent_id,
+            status=result_status,
+            summary=summary,
+            artifact_refs=(),
+            child_mission_id=child_id,
+        )
+        return validate_task_result(contract, result, child_mission_id=child_id)
+
+    def get_child_acceptance(
+        self,
+        parent_mission_id: str,
+        child_mission_id: str,
+    ) -> Optional[TaskAcceptance]:
+        parent_id = str(parent_mission_id or "").strip()
+        child_id = str(child_mission_id or "").strip()
+        parent = self.get_mission(parent_id)
+        if parent is None:
+            return None
+        for payload in parent.child_acceptances:
+            if str(payload.get("child_mission_id") or "") == child_id:
+                return TaskAcceptance.from_dict(payload)
+        return None
+
+    def accept_child_result(
+        self,
+        parent_mission_id: str,
+        child_mission_id: str,
+        *,
+        accepted: bool,
+        note: str,
+        criteria_met: tuple[str, ...] = (),
+    ) -> TaskAcceptance:
+        """Record the parent's single terminal decision for a completed direct child."""
+        if not isinstance(accepted, bool):
+            raise ValueError("accepted must be a boolean decision")
+        parent_id = str(parent_mission_id or "").strip()
+        child_id = str(child_mission_id or "").strip()
+        parent = self.get_mission(parent_id)
+        if parent is None:
+            raise ValueError(f"Unknown parent mission '{parent_id}'")
+        child = self.get_mission(child_id)
+        if child is None or child.parent_mission_id != parent_id or child_id not in parent.child_mission_ids:
+            raise ValueError("mission is not a direct child of this parent")
+
+        if isinstance(criteria_met, (str, bytes)):
+            raise ValueError("criteria_met must be a collection of acceptance criteria")
+        criteria = tuple(str(item).strip() for item in criteria_met)
+        normalized_note = str(note or "").strip()
+        prior = self.get_child_acceptance(parent_id, child_id)
+        if prior is not None:
+            same_decision = (
+                prior.decision == (TaskDecision.ACCEPTED if accepted else TaskDecision.REJECTED)
+                and prior.note == normalized_note
+                and prior.criteria_met == criteria
+            )
+            if same_decision:
+                return prior
+            raise ValueError("child result has already been reviewed")
+
+        with parent._state_lock:
+            if parent._done_ev.is_set() or parent.state in TERMINAL_STATES or parent._cancel_flag:
+                raise ValueError("child results can only be reviewed by an active parent mission")
+            result = self.collect_child_result(parent_id, child_id)
+            child_contract = TaskContract.from_dict(child.task_contract or {})
+            if accepted:
+                if result.status != TaskStatus.COMPLETED:
+                    raise ValueError("only a completed child result can be accepted")
+                required = child_contract.acceptance_criteria
+                if not required:
+                    raise ValueError("child contract must define acceptance criteria before acceptance")
+                if len(set(criteria)) != len(criteria) or set(criteria) != set(required):
+                    raise ValueError("acceptance must explicitly satisfy all acceptance criteria")
+            elif criteria:
+                raise ValueError("rejected results cannot mark acceptance criteria as met")
+
+            digest = _canonical_digest({
+                "task_id": result.task_id,
+                "child_mission_id": result.child_mission_id,
+                "agent_id": result.agent_id,
+                "status": result.status.value,
+                "summary": result.summary,
+                "artifact_refs": list(result.artifact_refs),
+            })
+            receipt = TaskAcceptance(
+                parent_mission_id=parent_id,
+                task_id=result.task_id,
+                child_mission_id=child_id,
+                decision=TaskDecision.ACCEPTED if accepted else TaskDecision.REJECTED,
+                result_status=result.status,
+                note=normalized_note,
+                result_digest=digest,
+                criteria_met=criteria,
+                reviewed_at=time.time(),
+            )
+            parent.child_acceptances.append(receipt.to_dict())
+            parent.updated_at = time.time()
+            self._persist(parent)
+            return receipt
 
     def get_mission(self, mission_id: str) -> Optional[MissionRecord]:
         with self._lock:
