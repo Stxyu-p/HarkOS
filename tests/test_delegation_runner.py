@@ -863,3 +863,193 @@ def test_parent_has_a_fixed_total_child_task_budget(tmp_path: Path):
 
     parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_artifact_is_owned_persisted_collected_and_read_by_parent(tmp_path: Path):
+    journal = tmp_path / "missions.sqlite3"
+    snapshot_root = tmp_path / "snapshots"
+    runner = MissionRunner(snapshot_root=snapshot_root, journal_path=journal)
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    contract = build_task_contract(
+        task_id="task-artifact-handoff",
+        parent_mission_id=parent_id,
+        agent_id="researcher",
+        objective="Collect source-backed research",
+        acceptance_criteria=("Provides source evidence",),
+    )
+    child_entered, child_release = threading.Event(), threading.Event()
+    child_id = runner.start_child_mission(
+        parent_id,
+        contract,
+        brain=_child_brain(child_entered, child_release),
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+
+    data = b"# Findings\nEvidence is stored by content hash.\n"
+    ref = runner.attach_child_artifact(
+        parent_id,
+        child_id,
+        data,
+        filename="findings.md",
+        media_type="text/markdown",
+    )
+    assert ref.parent_mission_id == parent_id
+    assert ref.task_id == contract.task_id
+    assert ref.child_mission_id == child_id
+    assert runner.list_child_artifacts(parent_id, child_id) == (ref,)
+
+    child_release.set()
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None and child.state == MissionState.DONE
+    result = runner.collect_child_result(parent_id, child_id)
+    assert result.artifact_refs == (ref.artifact_id,)
+    assert runner.read_child_artifact(parent_id, child_id, ref.artifact_id) == data
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+    restored = MissionRunner(
+        snapshot_root=snapshot_root,
+        journal_path=journal,
+        restore_on_init=True,
+    )
+    assert restored.list_child_artifacts(parent_id, child_id) == (ref,)
+    assert restored.collect_child_result(parent_id, child_id) == result
+    assert restored.read_child_artifact(parent_id, child_id, ref.artifact_id) == data
+
+
+def test_child_artifact_attachment_rejects_foreign_and_finished_missions(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-artifact-owner"),
+        brain=lambda *_args, **_kwargs: {"text": "Child complete.", "tool_calls": []},
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None and child.state == MissionState.DONE
+
+    with pytest.raises(ValueError, match="direct child"):
+        runner.attach_child_artifact(
+            "different-parent",
+            child_id,
+            b"not allowed",
+            filename="foreign.txt",
+            media_type="text/plain",
+        )
+    with pytest.raises(RuntimeError, match="active child"):
+        runner.attach_child_artifact(
+            parent_id,
+            child_id,
+            b"too late",
+            filename="late.txt",
+            media_type="text/plain",
+        )
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_artifact_count_and_total_size_are_bounded(tmp_path: Path):
+    from hark.agent.artifacts import (
+        MAX_ARTIFACT_BYTES_PER_CHILD,
+        MAX_ARTIFACTS_PER_CHILD,
+    )
+
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+    child_entered, child_release = threading.Event(), threading.Event()
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-artifact-budget"),
+        brain=_child_brain(child_entered, child_release),
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+
+    data = b"x" * (MAX_ARTIFACT_BYTES_PER_CHILD // MAX_ARTIFACTS_PER_CHILD)
+    for index in range(MAX_ARTIFACTS_PER_CHILD):
+        runner.attach_child_artifact(
+            parent_id,
+            child_id,
+            data,
+            filename=f"evidence-{index}.bin",
+            media_type="application/octet-stream",
+        )
+    with pytest.raises(ValueError, match="artifact count"):
+        runner.attach_child_artifact(
+            parent_id,
+            child_id,
+            b"x",
+            filename="overflow.bin",
+            media_type="application/octet-stream",
+        )
+
+    child_release.set()
+    assert runner.wait(child_id, timeout=3).state == MissionState.DONE
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_result_collection_fails_closed_when_artifact_blob_is_corrupt(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+    child_entered, child_release = threading.Event(), threading.Event()
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-artifact-corrupt"),
+        brain=_child_brain(child_entered, child_release),
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+    ref = runner.attach_child_artifact(
+        parent_id,
+        child_id,
+        b"trusted before corruption",
+        filename="evidence.txt",
+        media_type="text/plain",
+    )
+    child_release.set()
+    assert runner.wait(child_id, timeout=3).state == MissionState.DONE
+
+    runner._artifact_store.blob_path(ref.sha256).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="SHA-256"):
+        runner.collect_child_result(parent_id, child_id)
+    with pytest.raises(ValueError, match="SHA-256"):
+        runner.accept_child_result(
+            parent_id,
+            child_id,
+            accepted=True,
+            note="Cannot accept corrupted evidence.",
+            criteria_met=(),
+        )
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
