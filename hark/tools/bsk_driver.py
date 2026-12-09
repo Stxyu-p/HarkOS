@@ -275,6 +275,7 @@ class BskLiveDriver:
             self._snapshot_context_id = ""
             self._snapshot_observation_id = ""
 
+    @_serialized
     def invalidate_local_context(self) -> None:
         """Forget session and snapshot refs before handing browser control to another provider."""
         self._clear_session_state()
