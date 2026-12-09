@@ -1322,7 +1322,10 @@ def start_mission(
             return sp.select_skill(mission_goal)
         return None
 
-    def _mission_tool_schemas(allowed_tools: Optional[frozenset[str]] = None) -> list[dict[str, Any]]:
+    def _mission_tool_schemas(
+        allowed_tools: Optional[frozenset[str]] = None,
+        allowed_tool_actions: Optional[dict[str, frozenset[str]]] = None,
+    ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for entry in _tools().REGISTRY.catalog(settings):
             decl = entry.get("declaration") or {}
@@ -1336,7 +1339,17 @@ def start_mission(
                 "description": str(decl.get("description") or ""),
             }
             if decl.get("parameters"):
-                fn_obj["parameters"] = decl["parameters"]
+                fn_obj["parameters"] = copy.deepcopy(decl["parameters"])
+            action_scope = (allowed_tool_actions or {}).get(name)
+            if action_scope is not None:
+                properties = (fn_obj.get("parameters") or {}).get("properties") or {}
+                action_schema = properties.get("action")
+                if isinstance(action_schema, dict):
+                    declared = action_schema.get("enum")
+                    if isinstance(declared, list):
+                        action_schema["enum"] = [item for item in declared if item in action_scope]
+                    else:
+                        action_schema["enum"] = sorted(action_scope)
             out.append({"type": "function", "function": fn_obj})
         return out
 
@@ -1349,10 +1362,11 @@ def start_mission(
         approval_queue=APPROVAL_QUEUE,
         max_steps=steps,
         verifier=_mission_verifier,
-        tools=_mission_tool_schemas(agent.allowed_tools),
+        tools=_mission_tool_schemas(agent.allowed_tools, dict(agent.allowed_tool_actions)),
         agent_id=agent.id,
         system_prompt=agent.instructions,
         allowed_tools=agent.allowed_tools,
+        allowed_tool_actions=dict(agent.allowed_tool_actions),
     )
 
 
