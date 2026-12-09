@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import pytest
+
+from hark.agent import MissionRunner, MissionState
+from hark.agent.delegation import build_task_contract
+
+
+def _parent_brain(entered: threading.Event, release: threading.Event):
+    def brain(_messages, system="", tools=None):
+        entered.set()
+        release.wait(timeout=5)
+        return {"text": "Parent complete.", "tool_calls": []}
+    return brain
+
+
+def _child_brain(entered: threading.Event, release: threading.Event):
+    def brain(_messages, system="", tools=None):
+        entered.set()
+        release.wait(timeout=5)
+        return {"text": "Child research complete.", "tool_calls": []}
+    return brain
+
+
+def _contract(parent_id: str, task_id: str, *, max_steps: int = 3):
+    return build_task_contract(
+        task_id=task_id,
+        parent_mission_id=parent_id,
+        agent_id="researcher",
+        objective="Research the bounded child task",
+        max_steps=max_steps,
+    )
+
+
+def test_child_mission_persists_parent_task_lineage_and_child_list(tmp_path: Path):
+    journal = tmp_path / "missions.sqlite3"
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=journal)
+    parent_id = runner.start_mission(
+        "Parent task",
+        lambda *_args, **_kwargs: {"text": "Parent complete.", "tool_calls": []},
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-lineage-1"),
+        brain=lambda *_args, **_kwargs: {"text": "Child complete.", "tool_calls": []},
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    child = runner.wait(child_id, timeout=3)
+
+    assert child is not None and child.state == MissionState.DONE
+    assert child.parent_mission_id == parent_id
+    assert child.task_id == "task-lineage-1"
+    assert runner.get_mission(parent_id).child_mission_ids == [child_id]
+
+    restored = MissionRunner(
+        snapshot_root=tmp_path / "snapshots",
+        journal_path=journal,
+        restore_on_init=True,
+    )
+    restored_child = restored.get_mission(child_id)
+    restored_parent = restored.get_mission(parent_id)
+    assert restored_child is not None
+    assert restored_parent is not None
+    assert restored_child.parent_mission_id == parent_id
+    assert restored_child.task_id == "task-lineage-1"
+    assert restored_parent.child_mission_ids == [child_id]
+
+
+def test_child_mission_requires_live_top_level_parent_and_matching_contract(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_id = runner.start_mission(
+        "Parent task",
+        lambda *_args, **_kwargs: {"text": "Parent complete.", "tool_calls": []},
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    runner.wait(parent_id, timeout=3)
+    other_parent_id = runner.start_mission(
+        "Other parent",
+        lambda *_args, **_kwargs: {"text": "Other complete.", "tool_calls": []},
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    runner.wait(other_parent_id, timeout=3)
+
+    with pytest.raises(ValueError, match="active parent"):
+        runner.start_child_mission(
+            parent_id,
+            _contract(parent_id, "task-dead-parent"),
+            brain=lambda *_args, **_kwargs: {"text": "Child complete.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+    with pytest.raises(ValueError, match="parent mission ID"):
+        runner.start_child_mission(
+            other_parent_id,
+            _contract(parent_id, "task-wrong-parent"),
+            brain=lambda *_args, **_kwargs: {"text": "Child complete.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+
+
+def test_child_mission_rejects_recursion_and_duplicate_task_ids(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-unique"),
+        brain=lambda *_args, **_kwargs: {"text": "Child complete.", "tool_calls": []},
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    runner.wait(child_id, timeout=3)
+
+    with pytest.raises(ValueError, match="recursively"):
+        runner.start_child_mission(
+            child_id,
+            _contract(child_id, "task-recursive"),
+            brain=lambda *_args, **_kwargs: {"text": "Nested child.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+    with pytest.raises(ValueError, match="already exists"):
+        runner.start_child_mission(
+            parent_id,
+            _contract(parent_id, "task-unique"),
+            brain=lambda *_args, **_kwargs: {"text": "Duplicate child.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_concurrency_slot_is_held_until_worker_actually_stops(tmp_path: Path):
+    runner = MissionRunner(
+        snapshot_root=tmp_path / "snapshots",
+        journal_path=tmp_path / "missions.sqlite3",
+        max_child_concurrency=1,
+    )
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    child_entered, child_release = threading.Event(), threading.Event()
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-slot-1"),
+        brain=_child_brain(child_entered, child_release),
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+    assert runner.cancel(child_id) is True
+
+    second_contract = _contract(parent_id, "task-slot-2")
+    with pytest.raises(RuntimeError, match="concurrency limit"):
+        runner.start_child_mission(
+            parent_id,
+            second_contract,
+            brain=lambda *_args, **_kwargs: {"text": "Should not start.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+
+    child = runner.get_mission(child_id)
+    assert child is not None
+    assert not child._done_ev.is_set()
+
+    child_release.set()
+    assert runner.wait(child_id, timeout=3).state == MissionState.CANCELLED
+    second_id = runner.start_child_mission(
+        parent_id,
+        second_contract,
+        brain=lambda *_args, **_kwargs: {"text": "Second child complete.", "tool_calls": []},
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert runner.wait(second_id, timeout=3).state == MissionState.DONE
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_cancelling_parent_propagates_to_children_but_does_not_claim_stopped_early(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    child_entered, child_release = threading.Event(), threading.Event()
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-cancel-propagation"),
+        brain=_child_brain(child_entered, child_release),
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+
+    assert runner.cancel(parent_id) is True
+    child = runner.get_mission(child_id)
+    assert child is not None
+    assert child._cancel_flag is True
+    assert not child._done_ev.is_set()
+
+    child_release.set()
+    parent_release.set()
+    assert runner.wait(child_id, timeout=3).state == MissionState.CANCELLED
+    assert runner.wait(parent_id, timeout=3).state == MissionState.CANCELLED
