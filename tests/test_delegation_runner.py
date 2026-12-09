@@ -812,6 +812,14 @@ def test_parent_cannot_accept_non_child_or_review_after_parent_is_terminal(tmp_p
     other_parent_release.set()
     assert runner.wait(other_parent_id, timeout=3).state == MissionState.DONE
 
+    own_child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-own-child"),
+        brain=lambda *_args, **_kwargs: {"text": "Owned child result.", "tool_calls": []},
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert runner.wait(own_child_id, timeout=3).state == MissionState.DONE
+
     with pytest.raises(ValueError, match="not a direct child"):
         runner.collect_child_result(parent_id, other_child_id)
 
@@ -820,7 +828,7 @@ def test_parent_cannot_accept_non_child_or_review_after_parent_is_terminal(tmp_p
     with pytest.raises(ValueError, match="active parent"):
         runner.accept_child_result(
             parent_id,
-            other_child_id,
+            own_child_id,
             accepted=False,
             note="This parent is already finished.",
         )
