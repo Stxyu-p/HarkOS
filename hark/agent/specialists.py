@@ -6,6 +6,7 @@ memory stores, approval systems, or authority boundaries.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import copy
 import re
 from types import MappingProxyType
 from typing import Optional
@@ -170,6 +171,23 @@ _PROFILES = (
 )
 
 AGENTS = MappingProxyType({profile.id: profile for profile in _PROFILES})
+
+
+def restrict_tool_parameters(
+    parameters: dict[str, object],
+    allowed_actions: frozenset[str],
+) -> dict[str, object]:
+    """Copy a tool parameter schema and narrow its action enum without mutating the registry."""
+    result = copy.deepcopy(parameters)
+    properties = result.get("properties")
+    action_schema = properties.get("action") if isinstance(properties, dict) else None
+    if isinstance(action_schema, dict):
+        declared = action_schema.get("enum")
+        if isinstance(declared, list):
+            action_schema["enum"] = [item for item in declared if item in allowed_actions]
+        else:
+            action_schema["enum"] = sorted(allowed_actions)
+    return result
 
 
 def get_agent(agent_id: str) -> Optional[AgentSpec]:
