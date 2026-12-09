@@ -183,6 +183,8 @@ class ArtifactStore:
             except FileExistsError:
                 if path.is_symlink() or not path.is_file():
                     raise ValueError("existing artifact blob is not a regular file")
+                if path.stat().st_size != len(data):
+                    raise ValueError("existing artifact blob failed size integrity verification")
                 existing = path.read_bytes()
                 if len(existing) != len(data) or _sha256(existing) != _sha256(data):
                     raise ValueError("existing artifact blob failed SHA-256 integrity verification")
@@ -227,6 +229,8 @@ class ArtifactStore:
             if path.is_symlink():
                 raise ValueError("artifact blob path cannot be a symlink")
             if path.is_file():
+                if path.stat().st_size != len(data):
+                    raise ValueError("existing artifact blob failed size integrity verification")
                 existing = path.read_bytes()
                 if len(existing) != len(data) or _sha256(existing) != digest:
                     raise ValueError("existing artifact blob failed SHA-256 integrity verification")
@@ -260,6 +264,9 @@ class ArtifactStore:
             resolved = path.resolve(strict=True)
             if root not in resolved.parents or resolved.is_symlink():
                 raise ValueError("artifact blob path escapes the content store")
+            stat_result = resolved.stat()
+            if stat_result.st_size != ref.size_bytes or stat_result.st_size > MAX_ARTIFACT_BYTES:
+                raise ValueError("artifact blob size does not match its reference")
             data = resolved.read_bytes()
         except FileNotFoundError as exc:
             raise ValueError("artifact blob is missing") from exc
