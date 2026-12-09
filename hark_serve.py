@@ -61,13 +61,22 @@ def _load_plugin_api():
     return mod
 
 
-def _engine_source() -> str:
-    parts = sorted((ROOT / "src" / "engine").glob("*.js"))
-    return "".join(p.read_text(encoding="utf-8") for p in parts)
+_ASSET_CACHE: dict[str, tuple[float, str]] = {}
 
 
-def _style_source() -> str:
-    return (ROOT / "src" / "ui.css").read_text(encoding="utf-8")
+def _cached_asset(key: str, paths: list[Path]) -> str:
+    sig = 0.0
+    for p in paths:
+        try:
+            sig = max(sig, p.stat().st_mtime)
+        except OSError:
+            pass
+    hit = _ASSET_CACHE.get(key)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    text = "".join(p.read_text(encoding="utf-8") for p in paths)
+    _ASSET_CACHE[key] = (sig, text)
+    return text
 
 
 def _standalone_asset(name: str) -> str:
@@ -212,6 +221,15 @@ def create_app(
 
     app.include_router(api.router, prefix="/api/plugins/hark")
 
+    from fastapi.middleware.gzip import GZipMiddleware
+
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    def _static_response(text: str, media_type: str) -> PlainTextResponse:
+        resp = PlainTextResponse(text, media_type=media_type)
+        resp.headers["Cache-Control"] = "public, max-age=300"
+        return resp
+
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
         session_id, ui_token, _ = core.UI_SESSIONS.ensure_session(request.cookies.get("hark_ui_session"))
@@ -235,27 +253,25 @@ def create_app(
 
     @app.get("/app.css")
     async def app_css() -> PlainTextResponse:
-        return PlainTextResponse(_standalone_asset("app.css"), media_type="text/css; charset=utf-8")
+        return _static_response(_cached_asset("app.css", [ROOT / "src" / "standalone" / "app.css"]), "text/css; charset=utf-8")
 
     @app.get("/app.js")
     async def app_js() -> PlainTextResponse:
-        return PlainTextResponse(_standalone_asset("app.js"), media_type="application/javascript; charset=utf-8")
+        return _static_response(_cached_asset("app.js", [ROOT / "src" / "standalone" / "app.js"]), "application/javascript; charset=utf-8")
 
     @app.get("/js/{file_path:path}")
     async def standalone_js(file_path: str) -> PlainTextResponse:
         target = _resolve_standalone_js(file_path)
-        return PlainTextResponse(
-            target.read_text(encoding="utf-8"),
-            media_type="application/javascript; charset=utf-8",
-        )
+        return _static_response(_cached_asset(f"js:{file_path}", [target]), "application/javascript; charset=utf-8")
 
     @app.get("/engine.js")
     async def engine_js() -> PlainTextResponse:
-        return PlainTextResponse(_engine_source(), media_type="application/javascript; charset=utf-8")
+        parts = sorted((ROOT / "src" / "engine").glob("*.js"))
+        return _static_response(_cached_asset("engine", parts), "application/javascript; charset=utf-8")
 
     @app.get("/style.css")
     async def style_css() -> PlainTextResponse:
-        return PlainTextResponse(_style_source(), media_type="text/css; charset=utf-8")
+        return _static_response(_cached_asset("style.css", [ROOT / "src" / "ui.css"]), "text/css; charset=utf-8")
 
     @app.get("/favicon.svg")
     async def favicon_svg() -> PlainTextResponse:

@@ -82,10 +82,6 @@ def load_mcp_servers(home_dir: Optional[Path] = None) -> dict[str, dict[str, Any
     return out
 
 
-def enabled_mcp_servers(home_dir: Optional[Path] = None) -> dict[str, dict[str, Any]]:
-    return {n: c for n, c in load_mcp_servers(home_dir).items() if c.get("enabled", True)}
-
-
 def set_mcp_enabled(name: str, enabled: bool, home_dir: Optional[Path] = None) -> dict[str, Any]:
     """Turn one server on or off without deleting it (Hermes-style ``enabled``)."""
     name = str(name or "").strip()
@@ -122,17 +118,6 @@ def _token_file(name: str, home_dir: Optional[Path] = None) -> Path:
     return mcp_tokens_dir(home_dir) / f"{safe}.json"
 
 
-def save_oauth_tokens(name: str, tokens: dict[str, Any], home_dir: Optional[Path] = None) -> Path:
-    path = _token_file(name, home_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(tokens, indent=2, ensure_ascii=False), encoding="utf-8")
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
-    return path
-
-
 def oauth_access_token(name: str, home_dir: Optional[Path] = None) -> str:
     """A stored, still-valid bearer token for this server, or '' (refreshed when possible)."""
     if not name:
@@ -145,19 +130,6 @@ def oauth_access_token(name: str, home_dir: Optional[Path] = None) -> str:
         return hark_mcp_oauth.access_token(name, home_dir=home_dir)
     except Exception:
         return ""
-
-
-def oauth_status(name: str, home_dir: Optional[Path] = None) -> dict[str, Any]:
-    path = _token_file(name, home_dir)
-    if not path.is_file():
-        return {"authorized": False}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"authorized": False}
-    return {"authorized": bool(data.get("access_token")),
-            "expires_at": float(data.get("expires_at") or 0),
-            "scope": str(data.get("scope") or "")}
 
 
 class _McpHttpSession:
