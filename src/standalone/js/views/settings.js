@@ -112,6 +112,7 @@ export function createSettingsView(ctx) {
   const $ = id => document.getElementById(id)
   const el = {
     subline: $('settingsSubline'),
+    sysBadges: $('settingsSysBadges'),
     nav: $('settingsNav'),
     body: $('settingsBody')
   }
@@ -139,7 +140,7 @@ export function createSettingsView(ctx) {
           registered: res.registered || {},
           failed: res.failed || {}
         }
-        if (state.activeView === 'settings' && state.activeSettingsTab === 'hotkeys') render()
+        if (state.activeView === 'settings') render()
       }
     } catch {}
   }
@@ -356,6 +357,8 @@ export function createSettingsView(ctx) {
       `<h2 class="settings-section-title">Orb &amp; Appearance</h2>` +
       `<div class="skin-grid">${cards}</div>` +
       `<div class="setting-card">` +
+      `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Orb Intensity</span><span class="setting-row__hint">0 hides the orb · 55 calm default · 75+ expressive while tools run.</span></div>` +
+      `<input type="number" class="field-input field-input--num mono" data-setting="orb_intensity" min="0" max="100" value="${esc(Number(s.orb_intensity ?? 55))}" /></div>` +
       toggleRow('orb_floating', 'Floating Desktop Orb', 'Start native always-on-top desktop Orb overlay (lazy OFF by default).', Boolean(s.orb_floating)) +
       toggleRow('orb_gestures', 'Semantic Action Gestures', 'Show scanline, typing pulse, mission rim dots, and pass/fail bloom on the Orb.', s.orb_gestures !== false) +
       `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">OBS Broadcast Overlay</span><span class="setting-row__hint">Transparent or chroma-key Browser Source at <span class="mono">/overlay</span>.</span></div>` +
@@ -525,6 +528,32 @@ export function createSettingsView(ctx) {
       const m = window.harkSettingsModel(state.status)
       el.subline.textContent = m.line || 'Configure identity, hotkeys, brain routing, orb skins, voice, safety tiers, and memory.'
     }
+
+    const presetMatches = key => {
+      const patch = PRESETS[key]?.patch || {}
+      return Object.entries(patch).every(([k, v]) => s[k] === v)
+    }
+    document.querySelectorAll('.preset-card[data-preset]').forEach(btn => {
+      const active = presetMatches(btn.dataset.preset)
+      btn.classList.toggle('preset-card--active', active)
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false')
+      const badge = btn.querySelector('.preset-card__badge')
+      if (badge) badge.hidden = !active
+    })
+
+    if (el.sysBadges && state.status) {
+      const st = state.status
+      const badge = (label, value) =>
+        `<span class="sys-badge">${esc(label)} <b>${esc(value)}</b></span>`
+      el.sysBadges.innerHTML = [
+        badge('Persona', st.persona || s.persona || '—'),
+        badge('Model', st.model || '—'),
+        badge('Memory', st.memory_provider || st.memory || s.memory_provider || '—'),
+        badge('Keys', `${st.pool?.available ?? '—'}/${st.pool?.keys ?? '—'}`),
+        badge('Mode', s.app_mode || state.appMode || 'assistant'),
+        badge('Hotkeys', `${Object.keys(state.hotkeys?.registered || {}).length}/6`)
+      ].join('')
+    }
     const validTab = TABS.some(t => t.id === state.activeSettingsTab) ? state.activeSettingsTab : 'identity'
     state.activeSettingsTab = validTab
     if (TABS.some(t => t.id === validTab && t.group === 'advanced')) advancedOpen = true
@@ -610,6 +639,7 @@ export function createSettingsView(ctx) {
     const key = inp.dataset.setting
     let val = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' ? Number(inp.value) : inp.value.trim()
     if (key === 'mission_max_steps') val = Math.max(5, Math.min(40, Math.round(val || 20)))
+    if (key === 'orb_intensity') val = Math.max(0, Math.min(100, Math.round(Number.isFinite(val) ? val : 55)))
     if (key === 'hotkeys_enabled') {
       await ctx.saveSettings({ hotkeys_enabled: val }, val ? 'Global hotkeys enabled' : 'Global hotkeys paused')
       try {

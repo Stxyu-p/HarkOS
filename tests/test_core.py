@@ -549,7 +549,7 @@ def test_every_writable_setting_has_a_field_on_the_screen(home, core):
         "dictate_default_mode", "app_mode", "dictate_restore_clipboard", "tts_voice",
         "shell_tools",
         "mission_max_steps", "evolution_auto_capture",
-        "orb_floating", "orb_gestures",
+        "orb_floating", "orb_gestures", "orb_intensity",
     }
     missing = set(core.WRITABLE) - shown - elsewhere
     assert not missing, f"settings with no field on the screen: {sorted(missing)}"

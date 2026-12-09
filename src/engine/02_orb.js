@@ -601,7 +601,7 @@ function harkCreateOrb() {
     lastRippleAt = t
   }
 
-  function drawHalosAndRipples(g, cx, cy, radius, unit, mood, gesture, reduced, canStroke) {
+  function drawHalosAndRipples(g, cx, cy, radius, unit, mood, gesture, reduced, canStroke, intensity) {
     if (!canStroke) {
       return
     }
@@ -615,7 +615,7 @@ function harkCreateOrb() {
         }
         g.strokeStyle = harkRgb(rp.rgb)
         g.lineWidth = Math.max(0.6, 1.15 * unit * (1 - rp.age * 0.4))
-        g.globalAlpha = 0.28 * fade
+        g.globalAlpha = 0.28 * fade * intensity
         harkStrokeCircle(g, cx, cy, rp.r0 + rp.age * radius * 0.62)
       }
     }
@@ -626,16 +626,16 @@ function harkCreateOrb() {
       const outerRgb = mood === 'tier4' ? curGlow : GL_GESTURE_AMBER
       g.strokeStyle = harkRgb(innerRgb)
       g.lineWidth = Math.max(0.9, 1.4 * unit)
-      g.globalAlpha = 0.34 + pulse * 0.24
+      g.globalAlpha = (0.34 + pulse * 0.24) * intensity
       harkStrokeCircle(g, cx, cy, radius * (1.16 + pulse * 0.035))
       g.strokeStyle = harkRgb(outerRgb)
       g.lineWidth = Math.max(0.6, 0.85 * unit)
-      g.globalAlpha = 0.18 + (1 - pulse) * 0.18
+      g.globalAlpha = (0.18 + (1 - pulse) * 0.18) * intensity
       harkStrokeCircle(g, cx, cy, radius * (1.28 + (1 - pulse) * 0.04))
     }
   }
 
-  function drawSemanticGestures(g, cx, cy, radius, unit, gesture, mStep, mTotal, reduced, canStroke) {
+  function drawSemanticGestures(g, cx, cy, radius, unit, gesture, mStep, mTotal, reduced, canStroke, intensity) {
     // 1. Scanning: clean horizontal luminous scan line sweeping top-to-bottom across the sphere.
     if (gesture === 'scanning' && canStroke && typeof g.moveTo === 'function' && typeof g.lineTo === 'function') {
       const scanNorm = reduced ? 0 : Math.sin(t * 2.4)
@@ -643,14 +643,14 @@ function harkCreateOrb() {
       const halfW = Math.sqrt(Math.max(0.08, 1 - scanNorm * scanNorm * 0.74)) * radius * 0.96
       g.strokeStyle = harkRgb(GL_GESTURE_SCAN)
       g.lineWidth = Math.max(2.0, 4.0 * unit)
-      g.globalAlpha = 0.22
+      g.globalAlpha = 0.22 * intensity
       g.beginPath()
       g.moveTo(cx - halfW, scanY)
       g.lineTo(cx + halfW, scanY)
       g.stroke()
       g.strokeStyle = harkRgb(curFront)
       g.lineWidth = Math.max(0.9, 1.35 * unit)
-      g.globalAlpha = 0.8
+      g.globalAlpha = 0.8 * intensity
       g.beginPath()
       g.moveTo(cx - halfW, scanY)
       g.lineTo(cx + halfW, scanY)
@@ -668,7 +668,7 @@ function harkCreateOrb() {
         }
         g.strokeStyle = harkRgb(k === 0 ? curFront : curGlow)
         g.lineWidth = Math.max(0.85, (1.45 - p * 0.45) * unit)
-        g.globalAlpha = alpha
+        g.globalAlpha = alpha * intensity
         g.beginPath()
         g.arc(cx + radius * 0.14, cy, rArc, -0.78, 0.78)
         g.stroke()
@@ -680,7 +680,7 @@ function harkCreateOrb() {
       const a0 = reduced ? -0.6 : t * 1.4
       g.strokeStyle = harkRgb(curGlow)
       g.lineWidth = Math.max(0.8, 1.2 * unit)
-      g.globalAlpha = 0.38
+      g.globalAlpha = 0.38 * intensity
       g.beginPath()
       g.arc(cx, cy, radius * 1.12, a0, a0 + 1.15)
       g.stroke()
@@ -693,10 +693,10 @@ function harkCreateOrb() {
       const fade = Math.sin((0.12 + p * 0.88) * Math.PI)
       g.strokeStyle = harkRgb(GL_GESTURE_EMERALD)
       g.lineWidth = Math.max(1.2, (2.5 - p * 1.3) * unit)
-      g.globalAlpha = Math.max(0.04, fade * 0.78)
+      g.globalAlpha = Math.max(0.04, fade * 0.78 * intensity)
       harkStrokeCircle(g, cx, cy, radius * (0.96 + ease * 0.4))
       g.lineWidth = Math.max(0.7, 1.0 * unit)
-      g.globalAlpha = Math.max(0.02, fade * 0.36)
+      g.globalAlpha = Math.max(0.02, fade * 0.36 * intensity)
       harkStrokeCircle(g, cx, cy, radius * (1.02 + ease * 0.22))
     }
 
@@ -706,7 +706,7 @@ function harkCreateOrb() {
       const fade = 1 - p
       g.strokeStyle = harkRgb(GL_GESTURE_CRIMSON)
       g.lineWidth = Math.max(1.1, (2.2 - p * 0.9) * unit)
-      g.globalAlpha = Math.max(0.04, fade * 0.74)
+      g.globalAlpha = Math.max(0.04, fade * 0.74 * intensity)
       harkStrokeCircle(g, cx, cy, radius * (1.04 + p * 0.14))
     }
 
@@ -724,25 +724,25 @@ function harkCreateOrb() {
         const current = i === mStep && mStep < mTotal
         if (done) {
           g.fillStyle = harkRgb(curFront)
-          g.globalAlpha = 0.92
+          g.globalAlpha = 0.92 * intensity
           g.beginPath()
           g.arc(dx, dy, Math.max(1.8, 2.5 * unit), 0, GL_TAU)
           g.fill()
         } else if (current) {
           const pulse = reduced ? 0 : 0.5 + 0.5 * Math.sin(t * 4.2)
           g.fillStyle = harkRgb(curGlow)
-          g.globalAlpha = 0.72 + pulse * 0.26
+          g.globalAlpha = (0.72 + pulse * 0.26) * intensity
           g.beginPath()
           g.arc(dx, dy, Math.max(2.0, (2.6 + pulse * 0.55) * unit), 0, GL_TAU)
           g.fill()
           if (canStroke) {
             g.strokeStyle = harkRgb(curFront)
             g.lineWidth = Math.max(0.7, 0.95 * unit)
-            g.globalAlpha = 0.45 + pulse * 0.35
+            g.globalAlpha = (0.45 + pulse * 0.35) * intensity
             harkStrokeCircle(g, dx, dy, Math.max(3.2, (4.4 + pulse * 0.7) * unit))
           }
         } else {
-          g.globalAlpha = 0.42
+          g.globalAlpha = 0.42 * intensity
           if (canStroke) {
             g.strokeStyle = harkRgb(curBack)
             g.lineWidth = Math.max(0.8, 1.05 * unit)
@@ -765,10 +765,10 @@ function harkCreateOrb() {
       return
     }
     const grad = g.createRadialGradient(cx, cy, radius * 0.06, cx, cy, radius * 1.18)
-    grad.addColorStop(0, harkRgb(curGlow, 0.22 * alphaScale))
-    grad.addColorStop(0.55, harkRgb(curBack, 0.08 * alphaScale))
+    grad.addColorStop(0, harkRgb(curGlow, 0.22))
+    grad.addColorStop(0.55, harkRgb(curBack, 0.08))
     grad.addColorStop(1, harkRgb(curBack, 0))
-    g.globalAlpha = 1
+    g.globalAlpha = Math.max(0, Math.min(1, alphaScale))
     g.fillStyle = grad
     g.beginPath()
     if (typeof g.ellipse === 'function') {
@@ -1013,11 +1013,18 @@ function harkCreateOrb() {
     const c = w / 2
     const unit = w / 280
 
-    // Semantic action gestures (zero per-frame allocations; skipped cleanly when gesturesEnabled === false).
+    // Semantic gestures (scan/typing/pass/fail/waiting/mission) only appear when expressive is on.
     const gesturesOn = s.gesturesEnabled !== false
-    const gesture = gesturesOn && typeof s.gesture === 'string' ? s.gesture : ''
-    const mTotal = gesturesOn ? Math.min(24, Math.max(0, Math.floor(Number(s.missionTotal) || 0))) : 0
-    const mStep = gesturesOn ? Math.min(mTotal, Math.max(0, Math.floor(Number(s.missionStep) || 0))) : 0
+    const expressive = s.expressive === true && gesturesOn
+    const rawIntensity = Number(s.intensity)
+    const intensity = s.intensity === undefined || !Number.isFinite(rawIntensity) ? 1 : Math.max(0, Math.min(1, rawIntensity / 100))
+    if (intensity === 0) {
+      g.clearRect(0, 0, w, w)
+      return
+    }
+    const gesture = expressive && typeof s.gesture === 'string' ? s.gesture : ''
+    const mTotal = expressive ? Math.min(24, Math.max(0, Math.floor(Number(s.missionTotal) || 0))) : 0
+    const mStep = expressive ? Math.min(mTotal, Math.max(0, Math.floor(Number(s.missionStep) || 0))) : 0
     if (!gesturesOn) {
       passAge = -1
       failAge = -1
@@ -1044,7 +1051,7 @@ function harkCreateOrb() {
 
     let cx = c
     let cy = c
-    if (gesturesOn && !s.reduced) {
+    if (gesturesOn && (expressive || gesture === 'waiting') && !s.reduced) {
       if (gesture === 'waiting' || mood === 'tier4') {
         cy += Math.sin(t * 2.1) * w * 0.012
       }
@@ -1055,9 +1062,10 @@ function harkCreateOrb() {
     }
 
     // Gentle 4.5s tidal breathing + mood-responsive radius modulation.
-    const breathe = s.reduced ? 0 : Math.sin(t * (GL_TAU / 4.5)) * 0.022
+    const calmScale = s.reduced ? 0 : (expressive ? 1 : 0.35)
+    const breathe = Math.sin(t * (GL_TAU / 4.5)) * 0.022 * calmScale
     const listenPull = mood === 'listening' ? 0.025 : 0
-    const dictatePulse = mood === 'dictate' && !s.reduced ? Math.sin(t * 4.2) * 0.03 : 0
+    const dictatePulse = mood === 'dictate' && !s.reduced ? Math.sin(t * 4.2) * 0.03 * (expressive ? 1 : 0.3) : 0
     const radius = w * 0.31 * (1 + breathe - mic * 0.1 - listenPull + voice * 0.07 + dictatePulse + (waiting ? 0.02 * Math.sin(t * 2.5) : 0))
 
     // Advance & trigger subtle acoustic ripples (respecting reduced motion).
@@ -1100,20 +1108,20 @@ function harkCreateOrb() {
     g.clearRect(0, 0, w, w)
 
     if (w >= 80 && (skin === 'obsidian-mist' || skin === 'constellation')) {
-      drawCoreAura(g, cx, cy, radius, (1 - morph * 0.7) * (mood === 'muted' ? 0.55 : 1))
+      drawCoreAura(g, cx, cy, radius, (1 - morph * 0.7) * (mood === 'muted' ? 0.55 : 1) * intensity)
     }
-    drawHalosAndRipples(g, cx, cy, radius, unit, mood, gesture, Boolean(s.reduced), canStroke)
+    drawHalosAndRipples(g, cx, cy, radius, unit, mood, gesture, Boolean(s.reduced), canStroke, intensity)
 
     if (skin === 'liquid-aurora') {
-      drawLiquidAuroraSkin(g, cx, cy, radius, unit, Boolean(s.reduced), 1 - morph)
+      drawLiquidAuroraSkin(g, cx, cy, radius, unit, Boolean(s.reduced), (1 - morph) * intensity)
     } else if (skin === 'acoustic-rings') {
-      drawAcousticRingsSkin(g, cx, cy, radius, unit, Boolean(s.reduced), 1 - morph)
+      drawAcousticRingsSkin(g, cx, cy, radius, unit, Boolean(s.reduced), (1 - morph) * intensity)
     }
 
     const particleSkin = skin === 'obsidian-mist' || skin === 'constellation'
     const drawDots = particleSkin || morph > 0.02
     const filamentPts = []
-    const collectFilaments = !small && canStroke && (
+    const collectFilaments = expressive && !small && canStroke && (
       (skin === 'constellation' && morph < 0.85) ||
       (skin === 'obsidian-mist' && mood === 'thinking' && morph < 0.78)
     )
@@ -1237,7 +1245,7 @@ function harkCreateOrb() {
       const r = ((0.7 + depth * 1.9) * starScale + ptrBoost * 0.65) * inner * (1 - m) + size * m
       const moodDim = mood === 'muted' ? 0.72 : 1
       const dotOpacity = particleSkin ? 1 : m
-      const baseAlpha = ((0.14 + depth * 0.8 + ptrBoost * 0.18) * inner * (1 - m) + alpha * m) * moodDim * dotOpacity
+      const baseAlpha = ((0.14 + depth * 0.8 + ptrBoost * 0.18) * inner * (1 - m) + alpha * m) * moodDim * dotOpacity * intensity
       g.fillStyle = harkMixRgb(curBack, curFront, depth * (1 - m) + 0.85 * m)
       g.globalAlpha = Math.max(0.04, Math.min(1, baseAlpha))
       g.beginPath()
@@ -1256,13 +1264,13 @@ function harkCreateOrb() {
         filamentPts,
         skin === 'constellation' ? radius * 0.44 : radius * 0.36,
         skin === 'constellation' ? 3 : 2,
-        skin === 'constellation' ? 0.65 : 0.5,
+        (skin === 'constellation' ? 0.65 : 0.5) * intensity,
         1 - morph,
         unit
       )
     }
-    if (gesturesOn) {
-      drawSemanticGestures(g, cx, cy, radius, unit, gesture, mStep, mTotal, Boolean(s.reduced), canStroke)
+    if (expressive) {
+      drawSemanticGestures(g, cx, cy, radius, unit, gesture, mStep, mTotal, Boolean(s.reduced), canStroke, intensity)
     }
     g.globalAlpha = 1
   }

@@ -172,6 +172,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "brain_api_key_env": "",
     "fs_access_mode": "user_home",
     "orb_skin": "obsidian-mist",
+    "orb_intensity": 55,
     "vision_crop": "window",
     "trinity_memcore": True,
     "trinity_skill_proof": True,
@@ -248,6 +249,7 @@ _INT_RANGES = {
     "journal_window_minutes": (1, 120),
     "job_history": (1, 20),
     "mission_max_steps": (5, 40),
+    "orb_intensity": (0, 100),
 }
 _SECRET_SETTING_KEYS = frozenset({"api_key", "brain_api_key"})
 MEMORY_PROVIDERS = ("auto", "native", "memcore", "off")

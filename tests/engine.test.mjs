@@ -1666,7 +1666,7 @@ test('Living Orb semantic gestures: scanning, typing, mission rim dots, waiting 
     }
     return { g, rec }
   }
-  const base = { input: 0, output: 0, phase: 'idle', working: false, tools: 0, names: [], color: '#e4e7ee', skin: 'obsidian-mist', mood: 'idle', reduced: false }
+  const base = { input: 0, output: 0, phase: 'idle', working: false, tools: 0, names: [], color: '#e4e7ee', skin: 'obsidian-mist', mood: 'idle', reduced: false, intensity: 100, expressive: true }
 
   // 1. scanning: draws horizontal luminous scan line sweeping top-to-bottom.
   {
@@ -1763,7 +1763,7 @@ test('Living Orb semantic gestures: scanning, typing, mission rim dots, waiting 
   {
     const orbDisabled = harkCreateOrb()
     const off = makeRec()
-    orbDisabled.draw(off.g, 280, { ...base, gesture: 'scanning', missionStep: 2, missionTotal: 5, gesturesEnabled: false, now: 100 })
+    orbDisabled.draw(off.g, 280, { ...base, gesture: 'scanning', missionStep: 2, missionTotal: 5, gesturesEnabled: false, expressive: true, now: 100 })
     const orbClean = harkCreateOrb()
     const clean = makeRec()
     orbClean.draw(clean.g, 280, { ...base, now: 100 })
@@ -1771,6 +1771,56 @@ test('Living Orb semantic gestures: scanning, typing, mission rim dots, waiting 
     assert.equal(off.rec.strokes.length, clean.rec.strokes.length, 'no gesture strokes when gesturesEnabled=false')
     assert.equal(off.rec.arcs.length, clean.rec.arcs.length, 'no mission rim dots when gesturesEnabled=false')
   }
+})
+
+
+test('Living Orb A+B: expressive gates overlays and intensity dims or hides the orb', () => {
+  const { harkCreateOrb } = loadEngine()
+  const makeRec = () => {
+    const rec = { lines: [], arcs: [], ellipses: [], strokes: [], fills: [] }
+    let lastMove = null
+    const g = {
+      clearRect() {}, beginPath() {},
+      moveTo(x, y) { lastMove = [x, y] },
+      lineTo(x, y) { if (lastMove) rec.lines.push([lastMove[0], lastMove[1], x, y]); lastMove = [x, y] },
+      arc(x, y, r, s, e) { rec.arcs.push({ x, y, r, s, e }) },
+      ellipse(x, y, rx, ry) { rec.ellipses.push({ x, y, rx, ry }) },
+      fill() { rec.fills.push({ style: g.fillStyle, alpha: g.globalAlpha }) },
+      stroke() { rec.strokes.push({ style: g.strokeStyle, alpha: g.globalAlpha, lw: g.lineWidth }) },
+      createRadialGradient() { return { addColorStop() {} } },
+      globalAlpha: 1, fillStyle: '', strokeStyle: '', lineWidth: 1
+    }
+    return { g, rec }
+  }
+  const base = { input: 0, output: 0, phase: 'idle', working: false, tools: 0, names: [], color: '#e4e7ee', skin: 'constellation', mood: 'thinking', reduced: false, now: 100 }
+
+  const expressiveOrb = harkCreateOrb()
+  const a = makeRec()
+  expressiveOrb.draw(a.g, 280, { ...base, expressive: true, intensity: 100, gesture: 'scanning', missionStep: 2, missionTotal: 4 })
+  assert.ok(a.rec.lines.some(([, y1, , y2]) => Math.abs(y1 - y2) < 1e-6), 'expressive mode draws the scan overlay')
+  assert.ok(a.rec.strokes.length > 0, 'expressive mode draws overlay strokes')
+  assert.ok(a.rec.fills.length > 0, 'expressive mode draws the constellation dots')
+
+  const calmOrb = harkCreateOrb()
+  const b = makeRec()
+  calmOrb.draw(b.g, 280, { ...base, expressive: false, intensity: 55, gesture: 'scanning', missionStep: 2, missionTotal: 4 })
+  assert.equal(b.rec.lines.length, 0, 'calm mode suppresses the scan overlay')
+  assert.ok(b.rec.fills.length > 0, 'calm mode still draws the core orb')
+  const calmAlphas = b.rec.fills.map(f => f.alpha).sort((x, y) => x - y)
+  const calmMedian = calmAlphas[Math.floor(calmAlphas.length / 2)]
+  assert.ok(calmMedian <= 0.55, 'calm intensity dims the median fill alpha')
+
+  const hiddenOrb = harkCreateOrb()
+  const c = makeRec()
+  hiddenOrb.draw(c.g, 280, { ...base, expressive: true, intensity: 0, gesture: 'scanning' })
+  assert.equal(c.rec.fills.length, 0, 'intensity 0 draws no fills')
+  assert.equal(c.rec.strokes.length, 0, 'intensity 0 draws no strokes')
+  assert.equal(c.rec.arcs.length, 0, 'intensity 0 draws no arcs')
+
+  const nanOrb = harkCreateOrb()
+  const d = makeRec()
+  nanOrb.draw(d.g, 280, { ...base, intensity: NaN })
+  assert.ok(d.rec.fills.length > 0, 'NaN intensity falls back to full strength')
 })
 
 test('Tier 4 / click_only edit strictly ignores voice approval and only accepts ui_click', async () => {
