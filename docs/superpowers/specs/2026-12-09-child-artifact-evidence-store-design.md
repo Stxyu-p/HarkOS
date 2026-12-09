@@ -46,7 +46,7 @@ The store deduplicates identical content by digest, while each child receives a 
 - `MissionRunner.list_child_artifacts(parent_id, child_id)`
 - `MissionRunner.read_child_artifact(parent_id, child_id, artifact_ref_id)`
 
-The runner derives owner identity from its persisted direct-child record. The caller cannot assign or widen ownership. Attaching is allowed only while the child worker is active and the parent has not become terminal/cancelled.
+The runner derives owner identity from its persisted direct-child record. The caller cannot assign or widen ownership. Attaching is allowed only while the child worker is active, the parent has not become terminal/cancelled, and the call originates from that child mission's worker thread. The transient worker-thread ID is never persisted or exposed.
 
 Child reference metadata is persisted in that child's existing journal payload. Result collection validates every reference and its bytes before returning the reference IDs in `TaskResult`. Parent acceptance therefore cannot accept a result with missing, corrupt, or foreign artifacts.
 
