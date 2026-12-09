@@ -225,9 +225,21 @@ def create_app(
 
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
-    def _static_response(text: str, media_type: str) -> PlainTextResponse:
+    def _static_response(text: str, media_type: str, request=None) -> PlainTextResponse:
+        import hashlib
+
+        etag = '"' + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16] + '"'
+        inm = request.headers.get("if-none-match", "") if request is not None else ""
+        if inm.strip() == etag:
+            resp = PlainTextResponse("", status_code=304)
+            resp.headers["ETag"] = etag
+            resp.headers["Cache-Control"] = "no-cache"
+            return resp
         resp = PlainTextResponse(text, media_type=media_type)
-        resp.headers["Cache-Control"] = "public, max-age=300"
+        # Revalidate every load: dev edits must show without a manual cache purge,
+        # while unchanged files still answer 304 via ETag.
+        resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["ETag"] = etag
         return resp
 
     @app.get("/", response_class=HTMLResponse)
@@ -252,26 +264,26 @@ def create_app(
             raise HTTPException(status_code=404, detail="Overlay page not found") from None
 
     @app.get("/app.css")
-    async def app_css() -> PlainTextResponse:
-        return _static_response(_cached_asset("app.css", [ROOT / "src" / "standalone" / "app.css"]), "text/css; charset=utf-8")
+    async def app_css(request: Request) -> PlainTextResponse:
+        return _static_response(_cached_asset("app.css", [ROOT / "src" / "standalone" / "app.css"]), "text/css; charset=utf-8", request)
 
     @app.get("/app.js")
-    async def app_js() -> PlainTextResponse:
-        return _static_response(_cached_asset("app.js", [ROOT / "src" / "standalone" / "app.js"]), "application/javascript; charset=utf-8")
+    async def app_js(request: Request) -> PlainTextResponse:
+        return _static_response(_cached_asset("app.js", [ROOT / "src" / "standalone" / "app.js"]), "application/javascript; charset=utf-8", request)
 
     @app.get("/js/{file_path:path}")
-    async def standalone_js(file_path: str) -> PlainTextResponse:
+    async def standalone_js(file_path: str, request: Request) -> PlainTextResponse:
         target = _resolve_standalone_js(file_path)
-        return _static_response(_cached_asset(f"js:{file_path}", [target]), "application/javascript; charset=utf-8")
+        return _static_response(_cached_asset(f"js:{file_path}", [target]), "application/javascript; charset=utf-8", request)
 
     @app.get("/engine.js")
-    async def engine_js() -> PlainTextResponse:
+    async def engine_js(request: Request) -> PlainTextResponse:
         parts = sorted((ROOT / "src" / "engine").glob("*.js"))
-        return _static_response(_cached_asset("engine", parts), "application/javascript; charset=utf-8")
+        return _static_response(_cached_asset("engine", parts), "application/javascript; charset=utf-8", request)
 
     @app.get("/style.css")
-    async def style_css() -> PlainTextResponse:
-        return _static_response(_cached_asset("style.css", [ROOT / "src" / "ui.css"]), "text/css; charset=utf-8")
+    async def style_css(request: Request) -> PlainTextResponse:
+        return _static_response(_cached_asset("style.css", [ROOT / "src" / "ui.css"]), "text/css; charset=utf-8", request)
 
     @app.get("/favicon.svg")
     async def favicon_svg() -> PlainTextResponse:
