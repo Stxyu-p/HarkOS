@@ -482,192 +482,29 @@ def _summarise_for_reading(text: str, title: str) -> Optional[str]:
 
 
 
+# -- Story / Document Aloud Reader --
+# Implementation lives in hark.tools.aloud (pure code motion). Facade wrapper
+# forwards through live hark_tools globals at call time, so tests that
+# monkeypatch _core, _local_tts_voice, read_clipboard, _load_story_source,
+# _load_bookmarks, _save_bookmark, _bookmark_match, _list_readable_files, or
+# _summarise_for_reading still reach the real consumer. _READER_LOCK /
+# _READER_STATE stay the shared instances from hark.tools.reader.
+from hark.tools import aloud as _aloud_mod  # noqa: E402
+
+
 def read_aloud(
     args: dict[str, Any],
     context: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Universal reader: read any file, web URL, or clipboard aloud in passages with persistent bookmarks."""
-    ctx = context or {}
-    scope = str(ctx.get("scope") or "default")
-    project_root: Optional[Path] = ctx.get("project_root")
+    return _aloud_mod.read_aloud(
+        args, context, core_resolver=_core, local_tts_voice_fn=_local_tts_voice,
+        read_clipboard_fn=read_clipboard, load_story_source_fn=_load_story_source,
+        load_bookmarks_fn=_load_bookmarks, save_bookmark_fn=_save_bookmark,
+        bookmark_match_fn=_bookmark_match, list_readable_files_fn=_list_readable_files,
+        summarise_for_reading_fn=_summarise_for_reading)
 
-    source = str(args.get("source") or "").strip()
-    action = str(args.get("action") or ("start" if source else "next")).strip().lower()
-    mode = str(args.get("mode") or "verbatim").strip().lower()
-    speak = str(args.get("speak") or "voice").strip().lower()
-    if action == "stop":
-        core = _core()
-        return core._tts().SPEAKER.stop() if core is not None else {"status": "idle"}
-    if action == "list":
-        bm = _load_bookmarks()
-        return {
-            "status": "library",
-            "last": bm.get("last") or "",
-            "bookmarks": [
-                {"source": src, "title": info.get("title", src), "chunk": int(info.get("index", 0)) + 1, "total": info.get("total", 0)}
-                for src, info in (bm.get("books") or {}).items()
-            ][:15],
-            "files": _list_readable_files(project_root),
-        }
 
-    max_chunk = 6000 if speak == "local" else 3000
-    default_chunk = 3500 if speak == "local" else _READER_DEFAULT_CHARS
-    try:
-        chunk_chars = int(args.get("chars") or default_chunk)
-    except (TypeError, ValueError):
-        chunk_chars = default_chunk
-    chunk_chars = max(300, min(chunk_chars, max_chunk))
-
-    if source and action in ("start", "next", "resume"):
-        if source.lower() == "clipboard":
-            clip = read_clipboard({})
-            if clip.get("refused") or clip.get("error"):
-                return clip
-            full_text = str(clip.get("text") or "").strip()
-            title = "Clipboard"
-        else:
-            try:
-                title, full_text = _load_story_source(source, project_root)
-            except (ValueError, OSError, urllib.error.URLError) as exc:
-                saved = _bookmark_match(source)
-                if not saved or saved == source:
-                    return {"error": str(exc),
-                            "note": "No saved reading matches that name either. Call read_aloud with "
-                                    "action='list' to see what is open."}
-                source, action = saved, "resume"
-                try:
-                    title, full_text = _load_story_source(source, project_root)
-                except (ValueError, OSError, urllib.error.URLError) as again:
-                    return {"error": str(again)}
-        if mode == "summary" and len(full_text) > 600:
-            summarised = _summarise_for_reading(full_text, title)
-            if summarised:
-                full_text = summarised
-        chunks = _split_chunks(full_text, chunk_chars)
-        if not chunks:
-            return {"error": "That source has no readable text."}
-        start_idx = 0
-        if action == "resume" and source.lower() != "clipboard":
-            saved = (_load_bookmarks().get("books") or {}).get(source)
-            if isinstance(saved, dict):
-                start_idx = max(0, min(int(saved.get("index", 0)), len(chunks) - 1))
-        book = {"source": source, "title": title, "chunks": chunks, "index": start_idx, "chars": chunk_chars}
-        with _READER_LOCK:
-            _READER_STATE[scope] = book
-        if source.lower() != "clipboard":
-            _save_bookmark(source, title, start_idx, len(chunks), chunk_chars)
-        if speak == "local":
-            tts_res = _core()._tts().SPEAKER.speak(chunks[start_idx], voice=_local_tts_voice())
-            if "error" in tts_res:
-                return tts_res
-            return {
-                "status": "speaking_local",
-                "engine": tts_res.get("engine", ""),
-                "title": title,
-                "mode": mode,
-                "chunk": start_idx + 1,
-                "total_chunks": len(chunks),
-                "has_more": start_idx + 1 < len(chunks),
-                "note": "Local TTS is reading this passage aloud on the computer. Confirm in a few words; do not read the passage yourself.",
-            }
-        return {
-            "status": "reading",
-            "title": title,
-            "mode": mode,
-            "chunk": start_idx + 1,
-            "total_chunks": len(chunks),
-            "has_more": start_idx + 1 < len(chunks),
-            "text": chunks[start_idx],
-            "note": "Read this passage aloud naturally. Pause at the end and wait for the user to say continue, stop, or skip.",
-        }
-
-    with _READER_LOCK:
-        book = _READER_STATE.get(scope)
-
-    if book is None:
-        bm = _load_bookmarks()
-        last_src = bm.get("last") or ""
-        if last_src:
-            saved = (bm.get("books") or {}).get(last_src) or {}
-            saved_chars = max(300, min(int(saved.get("chars") or _READER_DEFAULT_CHARS), 3000))
-            try:
-                title, full_text = _load_story_source(last_src, project_root)
-                chunks = _split_chunks(full_text, saved_chars)
-                if chunks:
-                    saved_idx = max(0, min(int(saved.get("index", 0)), len(chunks) - 1))
-                    book = {"source": last_src, "title": title, "chunks": chunks, "index": saved_idx, "chars": saved_chars}
-                    with _READER_LOCK:
-                        _READER_STATE[scope] = book
-            except Exception:
-                book = None
-
-    if not book:
-        return {"error": "Nothing is open to read yet. Pass a file path, web URL, 'clipboard', or action='list'."}
-
-    with _READER_LOCK:
-        chunks = book["chunks"]
-        idx = int(book["index"])
-        if action == "status":
-            return {
-                "status": "bookmarked",
-                "title": book["title"],
-                "source": book["source"],
-                "chunk": idx + 1,
-                "total_chunks": len(chunks),
-                "has_more": idx + 1 < len(chunks),
-            }
-        if action == "next":
-            if idx + 1 >= len(chunks):
-                return {
-                    "status": "finished",
-                    "title": book["title"],
-                    "chunk": len(chunks),
-                    "total_chunks": len(chunks),
-                    "has_more": False,
-                    "note": "Reached the end of this source.",
-                }
-            idx += 1
-            book["index"] = idx
-        elif action == "previous":
-            idx = max(0, idx - 1)
-            book["index"] = idx
-        elif action == "start":
-            idx = 0
-            book["index"] = 0
-        elif action == "resume":
-            pass
-        else:
-            return {"error": "action must be start, resume, next, previous, status, or list."}
-        text = chunks[idx]
-        total = len(chunks)
-        title = book["title"]
-        src_name = book["source"]
-        c_size = int(book.get("chars") or chunk_chars)
-
-    if src_name.lower() != "clipboard":
-        _save_bookmark(src_name, title, idx, total, c_size)
-    if speak == "local":
-        tts_res = _core()._tts().SPEAKER.speak(text, voice=_local_tts_voice())
-        if "error" in tts_res:
-            return tts_res
-        return {
-            "status": "speaking_local",
-            "engine": tts_res.get("engine", ""),
-            "title": title,
-            "chunk": idx + 1,
-            "total_chunks": total,
-            "has_more": idx + 1 < total,
-            "note": "Local TTS is reading this passage aloud on the computer. Confirm briefly; do not read it yourself.",
-        }
-    return {
-        "status": "reading",
-        "title": title,
-        "chunk": idx + 1,
-        "total_chunks": total,
-        "has_more": idx + 1 < total,
-        "text": text,
-        "note": "Read this passage aloud naturally. Pause at the end and wait for the user.",
-    }
 
 
 # ── Clipboard, Active Window & Local Desktop Timers ─────────────────────────────────────────────
