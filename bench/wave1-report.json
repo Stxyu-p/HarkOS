@@ -153,7 +153,7 @@
       "got_args": {
         "action": "find",
         "pattern": "test-1*",
-        "path": "C:\\Users\\gugmn\\Workspace"
+        "path": ".."
       },
       "passed": true,
       "elapsed_ms": 5123.5,
@@ -606,7 +606,7 @@
       "expected_args": {},
       "got_tool": "shell",
       "got_args": {
-        "cwd": "C:\\Users\\gugmn\\Workspace\\hark",
+        "cwd": ".",
         "command": "git status"
       },
       "passed": true,

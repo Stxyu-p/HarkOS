@@ -107,25 +107,37 @@ _FAVICON_SVG = (
 )
 
 
+def _windows_browser_candidates(*relative_parts: str) -> tuple[Path, ...]:
+    """Build Edge/Chrome fallback paths from Windows install-dir env vars.
+
+    This avoids assuming that Windows or the browsers live on drive ``C:``.
+    """
+    candidates: list[Path] = []
+    seen: set[str] = set()
+    for env_name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA"):
+        base = os.environ.get(env_name, "").strip()
+        if not base:
+            continue
+        candidate = Path(base).joinpath(*relative_parts)
+        key = str(candidate).lower()
+        if key not in seen:
+            seen.add(key)
+            candidates.append(candidate)
+    return tuple(candidates)
+
+
 def _find_app_browser(which_fn: Callable[[str], Optional[str]] = shutil.which) -> tuple[str, str]:
     """Locate Microsoft Edge or Google Chrome executable for frameless ``--app=`` mode."""
     for kind, names, win_paths in (
         (
             "msedge",
             ("msedge", "msedge.exe"),
-            (
-                Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-                Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-            ),
+            _windows_browser_candidates("Microsoft", "Edge", "Application", "msedge.exe"),
         ),
         (
             "chrome",
             ("chrome", "chrome.exe", "google-chrome", "chromium"),
-            (
-                Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-                Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
-                Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
-            ),
+            _windows_browser_candidates("Google", "Chrome", "Application", "chrome.exe"),
         ),
     ):
         for candidate in names:

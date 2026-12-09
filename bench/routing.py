@@ -14,7 +14,7 @@ import asyncio
 import base64
 from collections import Counter, defaultdict
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import subprocess
 import sys
@@ -31,6 +31,71 @@ BASELINE_SCHEMA_CHARS = 15974
 PCM_CACHE = ROOT / "bench" / ".pcm_cache"
 DEFAULT_CASES = ROOT / "bench" / "cases_wave1.json"
 DEFAULT_VOICE = "th-TH-NiwatNeural"
+
+
+def _portable_path_text(value: str) -> str:
+    """Replace machine-absolute paths with repo-relative portable placeholders."""
+    is_windows_abs = (
+        (len(value) >= 3 and value[0].isalpha() and value[1] == ":" and value[2] in "\\/")
+        or value.startswith("\\\\")
+    )
+    if is_windows_abs:
+        path = PureWindowsPath(value)
+        anchors = (
+            (PureWindowsPath(str(ROOT)), "."),
+            (PureWindowsPath(str(ROOT.parent)), ".."),
+            (PureWindowsPath(str(Path.home())), "~"),
+        )
+        for anchor, prefix in anchors:
+            try:
+                rel = path.relative_to(anchor)
+            except ValueError:
+                continue
+            rel_text = rel.as_posix()
+            if rel_text == ".":
+                return prefix
+            return rel_text if prefix == "." else f"{prefix}/{rel_text}"
+        tail = "/".join(part for part in path.parts[1:] if part not in ("\\", "/"))
+        return f"<abs>/{tail}" if tail else "<abs>"
+
+    if value.startswith("/") and not value.startswith("//"):
+        path = PurePosixPath(value)
+        root_posix = ROOT.as_posix()
+        # On Windows, ROOT.as_posix() still carries a drive prefix (C:/...);
+        # strip it from both sides so POSIX-shaped absolute paths can match.
+        root_text = root_posix[2:] if len(root_posix) >= 2 and root_posix[1] == ":" else root_posix
+        root = PurePosixPath(root_text)
+        home_text = Path.home().as_posix()
+        home_text = home_text[2:] if len(home_text) >= 2 and home_text[1] == ":" else home_text
+        anchors = (
+            (root, "."),
+            (root.parent, ".."),
+            (PurePosixPath(home_text), "~"),
+        )
+        for anchor, prefix in anchors:
+            try:
+                rel = path.relative_to(anchor)
+            except ValueError:
+                continue
+            rel_text = rel.as_posix()
+            if rel_text == ".":
+                return prefix
+            return rel_text if prefix == "." else f"{prefix}/{rel_text}"
+        tail = "/".join(part for part in path.parts if part != "/")
+        return f"<abs>/{tail}" if tail else "<abs>"
+
+    return value
+
+
+def _portable_report_value(value: Any) -> Any:
+    """Recursively make path-like strings in a report portable across machines."""
+    if isinstance(value, dict):
+        return {key: _portable_report_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_portable_report_value(item) for item in value]
+    if isinstance(value, str):
+        return _portable_path_text(value)
+    return value
 
 
 async def _ensure_pcm16(case_id: str, text: str, voice: str = DEFAULT_VOICE) -> bytes:
@@ -212,7 +277,7 @@ async def run_benchmark(cases_path: Path, out_path: Path, limit: Optional[int] =
         "schema_reduction_pct": reduction_pct,
         "by_category": by_cat,
         "confusion_matrix": {k: dict(v) for k, v in confusion.items()},
-        "results": results,
+        "results": [_portable_report_value(result) for result in results],
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
