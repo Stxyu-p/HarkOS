@@ -957,8 +957,14 @@ class MissionRunner:
                     )
                     state, detail = MissionState.FAILED, rec.error
             rec.state, rec.updated_at = state, time.time()
+            children_to_cancel = list(rec.child_mission_ids) if state == MissionState.FAILED else []
+        # State transitions are durable before observers or dependent workers react.
+        self._persist(rec)
         st = "done" if state == MissionState.DONE else ("error" if state == MissionState.FAILED else "working")
         _emit(bus, "mission", state.value, detail or rec.goal, pct=pct, status=st, meta={"mission_id": rec.id})
+        # A failed parent cannot leave delegated workers running unsupervised.
+        for child_id in children_to_cancel:
+            self.cancel(child_id)
 
     def _handle_approval(self, rec: MissionRecord, t_name: str, t_args: dict[str, Any], out: dict[str, Any],
                          approval_queue: Any, bus: Any, pct: int, tool_executor: Callable[..., Any],
