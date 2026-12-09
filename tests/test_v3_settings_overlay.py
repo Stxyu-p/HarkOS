@@ -52,7 +52,7 @@ def _standalone_client(tmp_path: Path, monkeypatch):
 # ── 1. GlobalHotkeyListener.rebind() (mocked Win32) ─────────────────────────────────────────────
 
 def test_global_hotkey_listener_rebind_and_conflict_tracking(monkeypatch):
-    hk = _load_mod("hark_hotkey_w3a", "hark_hotkey.py")
+    hk = _load_mod("hark_hotkey_w3a", "hark/tools/hotkey.py")
     assert {"toggle_orb", "point_ask"} <= hk.VALID_COMMANDS
 
     # Mock Win32 user32 & kernel32 so the listener thread runs cleanly in unit tests
