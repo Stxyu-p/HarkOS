@@ -25,6 +25,9 @@ from typing import Any, Callable, Optional
 
 from hark_paths import resolve_user_paths
 
+from .delegation import TaskContract
+from .specialists import get_agent
+
 
 class MissionState(str, Enum):
     QUEUED, PLANNING, EXECUTING = "queued", "planning", "executing"
@@ -332,6 +335,10 @@ class MissionRecord:
     _approval_queue: Any = field(default=None, repr=False)
     _state_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     agent_id: str = "generalist"
+    parent_mission_id: Optional[str] = None
+    task_id: Optional[str] = None
+    child_mission_ids: list[str] = field(default_factory=list)
+    _child_slot_acquired: bool = field(default=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "agent_id": self.agent_id, "state": self.state.value, "steps": list(self.steps),
@@ -339,6 +346,8 @@ class MissionRecord:
                 "result": self.result, "error": self.error, "playbook_loaded": bool(self.playbook),
                 "pending_approval": self.pending_approval, "files_touched": self.snapshot.files_touched,
                 "steering_notes": list(self.steering_notes), "cancel_requested": self._cancel_flag,
+                "parent_mission_id": self.parent_mission_id, "task_id": self.task_id,
+                "child_mission_ids": list(self.child_mission_ids),
                 "created_at": self.created_at, "updated_at": self.updated_at}
 
 def _emit(bus: Any, kind: str, step: str, detail: str, pct: Optional[int] = None, status: str = "working", meta: Optional[dict[str, Any]] = None) -> None:
@@ -436,6 +445,9 @@ class MissionJournal:
             "id": rec.id,
             "goal": rec.goal,
             "agent_id": rec.agent_id,
+            "parent_mission_id": rec.parent_mission_id,
+            "task_id": rec.task_id,
+            "child_mission_ids": list(rec.child_mission_ids),
             "state": rec.state.value,
             "steps": rec.steps,
             "tool_invocations": rec.tool_invocations,
@@ -513,10 +525,16 @@ class MissionRunner:
         journal_path: Optional[Path] = None,
         restore_on_init: bool = True,
         incident_callback: Optional[Callable[[str, str, dict[str, Any], dict[str, Any]], Any]] = None,
+        max_child_concurrency: int = 2,
     ) -> None:
+        if isinstance(max_child_concurrency, bool) or not isinstance(max_child_concurrency, int):
+            raise ValueError("max_child_concurrency must be an integer between 1 and 8")
+        if not 1 <= max_child_concurrency <= 8:
+            raise ValueError("max_child_concurrency must be an integer between 1 and 8")
         self._snapshot_root = Path(snapshot_root) if snapshot_root is not None else None
         self._strike_limit = max(2, int(strike_limit))
         self._incident_callback = incident_callback
+        self._child_slots = threading.BoundedSemaphore(max_child_concurrency)
         self._lock, self._missions = threading.Lock(), {}
         if journal_path is None:
             journal_base = self._snapshot_root.parent if self._snapshot_root is not None else _default_hark_home()
@@ -630,6 +648,12 @@ class MissionRunner:
                 id=mission_id,
                 goal=str(payload.get("goal") or ""),
                 agent_id=str(payload.get("agent_id") or "generalist"),
+                parent_mission_id=str(payload.get("parent_mission_id") or "").strip() or None,
+                task_id=str(payload.get("task_id") or "").strip() or None,
+                child_mission_ids=[
+                    str(child_id) for child_id in (payload.get("child_mission_ids") or [])
+                    if str(child_id).strip()
+                ],
                 snapshot=MissionSnapshot(mission_id, self._snapshot_root),
             )
             rec.state = state
@@ -683,10 +707,22 @@ class MissionRunner:
         system_prompt: str = "",
         allowed_tools: Optional[frozenset[str]] = None,
         allowed_tool_actions: Optional[dict[str, frozenset[str]]] = None,
+        parent_mission_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        _child_slot_acquired: bool = False,
     ) -> str:
         """Start mission in background daemon thread; returns mission_id immediately (<300ms)."""
         mid = f"mission-{uuid.uuid4().hex[:10]}"
-        rec = MissionRecord(id=mid, goal=str(goal or "").strip(), agent_id=str(agent_id or "generalist"), snapshot=MissionSnapshot(mid, self._snapshot_root), _approval_queue=approval_queue)
+        rec = MissionRecord(
+            id=mid,
+            goal=str(goal or "").strip(),
+            agent_id=str(agent_id or "generalist"),
+            parent_mission_id=str(parent_mission_id or "").strip() or None,
+            task_id=str(task_id or "").strip() or None,
+            snapshot=MissionSnapshot(mid, self._snapshot_root),
+            _approval_queue=approval_queue,
+            _child_slot_acquired=bool(_child_slot_acquired),
+        )
         with self._lock:
             self._missions[mid] = rec
         try:
@@ -697,12 +733,102 @@ class MissionRunner:
                 self._missions.pop(mid, None)
             raise
         _emit(progress_bus, "mission", "queued", rec.goal, pct=0, meta={"mission_id": mid})
-        threading.Thread(
+        worker = threading.Thread(
             target=self._run_loop,
             args=(rec, brain, tool_executor, skill_loader, progress_bus, approval_queue, max(1, int(max_steps)), verifier, list(tools) if tools else None, str(system_prompt or ""), frozenset(allowed_tools) if allowed_tools is not None else None, dict(allowed_tool_actions) if allowed_tool_actions is not None else None),
             name=f"hark-{mid}", daemon=True,
-        ).start()
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            rec.error = f"Mission worker could not start: {exc}"
+            self._set_state(rec, MissionState.FAILED, progress_bus, rec.error, pct=100)
+            rec._child_slot_acquired = False
+            rec._done_ev.set()
+            raise
         return mid
+
+    def start_child_mission(
+        self,
+        parent_mission_id: str,
+        contract: TaskContract,
+        *,
+        brain: Any,
+        tool_executor: Callable[..., Any],
+        skill_loader: Optional[Callable[[str], Any]] = None,
+        progress_bus: Any = None,
+        approval_queue: Any = None,
+        verifier: Optional[Callable[[MissionRecord], tuple[bool, str]]] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
+    ) -> str:
+        """Start one read-only child in the shared MissionRunner with bounded fan-out.
+
+        The worker owns its concurrency slot until its execution thread exits. A cancel
+        request does not release that slot while a synchronous provider/tool call is
+        still running.
+        """
+        if not isinstance(contract, TaskContract):
+            raise TypeError("contract must be a TaskContract")
+        parent_id = str(parent_mission_id or "").strip()
+        if not parent_id or contract.parent_mission_id != parent_id:
+            raise ValueError("child contract parent mission ID does not match the parent mission")
+        parent = self.get_mission(parent_id)
+        if parent is None:
+            raise ValueError(f"Unknown parent mission '{parent_id}'")
+
+        with parent._state_lock:
+            if parent._done_ev.is_set() or parent.state in TERMINAL_STATES or parent._cancel_flag:
+                raise ValueError("child missions require an active parent mission")
+            if parent.parent_mission_id:
+                raise ValueError("child missions cannot delegate recursively")
+            with self._lock:
+                if any(
+                    item.parent_mission_id == parent_id and item.task_id == contract.task_id
+                    for item in self._missions.values()
+                ):
+                    raise ValueError(f"Child task ID '{contract.task_id}' already exists for this parent")
+            profile = get_agent(contract.agent_id)
+            if profile is None or profile.allowed_tools is None:
+                raise ValueError("child specialist must have a bounded tool allowlist")
+            if not self._child_slots.acquire(blocking=False):
+                raise RuntimeError("Child mission concurrency limit reached")
+
+            child_id: Optional[str] = None
+            try:
+                child_id = self.start_mission(
+                    goal=contract.objective,
+                    brain=brain,
+                    tool_executor=tool_executor,
+                    skill_loader=skill_loader,
+                    progress_bus=progress_bus,
+                    approval_queue=approval_queue,
+                    max_steps=contract.max_steps,
+                    verifier=verifier,
+                    tools=tools,
+                    agent_id=contract.agent_id,
+                    system_prompt=profile.instructions,
+                    allowed_tools=frozenset(contract.allowed_tools),
+                    allowed_tool_actions={
+                        tool: frozenset(actions)
+                        for tool, actions in contract.allowed_tool_actions
+                    },
+                    parent_mission_id=parent_id,
+                    task_id=contract.task_id,
+                    _child_slot_acquired=True,
+                )
+                parent.child_mission_ids.append(child_id)
+                parent.updated_at = time.time()
+                self._persist(parent)
+                return child_id
+            except Exception:
+                # If the worker was created, it owns and will release the slot on exit.
+                # Otherwise this caller retains ownership and releases it here.
+                child = self.get_mission(child_id) if child_id else None
+                if child is None or not child._child_slot_acquired:
+                    self._child_slots.release()
+                if child_id:
+                    self.cancel(child_id)
+                raise
 
     def get_mission(self, mission_id: str) -> Optional[MissionRecord]:
         with self._lock:
@@ -785,11 +911,15 @@ class MissionRunner:
                 return False
             rec._cancel_flag = True
             rec._resume_decision = {"approved": False, "cancelled": True}
+            child_ids = list(rec.child_mission_ids)
             rec.updated_at = time.time()
         # Wake approval/pause waits. Never signal _done_ev here: an in-flight
         # brain/tool call may still be mutating external state.
         self._persist(rec)
         rec._resume_ev.set()
+        # Parent cancellation propagates one level only; TaskContract forbids recursion.
+        for child_id in child_ids:
+            self.cancel(child_id)
         return True
 
     def rollback(self, mission_id: str) -> dict[str, Any]:
@@ -1102,4 +1232,8 @@ class MissionRunner:
             # cancellation and signals completion after all in-flight work ends.
             if rec._cancel_flag and rec.state not in TERMINAL_STATES:
                 self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
+            # Return the capacity slot only after the worker has left all brain/tool calls.
+            if rec._child_slot_acquired:
+                self._child_slots.release()
+                rec._child_slot_acquired = False
             rec._done_ev.set()
