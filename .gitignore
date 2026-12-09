@@ -15,3 +15,8 @@ bench/.pcm_cache/
 
 # Local docs — intentionally not tracked (removed 2026-12-09)
 docs/
+
+# Local workspace clutter — not part of the repo
+dashboard/
+upstream/
+*.bak
