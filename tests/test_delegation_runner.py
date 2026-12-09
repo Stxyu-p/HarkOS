@@ -38,12 +38,13 @@ def _contract(parent_id: str, task_id: str, *, max_steps: int = 3):
 def test_child_mission_persists_parent_task_lineage_and_child_list(tmp_path: Path):
     journal = tmp_path / "missions.sqlite3"
     runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=journal)
+    parent_entered, parent_release = threading.Event(), threading.Event()
     parent_id = runner.start_mission(
         "Parent task",
-        lambda *_args, **_kwargs: {"text": "Parent complete.", "tool_calls": []},
+        _parent_brain(parent_entered, parent_release),
         lambda *_args, **_kwargs: {"ok": True},
     )
-    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+    assert parent_entered.wait(timeout=2)
 
     child_id = runner.start_child_mission(
         parent_id,
@@ -57,6 +58,8 @@ def test_child_mission_persists_parent_task_lineage_and_child_list(tmp_path: Pat
     assert child.parent_mission_id == parent_id
     assert child.task_id == "task-lineage-1"
     assert runner.get_mission(parent_id).child_mission_ids == [child_id]
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
 
     restored = MissionRunner(
         snapshot_root=tmp_path / "snapshots",
