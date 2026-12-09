@@ -60,8 +60,9 @@ def test_read_only_specialists_do_not_receive_mutating_tools():
 def test_implementer_tools_remain_explicitly_allowlisted_and_approval_gated():
     agent = get_agent("implementer")
     assert agent is not None
-    assert {"read_file", "grep_project", "edit_line", "undo_edit"} <= set(agent.allowed_tools or ())
-    assert "edit_line" in (agent.approval_gated_tools)
+    assert {"read_file", "grep_project", "edit_line"} <= set(agent.allowed_tools or ())
+    assert "undo_edit" not in (agent.allowed_tools or ())
+    assert "edit_line" in agent.approval_gated_tools
 
 
 def test_mission_runner_blocks_tools_outside_selected_specialist_scope(tmp_path: Path):
