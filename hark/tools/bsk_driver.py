@@ -275,6 +275,10 @@ class BskLiveDriver:
             self._snapshot_context_id = ""
             self._snapshot_observation_id = ""
 
+    def invalidate_local_context(self) -> None:
+        """Forget session and snapshot refs before handing browser control to another provider."""
+        self._clear_session_state()
+
     def _session_expired_result(self, data: Any = None, message: str = "") -> Optional[dict[str, Any]]:
         """Classify stale-session failures without silently opening or changing a tab."""
         if not _is_stale_session_failure(data, message):
