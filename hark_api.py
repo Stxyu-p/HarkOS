@@ -883,9 +883,23 @@ async def post_mcp(body: dict[str, Any]) -> dict[str, Any]:
         body.get("args"),
         body.get("env") if isinstance(body.get("env"), dict) else {},
         home_dir=core._home(),
+        url=str(body.get("url") or ""),
+        auth=str(body.get("auth") or ""),
     )
     if "error" in res:
         raise HTTPException(status_code=400, detail=res["error"])
+    return {"ok": True, **res}
+
+
+@router.post("/mcp/{name}/enable")
+async def post_mcp_enable(name: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Turn one MCP server on or off without deleting its configuration."""
+    core = _core()
+    payload = body if isinstance(body, dict) else {}
+    enabled = bool(payload.get("enabled", True))
+    res = await asyncio.to_thread(core._mcp().set_mcp_enabled, name, enabled, home_dir=core._home())
+    if "error" in res:
+        raise HTTPException(status_code=404, detail=res["error"])
     return {"ok": True, **res}
 
 

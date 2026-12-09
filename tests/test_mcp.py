@@ -182,3 +182,34 @@ def test_mcp_env_expands_host_env_references_without_mutating_config(monkeypatch
     assert built["ALT_TOKEN"] == "ntn_live_secret_value"
     assert built["PLAIN_FLAG"] == "1"
     assert cfg["env"]["NOTION_TOKEN"] == "$TEST_NOTION_SECRET"
+
+
+def test_remote_http_servers_load_and_can_be_turned_off(tmp_path):
+    """Hermes-style mcp.json: a url entry, an enabled flag, and an on/off switch."""
+    import hark_mcp
+
+    hark_mcp.add_mcp_server("context7", url="https://mcp.context7.com/mcp", home_dir=tmp_path)
+    hark_mcp.add_mcp_server("notes", command="python", args=["m.py"], home_dir=tmp_path)
+    servers = hark_mcp.load_mcp_servers(tmp_path)
+    assert servers["context7"]["url"].endswith("/mcp") and servers["context7"]["enabled"] is True
+    assert servers["notes"]["command"] == "python"
+
+    assert hark_mcp.set_mcp_enabled("context7", False, home_dir=tmp_path)["status"] == "disabled"
+    assert "turned off" in hark_mcp.call_server_tool("context7", "any", {}, home_dir=tmp_path)["error"]
+    assert hark_mcp.set_mcp_enabled("context7", True, home_dir=tmp_path)["status"] == "enabled"
+
+
+def test_http_session_reads_both_json_and_sse_replies():
+    from hark_mcp import _McpHttpSession
+
+    assert _McpHttpSession._payload_from_body('{"result": {"ok": 1}}', "application/json") == {"result": {"ok": 1}}
+    sse = 'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"tools":[]}}\n\n'
+    assert _McpHttpSession._payload_from_body(sse, "text/event-stream") == {
+        "jsonrpc": "2.0", "id": 2, "result": {"tools": []}}
+
+
+def test_a_remote_url_must_be_http(tmp_path):
+    import hark_mcp
+
+    assert "http" in hark_mcp.add_mcp_server("bad", url="file:///c:/x", home_dir=tmp_path)["error"]
+    assert "name" in hark_mcp.add_mcp_server("", url="https://x/mcp", home_dir=tmp_path)["error"]

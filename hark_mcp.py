@@ -1,15 +1,17 @@
-"""Zero-dependency local MCP client (JSON-RPC 2.0 over stdio) for hark standalone mode.
+"""Zero-dependency MCP client for hark standalone mode: JSON-RPC 2.0 over stdio and streamable HTTP.
 
-Reads server definitions from the HARK user-data directory's ``mcp.json`` (or ``HARK_MCP_CONFIG``) using the standard
-format::
+Reads server definitions from the HARK user-data directory's ``mcp.json`` (or ``HARK_MCP_CONFIG``)
+using the same shape Hermes uses::
 
     {
       "mcpServers": {
-        "notes": {"command": "python", "args": ["my_mcp.py"], "env": {}}
+        "notes":    {"command": "python", "args": ["my_mcp.py"], "env": {}, "enabled": true},
+        "context7": {"url": "https://mcp.context7.com/mcp", "enabled": true},
+        "canva":    {"url": "https://mcp.canva.com/mcp", "auth": "oauth", "enabled": false}
       }
     }
 
-Keeps one initialized stdio process per configured server, serializes requests, enforces per-call
+Keeps one initialized session per configured server, serializes requests, enforces per-call
 timeouts, and shuts sessions down when configuration changes or the host exits.
 """
 
@@ -26,6 +28,8 @@ import subprocess
 import threading
 import time
 from typing import Any, Optional
+import urllib.error
+import urllib.request
 
 PROTOCOL_VERSION = "2024-11-05"
 MAX_OUTPUT_CHARS = 6000
@@ -44,6 +48,7 @@ def mcp_config_path(home_dir: Optional[Path] = None) -> Path:
 
 
 def load_mcp_servers(home_dir: Optional[Path] = None) -> dict[str, dict[str, Any]]:
+    """Every configured server, stdio (command) or HTTP (url), with its enabled flag."""
     path = mcp_config_path(home_dir)
     if not path.is_file():
         return {}
@@ -56,13 +61,43 @@ def load_mcp_servers(home_dir: Optional[Path] = None) -> dict[str, dict[str, Any
         return {}
     out: dict[str, dict[str, Any]] = {}
     for name, cfg in servers.items():
-        if isinstance(cfg, dict) and str(cfg.get("command") or "").strip():
-            out[str(name)] = {
-                "command": str(cfg["command"]).strip(),
-                "args": [str(a) for a in (cfg.get("args") or []) if a is not None],
-                "env": {str(k): str(v) for k, v in (cfg.get("env") or {}).items()} if isinstance(cfg.get("env"), dict) else {},
-            }
+        if not isinstance(cfg, dict):
+            continue
+        command = str(cfg.get("command") or "").strip()
+        url = str(cfg.get("url") or "").strip()
+        if not command and not url:
+            continue
+        entry: dict[str, Any] = {"enabled": cfg.get("enabled", True) is not False}
+        if command:
+            entry["command"] = command
+            entry["args"] = [str(a) for a in (cfg.get("args") or []) if a is not None]
+            entry["env"] = ({str(k): str(v) for k, v in cfg["env"].items()}
+                            if isinstance(cfg.get("env"), dict) else {})
+        else:
+            entry["url"] = url
+            entry["auth"] = str(cfg.get("auth") or "").strip().lower()
+            entry["headers"] = ({str(k): str(v) for k, v in cfg["headers"].items()}
+                                if isinstance(cfg.get("headers"), dict) else {})
+        out[str(name)] = entry
     return out
+
+
+def enabled_mcp_servers(home_dir: Optional[Path] = None) -> dict[str, dict[str, Any]]:
+    return {n: c for n, c in load_mcp_servers(home_dir).items() if c.get("enabled", True)}
+
+
+def set_mcp_enabled(name: str, enabled: bool, home_dir: Optional[Path] = None) -> dict[str, Any]:
+    """Turn one server on or off without deleting it (Hermes-style ``enabled``)."""
+    name = str(name or "").strip()
+    servers = load_mcp_servers(home_dir)
+    if name not in servers:
+        return {"error": f"No MCP server named '{name}'. Configured: {', '.join(sorted(servers)) or '(none)'}."}
+    servers[name] = {**servers[name], "enabled": bool(enabled)}
+    save_mcp_servers(servers, home_dir)
+    if not enabled:
+        _close_session(name)
+    return {"status": "enabled" if enabled else "disabled", "server": name,
+            "servers": sorted(n for n, c in servers.items() if c.get("enabled", True))}
 
 
 def save_mcp_servers(servers: dict[str, dict[str, Any]], home_dir: Optional[Path] = None) -> Path:
@@ -70,6 +105,172 @@ def save_mcp_servers(servers: dict[str, dict[str, Any]], home_dir: Optional[Path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"mcpServers": servers}, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
+
+
+def mcp_tokens_dir(home_dir: Optional[Path] = None) -> Path:
+    """Where OAuth tokens live: <profile>/mcp-tokens, the same layout Hermes uses."""
+    if home_dir is not None:
+        base = Path(home_dir).expanduser()
+    else:
+        from hark_paths import resolve_user_paths
+        base = resolve_user_paths().root
+    return base / "mcp-tokens"
+
+
+def _token_file(name: str, home_dir: Optional[Path] = None) -> Path:
+    safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in str(name or ""))[:80]
+    return mcp_tokens_dir(home_dir) / f"{safe}.json"
+
+
+def save_oauth_tokens(name: str, tokens: dict[str, Any], home_dir: Optional[Path] = None) -> Path:
+    path = _token_file(name, home_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(tokens, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    return path
+
+
+def oauth_access_token(name: str, home_dir: Optional[Path] = None) -> str:
+    """A stored, still-valid bearer token for this server, or ''."""
+    if not name:
+        return ""
+    path = _token_file(name, home_dir)
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    token = str(data.get("access_token") or "").strip()
+    expires_at = float(data.get("expires_at") or 0)
+    if token and expires_at and time.time() > expires_at - 60:
+        return ""  # expired; stage 2 refreshes it
+    return token
+
+
+def oauth_status(name: str, home_dir: Optional[Path] = None) -> dict[str, Any]:
+    path = _token_file(name, home_dir)
+    if not path.is_file():
+        return {"authorized": False}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"authorized": False}
+    return {"authorized": bool(data.get("access_token")),
+            "expires_at": float(data.get("expires_at") or 0),
+            "scope": str(data.get("scope") or "")}
+
+
+class _McpHttpSession:
+    """Streamable-HTTP MCP session: one POST per request, JSON or SSE body, session id echoed back."""
+
+    def __init__(self, cfg: dict[str, Any], name: str = "") -> None:
+        self.cfg = cfg
+        self.name = str(name or "")
+        self._lock = threading.RLock()
+        self._session_id = ""
+        self._next_id = 2
+        self._initialized = False
+        self._closed = False
+
+    @property
+    def is_alive(self) -> bool:
+        return not self._closed
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json",
+                   "Accept": "application/json, text/event-stream"}
+        headers.update({str(k): str(v) for k, v in (self.cfg.get("headers") or {}).items()})
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        token = oauth_access_token(self.name)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    @staticmethod
+    def _payload_from_body(body: str, content_type: str) -> Optional[dict[str, Any]]:
+        if "text/event-stream" not in content_type:
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                return None
+            return parsed if isinstance(parsed, dict) else None
+        # SSE: the reply is the last `data:` line that is a JSON-RPC message.
+        found: Optional[dict[str, Any]] = None
+        for line in body.splitlines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            try:
+                parsed = json.loads(line[5:].strip())
+            except ValueError:
+                continue
+            if isinstance(parsed, dict) and ("result" in parsed or "error" in parsed):
+                found = parsed
+        return found
+
+    def _post(self, payload: dict[str, Any], timeout: float) -> tuple[Optional[dict[str, Any]], str]:
+        url = str(self.cfg.get("url") or "").strip()
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=self._headers(), method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as resp:
+                sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
+                if sid:
+                    self._session_id = sid
+                body = resp.read().decode("utf-8", errors="replace")
+                return self._payload_from_body(body, (resp.headers.get("Content-Type") or "").lower()), body
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            if exc.code == 401:
+                raise PermissionError(
+                    f"MCP server '{url}' needs authorization (401). "
+                    "Set auth='oauth' for this server and authorize it from the Integrations screen."
+                ) from None
+            raise RuntimeError(f"MCP HTTP {exc.code} from {url}: {detail}") from None
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Cannot reach MCP server {url}: {exc.reason}") from None
+
+    def _initialize(self, timeout: float) -> None:
+        reply, _body = self._post({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                       "clientInfo": {"name": "hark", "version": "3"}},
+        }, timeout)
+        if reply and reply.get("error"):
+            raise RuntimeError(f"MCP initialize failed: {reply['error']}")
+        # Notifications carry no id and answer with 202/empty.
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}, timeout)
+        self._initialized = True
+
+    def request(self, method: str, params: Optional[dict[str, Any]] = None,
+                timeout: float = 15.0) -> dict[str, Any]:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("MCP HTTP session is closed.")
+            deadline = time.monotonic() + max(0.0, timeout)
+            if not self._initialized:
+                self._initialize(max(0.0, deadline - time.monotonic()))
+            request_id = self._next_id
+            self._next_id += 1
+            reply, body = self._post({"jsonrpc": "2.0", "id": request_id,
+                                      "method": method, "params": params or {}},
+                                     max(0.0, deadline - time.monotonic()))
+            if reply is None:
+                raise RuntimeError(f"MCP server returned no JSON-RPC reply for {method}: {body[:200]}")
+            if reply.get("error"):
+                raise RuntimeError(f"MCP {method} failed: {reply['error']}")
+            result = reply.get("result")
+            return result if isinstance(result, dict) else {"result": result}
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._initialized = False
 
 
 class _McpStdioSession:
@@ -292,13 +493,14 @@ class _McpStdioSession:
                 self._reader = None
 
 
-_SESSIONS: dict[str, tuple[str, _McpStdioSession]] = {}
+_SESSIONS: dict[str, tuple[str, Any]] = {}
 _SESSIONS_LOCK = threading.RLock()
 _SCHEMA_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 
 
 def _config_signature(cfg: dict[str, Any]) -> str:
-    return json.dumps([cfg.get("command"), cfg.get("args") or [], cfg.get("env") or {}],
+    return json.dumps([cfg.get("command"), cfg.get("args") or [], cfg.get("env") or {},
+                       cfg.get("url"), cfg.get("headers") or {}, cfg.get("auth") or ""],
                       sort_keys=True, ensure_ascii=False)
 
 
@@ -318,7 +520,7 @@ def shutdown_mcp_servers() -> None:
         session.close()
 
 
-def _session_for(server: str, cfg: dict[str, Any]) -> _McpStdioSession:
+def _session_for(server: str, cfg: dict[str, Any]) -> Any:
     key, signature = str(server), _config_signature(cfg)
     with _SESSIONS_LOCK:
         entry = _SESSIONS.get(key)
@@ -326,7 +528,8 @@ def _session_for(server: str, cfg: dict[str, Any]) -> _McpStdioSession:
             return entry[1]
         if entry is not None:
             entry[1].close()
-        session = _McpStdioSession(cfg)
+        session = (_McpHttpSession(cfg, key) if str(cfg.get("url") or "").strip()
+                   else _McpStdioSession(cfg))
         _SESSIONS[key] = (signature, session)
         return session
 
@@ -349,24 +552,39 @@ def _rpc_exchange(
         return _session_for(server, cfg).request(method, params, timeout=timeout)
 
 
-def add_mcp_server(name: str, command: str, args: Optional[list[str]] = None,
-                   env: Optional[dict[str, str]] = None, home_dir: Optional[Path] = None) -> dict[str, Any]:
-    """Register (or replace) one stdio server in the active HARK user-data directory."""
+def add_mcp_server(name: str, command: str = "", args: Optional[list[str]] = None,
+                   env: Optional[dict[str, str]] = None, home_dir: Optional[Path] = None,
+                   *, url: str = "", auth: str = "", headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """Register (or replace) one server: stdio (command) or streamable HTTP (url)."""
     name = str(name or "").strip()
-    command = str(command or "").strip()
-    if not name or not command:
-        return {"error": "A server needs a name and a command."}
+    command, url = str(command or "").strip(), str(url or "").strip()
+    if not name:
+        return {"error": "A server needs a name."}
+    if not command and not url:
+        return {"error": "A server needs a command (stdio) or a url (remote)."}
+    if url and not url.lower().startswith(("http://", "https://")):
+        return {"error": "url must start with http:// or https://."}
     if isinstance(args, str):
         args = [part for part in args.replace(",", " ").split() if part]
     servers = load_mcp_servers(home_dir)
-    servers[name] = {
-        "command": command,
-        "args": [str(a) for a in (args or []) if a is not None],
-        "env": {str(k): str(v) for k, v in (env or {}).items()},
-    }
+    entry: dict[str, Any] = {"enabled": True}
+    if command:
+        entry.update({
+            "command": command,
+            "args": [str(a) for a in (args or []) if a is not None],
+            "env": {str(k): str(v) for k, v in (env or {}).items()},
+        })
+    else:
+        entry["url"] = url
+        if auth:
+            entry["auth"] = str(auth).strip().lower()
+        if headers:
+            entry["headers"] = {str(k): str(v) for k, v in headers.items()}
+    servers[name] = entry
     path = save_mcp_servers(servers, home_dir)
     _close_session(name)
-    return {"status": "saved", "server": name, "servers": sorted(servers), "config": str(path)}
+    return {"status": "saved", "server": name, "transport": "stdio" if command else "http",
+            "servers": sorted(servers), "config": str(path)}
 
 
 def remove_mcp_server(name: str, home_dir: Optional[Path] = None) -> dict[str, Any]:
@@ -383,10 +601,14 @@ def remove_mcp_server(name: str, home_dir: Optional[Path] = None) -> dict[str, A
 def list_server_tools(server: str, home_dir: Optional[Path] = None, timeout: float = 12.0) -> dict[str, Any]:
     servers = load_mcp_servers(home_dir)
     if not server:
-        return {"status": "ok", "servers": sorted(servers.keys()), "config": str(mcp_config_path(home_dir))}
+        return {"status": "ok", "servers": sorted(servers.keys()), "config": str(mcp_config_path(home_dir)),
+                "enabled": sorted(n for n, c in servers.items() if c.get("enabled", True)),
+                "items": [{"name": n, **c} for n, c in sorted(servers.items())]}
     cfg = servers.get(server)
     if not cfg:
         return {"error": f"Unknown MCP server '{server}'. Configured: {', '.join(sorted(servers)) or '(none)'}."}
+    if not cfg.get("enabled", True):
+        return {"error": f"MCP server '{server}' is turned off. Turn it on first."}
     try:
         res = _rpc_exchange(cfg, "tools/list", {}, timeout=timeout, server=server)
     except Exception as exc:
@@ -412,6 +634,8 @@ def call_server_tool(
     cfg = servers.get(server)
     if not cfg:
         return {"error": f"Unknown MCP server '{server}'. Configured: {', '.join(sorted(servers)) or '(none)'}."}
+    if not cfg.get("enabled", True):
+        return {"error": f"MCP server '{server}' is turned off. Turn it on first."}
     if not tool:
         return {"error": "tool name is required."}
     try:

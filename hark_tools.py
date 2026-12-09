@@ -1941,10 +1941,14 @@ def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
             raw_args if isinstance(raw_args, list) else [],
             raw_env if isinstance(raw_env, dict) else {},
             home_dir=home,
+            url=str(args.get("url") or ""),
+            auth=str(args.get("auth") or ""),
         )
     if action == "remove":
         return mcp_mod.remove_mcp_server(str(args.get("name") or server), home_dir=home)
-    return {"error": "action must be list, call, add, or remove."}
+    if action in ("enable", "disable"):
+        return mcp_mod.set_mcp_enabled(str(args.get("name") or server), action == "enable", home_dir=home)
+    return {"error": "action must be list, call, add, remove, enable, or disable."}
 
 
 # ── Canonical v3 Tools: files, shell, act, screen, mission, evolve ──────────────────────────────
@@ -2800,13 +2804,15 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         group="mcp",
-        routing_hint="List or call local stdio MCP server tools configured in mcp.json.",
-        description="List, call, add, or remove local stdio MCP servers in mcp.json.",
+        routing_hint="List, call, add, enable or disable MCP servers: stdio or remote HTTP.",
+        description="Manage MCP servers in mcp.json: stdio command or remote url, on/off each.",
         properties={
-            "action": {**_S, "enum": ["list", "call", "add", "remove"]},
+            "action": {**_S, "enum": ["list", "call", "add", "remove", "enable", "disable"]},
             "server": {**_S},
             "name": {**_S},
             "command": {**_S},
+            "url": {**_S},
+            "auth": {**_S},
             "args": {**_S},
             "env": {**_S},
             "tool": {**_S},
@@ -2841,7 +2847,7 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         group="files",
         routing_hint="List, find, read, grep, edit/write, or undo workspace files.",
-        description="Workspace files: list, find, read, grep, write (approval guarded), or undo.",
+        description="Workspace files: list, find, read, grep, write, undo.",
         properties={
             "action": {**_S, "enum": ["list", "find", "read", "grep", "write", "undo"]},
             "path": {**_S},

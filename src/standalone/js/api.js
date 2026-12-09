@@ -62,6 +62,7 @@ export const api = {
   trinity: () => rest('/trinity'),
   mcpList: () => rest('/mcp'),
   mcpAdd: payload => rest('/mcp', { method: 'POST', body: payload }),
+  mcpEnable: (name, enabled) => rest(`/mcp/${encodeURIComponent(name)}/enable`, { method: 'POST', body: { enabled: Boolean(enabled) } }),
   mcpDelete: name => rest(`/mcp/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   evolution: () => rest('/evolution'),
   evolutionRollback: entryId =>

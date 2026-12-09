@@ -182,12 +182,15 @@ export function createPluginsView(ctx) {
   function renderMcp() {
     const servers = state.mcpServers || []
     if (!servers.length) {
-      el.mcpList.innerHTML = '<div class="empty-state empty-state--compact">No MCP servers configured yet. Add a stdio server above (saved to mcp.json in your HARK user data folder).</div>'
+      el.mcpList.innerHTML = '<div class="empty-state empty-state--compact">No MCP servers configured yet. Add a stdio command or a remote https://…/mcp url above (saved to mcp.json in your HARK user data folder).</div>'
       return
     }
     el.mcpList.innerHTML = servers.map(srv => {
       const name = srv.name || srv.id || 'unnamed'
-      const cmd = [srv.command || '', ...(Array.isArray(srv.args) ? srv.args : [])].filter(Boolean).join(' ')
+      const remote = Boolean(String(srv.url || '').trim())
+      const detail = remote
+        ? `HTTP ${srv.url}${srv.auth ? ` · ${srv.auth}` : ''}`
+        : [srv.command || '', ...(Array.isArray(srv.args) ? srv.args : [])].filter(Boolean).join(' ') || 'stdio server'
       const tools = Array.isArray(srv.tools) ? srv.tools : []
       const open = expandedMcp.has(name)
       const enabled = srv.enabled !== false
@@ -196,9 +199,10 @@ export function createPluginsView(ctx) {
         `  <div class="mcp-item__row">` +
         `    <div class="timeline-row__body">` +
         `      <span class="timeline-row__title"><span class="status-dot ${enabled ? 'status-dot--live' : ''}"></span> ${esc(name)}</span>` +
-        `      <span class="timeline-row__detail mono">${esc(cmd || 'stdio server')}</span>` +
+        `      <span class="timeline-row__detail mono">${esc(detail)}</span>` +
         `    </div>` +
         `    <div class="mcp-item__actions">` +
+        `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-toggle="${esc(name)}" data-mcp-on="${enabled ? '0' : '1'}">${enabled ? 'Turn off' : 'Turn on'}</button>` +
         `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-inspect="${esc(name)}">${open ? 'Hide tools' : `Inspect (${tools.length})`}</button>` +
         `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-del="${esc(name)}">Remove</button>` +
         `    </div>` +
@@ -360,22 +364,36 @@ export function createPluginsView(ctx) {
     const command = (el.mcpCmd.value || '').trim()
     const argsRaw = (el.mcpArgs.value || '').trim()
     const envRaw = el.mcpEnv ? (el.mcpEnv.value || '').trim() : ''
-    if (!name || !command) return toast('Server name and command are required')
-    const args = argsRaw ? splitQuotedArgs(argsRaw) : []
+    // A url instead of a command adds a remote streamable-HTTP server (Hermes-style).
+    const remoteUrl = /^https?:\/\//i.test(command)
+    if (!name || !command) return toast('Server name and a command or url are required')
+    const args = !remoteUrl && argsRaw ? splitQuotedArgs(argsRaw) : []
     let env = {}
     try { env = parseEnvPairs(envRaw) } catch { return toast('Invalid env format (use KEY=$ENV_VAR or JSON)') }
     try {
-      await api.mcpAdd({ name, command, args, env })
+      const payload = remoteUrl ? { name, url: command } : { name, command, args, env }
+      await api.mcpAdd(payload)
       el.mcpName.value = ''
       el.mcpCmd.value = ''
       el.mcpArgs.value = ''
       if (el.mcpEnv) el.mcpEnv.value = ''
-      toast(`Added MCP server "${name}"`)
+      toast(`Added MCP server "${name}" (${remoteUrl ? 'remote' : 'stdio'})`)
       await refresh()
     } catch (err) { toast(err.message || 'Add MCP server failed') }
   })
 
   el.mcpList.addEventListener('click', async e => {
+    const toggle = e.target.closest('[data-mcp-toggle]')
+    if (toggle) {
+      const name = toggle.dataset.mcpToggle
+      const enabled = toggle.dataset.mcpOn === '1'
+      try {
+        await api.mcpEnable(name, enabled)
+        toast(`${enabled ? 'Turned on' : 'Turned off'} MCP server "${name}"`)
+        await refresh()
+      } catch (err) { toast(err.message || 'Could not change the server') }
+      return
+    }
     const insp = e.target.closest('[data-mcp-inspect]')
     if (insp) {
       const name = insp.dataset.mcpInspect
