@@ -453,3 +453,58 @@ def test_child_deadline_records_completed_tool_effect_before_timeout_settlement(
 
     parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_deadline_blocks_approval_resumed_after_expiry(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    dispatched_approval: list[bool] = []
+
+    def approval_tool(_name, _args, approved=False):
+        dispatched_approval.append(bool(approved))
+        if not approved:
+            return {"needs_approval": True, "tier": 2, "summary": "Confirm diagnostic command"}
+        return {"ok": True}
+
+    child_id = runner.start_child_mission(
+        parent_id,
+        build_task_contract(
+            task_id="task-approval-deadline",
+            parent_mission_id=parent_id,
+            agent_id="architect",
+            objective="Run a bounded diagnostic",
+            timeout_seconds=1,
+        ),
+        brain=lambda *_args, **_kwargs: {
+            "text": "Request a diagnostic tool.",
+            "tool_calls": [{"name": "shell", "args": {"command": "read-only-diagnostic"}}],
+        },
+        tool_executor=approval_tool,
+    )
+
+    child = runner.get_mission(child_id)
+    for _ in range(200):
+        if child is not None and child.state == MissionState.WAITING_APPROVAL:
+            break
+        threading.Event().wait(0.01)
+        child = runner.get_mission(child_id)
+
+    assert child is not None and child.state == MissionState.WAITING_APPROVAL
+    assert threading.Event().wait(1.1) is False
+    assert runner.resume(child_id, approved=True, source="ui_click") is True
+
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None
+    assert child.state == MissionState.FAILED
+    assert child.task_status == "timed_out"
+    assert dispatched_approval == [False]
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
