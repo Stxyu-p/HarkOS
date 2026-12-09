@@ -969,10 +969,12 @@ def test_child_artifact_attachment_rejects_foreign_and_finished_missions(tmp_pat
         )
 
     parent_release.set()
+    other_parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+    assert runner.wait(other_parent_id, timeout=3).state == MissionState.DONE
 
 
-def test_child_artifact_count_and_total_size_are_bounded(tmp_path: Path):
+def test_child_artifact_count_is_bounded(tmp_path: Path):
     from hark.agent.artifacts import (
         MAX_ARTIFACT_BYTES_PER_CHILD,
         MAX_ARTIFACTS_PER_CHILD,
@@ -1016,9 +1018,7 @@ def test_child_artifact_count_and_total_size_are_bounded(tmp_path: Path):
     child_release.set()
     assert runner.wait(child_id, timeout=3).state == MissionState.DONE
     parent_release.set()
-    other_parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
-    assert runner.wait(other_parent_id, timeout=3).state == MissionState.DONE
 
 
 def test_child_artifact_total_size_is_bounded(tmp_path: Path):
