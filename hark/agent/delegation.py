@@ -232,6 +232,7 @@ class TaskResult:
 class TaskAcceptance:
     """Durable parent decision about one child result."""
 
+    parent_mission_id: str
     task_id: str
     child_mission_id: str
     decision: TaskDecision
@@ -242,11 +243,16 @@ class TaskAcceptance:
     reviewed_at: float = 0.0
 
     def __post_init__(self) -> None:
+        parent_id = str(self.parent_mission_id or "").strip()
         task_id = str(self.task_id or "").strip()
         child_id = str(self.child_mission_id or "").strip()
         note = str(self.note or "").strip()
-        if not task_id or len(task_id) > 128 or not child_id or len(child_id) > 128:
-            raise ValueError("acceptance task and child mission IDs must be non-empty and at most 128 characters")
+        if (
+            not parent_id or len(parent_id) > 128
+            or not task_id or len(task_id) > 128
+            or not child_id or len(child_id) > 128
+        ):
+            raise ValueError("acceptance parent, task, and child mission IDs must be non-empty and at most 128 characters")
         if not note or len(note) > 1_000:
             raise ValueError("acceptance note must be non-empty and at most 1000 characters")
         decision = self.decision if isinstance(self.decision, TaskDecision) else TaskDecision(str(self.decision))
@@ -264,6 +270,7 @@ class TaskAcceptance:
             raise ValueError("acceptance result digest must be a SHA-256 hex digest")
         if isinstance(self.reviewed_at, bool) or not isinstance(self.reviewed_at, (int, float)) or self.reviewed_at <= 0:
             raise ValueError("acceptance reviewed_at must be a positive timestamp")
+        object.__setattr__(self, "parent_mission_id", parent_id)
         object.__setattr__(self, "task_id", task_id)
         object.__setattr__(self, "child_mission_id", child_id)
         object.__setattr__(self, "decision", decision)
@@ -275,6 +282,7 @@ class TaskAcceptance:
 
     def to_dict(self) -> dict[str, object]:
         return {
+            "parent_mission_id": self.parent_mission_id,
             "task_id": self.task_id,
             "child_mission_id": self.child_mission_id,
             "decision": self.decision.value,
@@ -288,6 +296,7 @@ class TaskAcceptance:
     @classmethod
     def from_dict(cls, payload: Mapping[str, object]) -> "TaskAcceptance":
         return cls(
+            parent_mission_id=str(payload.get("parent_mission_id") or ""),
             task_id=str(payload.get("task_id") or ""),
             child_mission_id=str(payload.get("child_mission_id") or ""),
             decision=TaskDecision(str(payload.get("decision") or "")),
