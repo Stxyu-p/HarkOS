@@ -618,19 +618,19 @@ def test_parent_can_collect_only_terminal_direct_child_result_and_restore_contra
         objective="Compare two approaches with source evidence",
         acceptance_criteria=("Cites primary sources", "Compares trade-offs"),
     )
+    child_entered, child_release = threading.Event(), threading.Event()
     child_id = runner.start_child_mission(
         parent_id,
         contract,
-        brain=lambda *_args, **_kwargs: {
-            "text": "Compared both approaches and cited primary sources.",
-            "tool_calls": [],
-        },
+        brain=_child_brain(child_entered, child_release),
         tool_executor=lambda *_args, **_kwargs: {"ok": True},
     )
+    assert child_entered.wait(timeout=2)
 
     with pytest.raises(RuntimeError, match="still running"):
         runner.collect_child_result(parent_id, child_id)
 
+    child_release.set()
     child = runner.wait(child_id, timeout=3)
     assert child is not None and child.state == MissionState.DONE
     result = runner.collect_child_result(parent_id, child_id)
