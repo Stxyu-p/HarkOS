@@ -1128,6 +1128,9 @@ class MissionRunner:
         rec.pending_approval = None
         if rec._cancel_flag:
             return {"cancelled": True}, "", []
+        if self._deadline_expired(rec):
+            message = f"Child mission timed out after {rec.timeout_seconds} second(s) while awaiting approval."
+            return {"timed_out": True, "error": message}, message, []
         dec = rec._resume_decision
         self._set_state(rec, MissionState.EXECUTING, bus, f"Resumed ({dec.get('approved')})", pct=pct)
         if dec.get("expired"):
@@ -1141,6 +1144,12 @@ class MissionRunner:
         for pre_state in pre:
             rec.snapshot.prepare_pre_state(pre_state)
         self._persist(rec)
+        # The deadline may expire during snapshot preparation or journal persistence.
+        # Re-check immediately before dispatch; a delayed UI wake must not authorize
+        # an operation after the child task's deadline.
+        if self._deadline_expired(rec):
+            message = f"Child mission timed out after {rec.timeout_seconds} second(s) before approved tool dispatch."
+            return {"timed_out": True, "error": message}, message, pre
         if invocation is not None:
             self._set_tool_invocation_state(rec, invocation, "in_progress", increment_attempt=True)
         try:
