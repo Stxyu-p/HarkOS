@@ -222,6 +222,8 @@ class ArtifactStore:
         )
         path = self.blob_path(digest)
         with self._lock:
+            if self.blobs_dir.is_symlink() or path.parent.is_symlink():
+                raise ValueError("artifact storage path cannot contain symlink directories")
             if path.is_symlink():
                 raise ValueError("artifact blob path cannot be a symlink")
             if path.is_file():
@@ -252,9 +254,11 @@ class ArtifactStore:
             raise ValueError("artifact owner identity does not match the requested mission lineage")
         path = self.blob_path(ref.sha256)
         try:
+            if self.blobs_dir.is_symlink() or path.parent.is_symlink() or path.is_symlink():
+                raise ValueError("artifact storage path cannot contain symlink entries")
             root = self.blobs_dir.resolve()
             resolved = path.resolve(strict=True)
-            if root not in resolved.parents or path.is_symlink() or resolved.is_symlink():
+            if root not in resolved.parents or resolved.is_symlink():
                 raise ValueError("artifact blob path escapes the content store")
             data = resolved.read_bytes()
         except FileNotFoundError as exc:
