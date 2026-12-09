@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from typing import Any
+
+import pytest
 
 from hark.agent.delegation import build_task_contract
 from hark.agent.runner import MissionRunner, MissionState
@@ -416,7 +419,7 @@ def test_delegate_start_caps_child_timeout_to_parent_deadline(tmp_path):
     )
     assert parent_entered.wait(timeout=2)
     parent = runner.get_mission(parent_id)
-    parent._deadline_monotonic = __import__("time").monotonic() + 2.5
+    parent._deadline_monotonic = time.monotonic() + 2.5
 
     child_brain = lambda *_args, **_kwargs: {"text": "Child finished.", "tool_calls": []}
     try:
