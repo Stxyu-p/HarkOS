@@ -108,7 +108,7 @@ Phase 2.3 adds an internal immutable ArtifactStore for child evidence:
 - Content bytes are stored by SHA-256 under the HARK per-user data root; the existing MissionJournal stores each artifact reference and its parent/task/child ownership metadata. No second database or memory store is introduced.
 - Each reference has a random opaque ID, digest, byte size, media type, display filename, schema version, and direct-child ownership. The filename is metadata only and is never used to construct a storage path.
 - A single artifact is limited to 2 MiB; a child may attach at most 10 artifacts and 5 MiB total. Identical bytes share a content blob but each owner receives a distinct reference.
-- Only MissionRunner derives ownership and attaches bytes while the child worker and parent are active. Parent-side list/read/collection re-check direct-child lineage and verify byte size and SHA-256. Missing, corrupt, or foreign artifacts fail closed.
+- Only MissionRunner derives ownership and attaches bytes while the child worker and parent are active; attachment must originate from that child's worker thread, not a parent-side or external thread. Parent-side list/read/collection re-check direct-child lineage and verify byte size and SHA-256. Missing, corrupt, or foreign artifacts fail closed.
 - The parent acceptance digest now binds artifact IDs, digests, sizes, and media types as well as the child result. A digest proves byte integrity and reference ownership, not factual truth; independent evidence verification remains a separate step.
 - Blob publication precedes journal persistence. A crash can leave an unreferenced blob, but it cannot be collected or accepted; no destructive garbage collection is part of this phase.
 
