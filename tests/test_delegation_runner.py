@@ -709,7 +709,7 @@ def test_parent_acceptance_requires_all_contract_criteria_and_is_durable(tmp_pat
         note="Both criteria are supported by the returned research summary.",
         criteria_met=("Cites primary sources", "Compares trade-offs"),
     ) == receipt
-    with pytest.raises(ValueError, match="already reviewed"):
+    with pytest.raises(ValueError, match="already been reviewed"):
         runner.accept_child_result(
             parent_id,
             child_id,
