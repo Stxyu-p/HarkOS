@@ -2313,20 +2313,28 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
     if action == "media_action":
         action = "media_tab"
     _emit_progress("browser", f"browser.{action}", str(args.get("url") or args.get("media_action") or args.get("ref") or "")[:80], pct=30)
+    normalized_open_url = None
+    if action == "open":
+        raw = str(args.get("url") or "").strip()
+        normalized_open_url, uerr = normalize_http_url(raw)
+        if uerr or not normalized_open_url:
+            return {"error": (uerr or "open needs an http(s) url.") + " " + _open_instead(raw)}
+
     if action == "close":
-        pinned = getattr(web.SESSION, _BROWSER_PROVIDER_ATTR, None)
-        if pinned == "bsk":
-            return {
-                "error": "The live BSK provider does not expose a close operation; the active provider pin was retained.",
-                "code": "browser_provider_close_unsupported",
-            }
-        try:
-            result = web.SESSION.close()
-        except Exception as exc:
-            return {"error": f"browser close failed: {type(exc).__name__}: {exc}"}
-        if hasattr(web.SESSION, _BROWSER_PROVIDER_ATTR):
-            delattr(web.SESSION, _BROWSER_PROVIDER_ATTR)
-        return result
+        with _BROWSER_PROVIDER_LOCK:
+            pinned = getattr(web.SESSION, _BROWSER_PROVIDER_ATTR, None)
+            if pinned == "bsk":
+                return {
+                    "error": "The live BSK provider does not expose a close operation; the active provider pin was retained.",
+                    "code": "browser_provider_close_unsupported",
+                }
+            try:
+                result = web.SESSION.close()
+            except Exception as exc:
+                return {"error": f"browser close failed: {type(exc).__name__}: {exc}"}
+            if hasattr(web.SESSION, _BROWSER_PROVIDER_ATTR):
+                delattr(web.SESSION, _BROWSER_PROVIDER_ATTR)
+            return result
 
     bsk, provider_error, provider_reset = _resolve_browser_provider(web, action)
     if provider_error:
@@ -2352,11 +2360,7 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
                 site=str(args.get("site") or "auto"),
             )
         elif action == "open":
-            raw = str(args.get("url") or "").strip()
-            url, uerr = normalize_http_url(raw)
-            if uerr or not url:
-                return {"error": f"{uerr or 'open needs an http(s) url.'} {_open_instead(raw)}"}
-            res = bsk.open(url) if bsk is not None else web.SESSION.open(url)
+            res = bsk.open(normalized_open_url) if bsk is not None else web.SESSION.open(normalized_open_url)
         elif action == "read":
             lim = int(args.get("limit") or 4000)
             res = bsk.read(lim) if bsk is not None else web.SESSION.read(lim)
