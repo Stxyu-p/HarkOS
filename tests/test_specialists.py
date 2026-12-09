@@ -139,3 +139,37 @@ def test_mission_runner_persists_agent_identity_across_restart(tmp_path: Path):
     assert restored_record is not None
     assert restored_record.agent_id == "researcher"
     assert restored_record.to_dict()["agent_id"] == "researcher"
+
+
+def test_mission_runner_blocks_disallowed_action_on_an_allowed_tool(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    dispatched: list[str] = []
+
+    def brain(messages, system="", tools=None):
+        tool_messages = [item for item in messages if item.get("role") == "tool"]
+        if not tool_messages:
+            return {"text": "Attempt to undo a file", "tool_calls": [
+                {"name": "files", "args": {"action": "undo", "path": "notes.txt"}},
+            ]}
+        return {"text": "The undo action was blocked.", "tool_calls": []}
+
+    def executor(name, args, **_kwargs):
+        dispatched.append(name)
+        return {"ok": True}
+
+    mission_id = runner.start_mission(
+        "Verify this workspace without changing files",
+        brain,
+        executor,
+        agent_id="tester",
+        system_prompt="Testing specialist. Read-only verification.",
+        allowed_tools=frozenset({"files", "shell"}),
+        allowed_tool_actions={"files": frozenset({"list", "find", "read", "grep"})},
+    )
+    record = runner.wait(mission_id, timeout=3)
+
+    assert record is not None
+    assert record.state == MissionState.DONE
+    assert dispatched == []
+    assert record.steps[0]["output"]["code"] == "agent_tool_not_allowed"
+    assert "files.undo" in record.steps[0]["output"]["error"]
