@@ -789,11 +789,13 @@ def test_parent_cannot_accept_non_child_or_review_after_parent_is_terminal(tmp_p
         lambda *_args, **_kwargs: {"ok": True},
     )
     assert parent_entered.wait(timeout=2)
+    other_parent_entered, other_parent_release = threading.Event(), threading.Event()
     other_parent_id = runner.start_mission(
         "Other parent",
-        lambda *_args, **_kwargs: {"text": "Other parent complete.", "tool_calls": []},
+        _parent_brain(other_parent_entered, other_parent_release),
         lambda *_args, **_kwargs: {"ok": True},
     )
+    assert other_parent_entered.wait(timeout=2)
     other_child_contract = build_task_contract(
         task_id="task-other-parent-child",
         parent_mission_id=other_parent_id,
@@ -807,6 +809,8 @@ def test_parent_cannot_accept_non_child_or_review_after_parent_is_terminal(tmp_p
         tool_executor=lambda *_args, **_kwargs: {"ok": True},
     )
     assert runner.wait(other_child_id, timeout=3).state == MissionState.DONE
+    other_parent_release.set()
+    assert runner.wait(other_parent_id, timeout=3).state == MissionState.DONE
 
     with pytest.raises(ValueError, match="not a direct child"):
         runner.collect_child_result(parent_id, other_child_id)
