@@ -825,13 +825,39 @@ class MissionRunner:
             profile = get_agent(contract.agent_id)
             if profile is None or profile.allowed_tools is None:
                 raise ValueError("child specialist must have a bounded tool allowlist")
-            parent_tool_scope = set(parent.allowed_tools) if parent.allowed_tools is not None else None
+            parent_profile = get_agent(parent.agent_id)
+            if parent_profile is None:
+                raise ValueError("parent specialist profile is not registered")
+            profile_tool_scope = (
+                set(parent_profile.allowed_tools) if parent_profile.allowed_tools is not None else None
+            )
+            recorded_tool_scope = set(parent.allowed_tools) if parent.allowed_tools is not None else None
+            if profile_tool_scope is None:
+                parent_tool_scope = recorded_tool_scope
+            elif recorded_tool_scope is None:
+                parent_tool_scope = profile_tool_scope
+            else:
+                parent_tool_scope = profile_tool_scope & recorded_tool_scope
             child_tool_scope = set(contract.allowed_tools)
             if parent_tool_scope is not None and not child_tool_scope <= parent_tool_scope:
                 raise ValueError("child tool scope exceeds the parent mission tool scope")
-            parent_action_scope = dict(parent.allowed_tool_actions)
+
+            parent_action_scope: dict[str, set[str]] = {}
+            profile_action_scope = {
+                tool: set(actions) for tool, actions in parent_profile.allowed_tool_actions
+            }
+            recorded_action_scope = {
+                tool: set(actions) for tool, actions in parent.allowed_tool_actions
+            }
+            for tool in set(profile_action_scope) | set(recorded_action_scope):
+                profile_actions = profile_action_scope.get(tool)
+                recorded_actions = recorded_action_scope.get(tool)
+                if profile_actions is not None and recorded_actions is not None:
+                    parent_action_scope[tool] = profile_actions & recorded_actions
+                else:
+                    parent_action_scope[tool] = profile_actions if profile_actions is not None else recorded_actions
             for tool, actions in contract.allowed_tool_actions:
-                if tool in parent_action_scope and not set(actions) <= set(parent_action_scope[tool]):
+                if tool in parent_action_scope and not set(actions) <= parent_action_scope[tool]:
                     raise ValueError("child action scope exceeds the parent mission action scope")
             if not self._child_slots.acquire(blocking=False):
                 raise RuntimeError("Child mission concurrency limit reached")
