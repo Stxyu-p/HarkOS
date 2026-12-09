@@ -453,7 +453,7 @@ def test_evolution_auto_capture_redacts_and_groups_repeated_incidents(tmp_path: 
     assert "must-not-persist" not in str(rows[0]["context"])
 
 
-def test_evolution_incidents_and_antijunk_dictionary(tmp_path: Path):
+def test_evolution_log_incident_counts_repeats(tmp_path: Path):
     evo = EvolutionEngine(base_dir=tmp_path / ".hark")
 
     inc1 = evo.log_incident("win_run", "Access denied", context={"cmd": "reg add"})
@@ -487,6 +487,69 @@ def test_evolution_capture_groups_browser_url_variants_as_one_issue(tmp_path: Pa
     rows = evo.list_incidents(tool="browser")
     assert len(rows) == 1
     assert rows[0]["count"] == 10
+
+
+def test_evolution_promote_incident_to_lesson_gated_and_idempotent(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+    err = "open needs an http(s) url."
+    evo.capture_incident("browser", err)
+
+    # Below repeat threshold: no lesson is written.
+    low = evo.promote_incident_to_lesson("browser", err)
+    assert low["ok"] is False
+    assert low["count"] == 1
+    assert evo.list_lessons() == []
+
+    # At threshold: exactly one ledger lesson, shape the UI can render.
+    evo.capture_incident("browser", err)
+    promoted = evo.promote_incident_to_lesson("browser", err)
+    assert promoted["ok"] is True
+    assert promoted["count"] == 2
+    assert promoted["entry_id"]
+    lessons = evo.list_lessons()
+    assert len(lessons) == 1
+    lesson = lessons[0]
+    assert lesson["kind"] == "incident_lesson"
+    assert lesson["status"] == "applied"
+    assert lesson["tool"] == "browser"
+    assert lesson["count"] == 2
+    assert lesson["error"] == err
+    assert lesson["fingerprint"]
+    assert lesson["incident_id"]
+    assert lesson["summary"]
+    assert "browser" in lesson["summary"]
+
+    # Idempotent: promoting again (even after more repeats) never duplicates.
+    again = evo.promote_incident_to_lesson("browser", err)
+    assert again["ok"] is True
+    assert again["entry_id"] == promoted["entry_id"]
+    evo.capture_incident("browser", err)
+    evo.capture_incident("browser", err)
+    again2 = evo.promote_incident_to_lesson("browser", err)
+    assert again2["count"] == 4
+    assert len(evo.list_lessons()) == 1
+    # Ledger is append-only: original + two refresh rows, nothing deleted.
+    assert [e["status"] for e in evo.ledger_entries()] == ["applied", "applied", "applied"]
+
+    # Unknown incident -> explicit miss, no ledger write.
+    miss = evo.promote_incident_to_lesson("browser", "totally different failure")
+    assert miss["ok"] is False
+    assert len(evo.list_lessons()) == 1
+
+
+def test_evolution_promote_incident_to_lesson_redacts_secrets(tmp_path: Path):
+    evo = EvolutionEngine(base_dir=tmp_path / ".hark")
+    err = "failed api_key=AIza123456789012345678901234"
+    evo.capture_incident("shell", err)
+    evo.capture_incident("shell", err)
+    res = evo.promote_incident_to_lesson("shell", err)
+    assert res["ok"] is True
+    lessons = evo.list_lessons()
+    assert len(lessons) == 1
+    blob = json.dumps(lessons[0], ensure_ascii=False)
+    assert "AIza123456789012345678901234" not in blob
+    assert "must-not-persist" not in blob
+    assert lessons[0]["error"].startswith("failed")
 
 
 def test_evolution_incidents_and_antijunk_dictionary(tmp_path: Path):

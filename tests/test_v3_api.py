@@ -299,6 +299,22 @@ def test_brain_test_trinity_mcp_crud_and_evolution(tmp_path, monkeypatch):
 
     ev_state = client.get("/api/plugins/hark/evolution").json()
     assert ev_state["ok"] is True and len(ev_state["incidents"]) == 1 and len(ev_state["ledger"]) >= 2
+    assert ev_state.get("lessons") == []
+
+    # Repeated incident -> Promote endpoint writes one lesson, idempotently.
+    # log_incident rows have no fingerprint, so capture the grouped kind here.
+    evo.capture_incident("shell", "timeout")
+    evo.capture_incident("shell", "timeout")
+    inc_row = evo.list_incidents(tool="shell")[0]
+    assert inc_row["count"] >= 2 and inc_row.get("fingerprint")
+    r_pm = client.post(f"/api/plugins/hark/evolution/promote/{inc_row['fingerprint']}")
+    assert r_pm.status_code == 200 and r_pm.json()["ok"] is True
+    ev_after = client.get("/api/plugins/hark/evolution").json()
+    assert len(ev_after["lessons"]) == 1 and ev_after["lessons"][0]["tool"] == "shell"
+    r_pm2 = client.post(f"/api/plugins/hark/evolution/promote/{inc_row['fingerprint']}")
+    assert r_pm2.status_code == 200 and r_pm2.json()["entry_id"] == r_pm.json()["entry_id"]
+    assert len(client.get("/api/plugins/hark/evolution").json()["lessons"]) == 1
+    assert client.post("/api/plugins/hark/evolution/promote/nope-fp").status_code == 404
 
     r_rb = client.post(f"/api/plugins/hark/evolution/rollback/{rec['entry_id']}")
     assert r_rb.status_code == 200 and r_rb.json()["ok"] is True

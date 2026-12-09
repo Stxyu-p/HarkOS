@@ -195,7 +195,8 @@ class EvolutionEngine:
             aliases = {
                 str(row.get("fingerprint") or "")
                 for row in rows
-                if row.get("kind") != "occurrence"
+                if row.get("fingerprint")
+                and row.get("kind") != "occurrence"
                 and _incident_fingerprint(row.get("tool", ""), row.get("error", "")) == fingerprint
             }
             if fingerprint not in aliases:
@@ -282,6 +283,97 @@ class EvolutionEngine:
         combined.sort(key=lambda row: str(row.get("last_seen") or row.get("ts") or ""))
         return list(reversed(combined[-max(1, int(limit)):]))
 
+
+    @staticmethod
+    def _lesson_entry_id(fingerprint: str) -> str:
+        return f"evo-lesson-{hashlib.sha256(str(fingerprint).encode('utf-8')).hexdigest()[:12]}"
+
+    def promote_incident_to_lesson(
+        self, tool_or_fingerprint: str, error: str = ""
+    ) -> dict[str, Any]:
+        """Promote a repeated incident group into an append-only ledger lesson.
+
+        Accepts either ``(tool, error)`` or a bare incident fingerprint. The
+        group must have reached ``repeat_threshold`` physical events.
+        Re-promoting refreshes the lesson count with one new ledger row under
+        the same deterministic entry_id instead of duplicating lessons.
+        """
+        fp_arg = str(tool_or_fingerprint or "").strip()
+        if error:
+            cand_fp = _incident_fingerprint(
+                tool_or_fingerprint, _redact_text(error, 1000)
+            )
+        else:
+            cand_fp = fp_arg
+        incidents = self.list_incidents(limit=10000)
+        pool = [
+            r for r in incidents
+            if r.get("fingerprint") and str(r.get("fingerprint")) == cand_fp
+        ]
+        if not pool:
+            pool = [
+                r for r in incidents
+                if r.get("fingerprint")
+                and _incident_fingerprint(r.get("tool", ""), r.get("error", "")) == cand_fp
+            ]
+        if not pool:
+            return {"ok": False, "count": 0, "reason": "incident_not_found"}
+        incident = max(
+            pool,
+            key=lambda r: (
+                int(r.get("count") or 1),
+                str(r.get("last_seen") or r.get("ts") or ""),
+            ),
+        )
+        count = int(incident.get("count") or 1)
+        if count < self.repeat_threshold:
+            return {"ok": False, "count": count, "reason": "threshold_not_met"}
+        canonical_fp = _incident_fingerprint(
+            incident.get("tool", ""), incident.get("error", "")
+        ) or str(incident.get("fingerprint") or "")
+        tool_s = _redact_text(incident.get("tool") or "unknown", 120) or "unknown"
+        err_s = _redact_text(incident.get("error") or "Unknown error", 1000)
+        entry_id = self._lesson_entry_id(canonical_fp)
+        rec = {
+            "entry_id": entry_id, "id": entry_id, "ts": _now_iso(),
+            "kind": "incident_lesson", "status": "applied",
+            "tool": tool_s, "error": err_s,
+            "summary": f"{tool_s} failed repeatedly: {err_s[:180]}",
+            "detail": f"Repeated {count}x (>= {self.repeat_threshold} threshold).",
+            "fingerprint": canonical_fp,
+            "incident_id": str(incident.get("id") or ""),
+            "count": count, "repeat_threshold": self.repeat_threshold,
+            "last_seen": str(incident.get("last_seen") or incident.get("ts") or ""),
+            "promoted_from": "incident",
+        }
+        with self._lock:
+            _append_jsonl(self.ledger_path, rec)
+        return {
+            "ok": True, "entry_id": entry_id, "count": count,
+            "fingerprint": canonical_fp, "tool": tool_s, "error": err_s,
+            "summary": rec["summary"],
+        }
+
+    def list_lessons(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Return merged incident lessons (latest ledger row per entry_id)."""
+        with self._lock:
+            rows = _read_jsonl(self.ledger_path)
+        merged_by_id: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for row in rows:
+            if row.get("kind") != "incident_lesson":
+                continue
+            eid = str(row.get("entry_id") or row.get("id") or "")
+            if not eid:
+                continue
+            if eid not in merged_by_id:
+                merged_by_id[eid] = dict(row)
+                order.append(eid)
+            else:
+                merged_by_id[eid].update(row)
+        lessons = [merged_by_id[eid] for eid in order]
+        lessons.sort(key=lambda r: str(r.get("ts") or ""))
+        return list(reversed(lessons[-max(1, int(limit)):]))
 
     def _load_json(self, path: Path, default: dict[str, Any]) -> dict[str, Any]:
         merged = json.loads(json.dumps(default))

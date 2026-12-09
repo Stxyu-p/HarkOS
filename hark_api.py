@@ -961,8 +961,19 @@ async def get_evolution() -> dict[str, Any]:
         "ok": True,
         "incidents": await asyncio.to_thread(evo.list_incidents, 50),
         "ledger": await asyncio.to_thread(evo.ledger_entries, 100),
+        "lessons": await asyncio.to_thread(evo.list_lessons, 100),
         "dictionary": await asyncio.to_thread(evo.load_dictionary),
     }
+
+
+@router.post("/evolution/promote/{fingerprint}")
+async def post_evolution_promote(fingerprint: str) -> dict[str, Any]:
+    evo = _core().get_evolution_engine()
+    res = await asyncio.to_thread(evo.promote_incident_to_lesson, fingerprint)
+    if not res.get("ok"):
+        code = 404 if res.get("reason") == "incident_not_found" else 400
+        raise HTTPException(status_code=code, detail=res.get("reason") or "Promote failed")
+    return res
 
 
 @router.post("/evolution/rollback/{entry_id}")

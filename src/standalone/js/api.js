@@ -70,6 +70,8 @@ export const api = {
   evolution: () => rest('/evolution'),
   evolutionRollback: entryId =>
     rest(`/evolution/rollback/${encodeURIComponent(entryId)}`, { method: 'POST' }),
+  evolutionPromote: fingerprint =>
+    rest(`/evolution/promote/${encodeURIComponent(fingerprint)}`, { method: 'POST' }),
   dictateStatus: () => rest('/dictate/status'),
   dictateToggle: mode => rest('/dictate/toggle', { method: 'POST', body: { mode } }),
   dictateTranscribe: (audio_b64, mime, mode) =>

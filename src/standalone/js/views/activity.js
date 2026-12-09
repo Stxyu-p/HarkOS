@@ -159,12 +159,15 @@ export function createActivityView(ctx) {
   }
 
   function renderEvolution() {
-    const evo = state.evolution || { incidents: [], ledger: [] }
+    const evo = state.evolution || { incidents: [], ledger: [], lessons: [] }
+    const promotedFps = new Set((evo.lessons || []).map(l => l.fingerprint).filter(Boolean))
     if (state._evoError) {
       el.incidentsList.innerHTML = '<div class="empty-state empty-state--compact">Could not load evolution data. ' + esc(state._evoError) + ' — incidents/ledger below may be stale or empty. Press Refresh to retry.</div>'
     } else {
     el.incidentsList.innerHTML = (evo.incidents || []).length
-      ? evo.incidents.map(inc => (
+      ? evo.incidents.map(inc => {
+          const canPromote = (inc.count || 1) >= 2 && inc.fingerprint && !promotedFps.has(inc.fingerprint)
+          return (
           `<div class="timeline-row">` +
           `  <span class="badge badge--error mono">×${esc(inc.count || 1)}</span>` +
           `  <div class="timeline-row__body">` +
@@ -172,8 +175,9 @@ export function createActivityView(ctx) {
           `    <span class="timeline-row__detail">${esc(inc.error || '')}</span>` +
           `  </div>` +
           `  <span class="mono muted-ts">${esc(formatTime(inc.ts))}</span>` +
+          (canPromote ? `  <button type="button" class="btn btn--sm btn--ghost" data-evo-promote="${esc(inc.fingerprint)}">Promote to lesson</button>` : '') +
           `</div>`
-        )).join('')
+        )}).join('')
       : '<div class="empty-state empty-state--compact">Zero recorded incidents. Smooth sailing.</div>'
     }
 
@@ -271,6 +275,12 @@ export function createActivityView(ctx) {
     }
   })
   el.evolutionPane.addEventListener('click', async e => {
+    const pm = e.target.closest('[data-evo-promote]')
+    if (pm) {
+      try { await api.evolutionPromote(pm.dataset.evoPromote); toast('Incident promoted to lesson'); await refresh() }
+      catch (err) { toast(err.message || 'Promote failed') }
+      return
+    }
     const rb = e.target.closest('[data-evo-rollback]')
     if (!rb) return
     try { await api.evolutionRollback(rb.dataset.evoRollback); toast('Evolution entry rolled back'); await refresh() }
