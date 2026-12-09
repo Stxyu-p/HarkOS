@@ -25,6 +25,7 @@ from .dictate import (
     read_selection,
 )
 from .evolve import EvolutionEngine
+from .artifacts import ArtifactRef, ArtifactStore
 from .specialists import AgentSpec, get_agent, list_agents, route_agent
 from .delegation import (
     TaskAcceptance,
@@ -47,6 +48,8 @@ __all__ = [
     "score_unicode_match",
     "search_digests",
     "sync_to_memcore",
+    "ArtifactRef",
+    "ArtifactStore",
     "AgentSpec",
     "get_agent",
     "list_agents",
