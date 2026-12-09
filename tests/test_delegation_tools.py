@@ -444,6 +444,10 @@ def test_delegate_start_caps_child_timeout_to_parent_deadline(tmp_path):
         child = runner.get_mission(result["child_mission_id"])
         assert child is not None
         assert 1 <= child.timeout_seconds <= 30
+        # Parent completion is intentionally blocked while a child worker remains active.
+        child_terminal = runner.wait(child.id, timeout=5)
+        assert child_terminal is not None and child_terminal.state == MissionState.DONE
     finally:
         parent_release.set()
-        assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+        parent_terminal = runner.wait(parent_id, timeout=3)
+        assert parent_terminal.state == MissionState.DONE, parent_terminal.error
