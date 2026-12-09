@@ -27,6 +27,17 @@
   --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
   --top-gloss: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --gutter: var(--space-6);
+  --gutter-y: clamp(12px, 2.2vh, 24px);
 }
 
 [data-theme="light"] {
@@ -301,9 +312,9 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   height: 52px;
-  padding: 0 24px;
+  padding: 0 var(--gutter);
   border-bottom: 1px solid var(--border-subtle);
   flex: none;
 }
@@ -311,7 +322,7 @@ body {
 .topbar__left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -334,7 +345,7 @@ body {
 .topbar__right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex: none;
 }
 
@@ -421,7 +432,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: clamp(8px, 1.8vh, 18px);
-  padding: clamp(12px, 2.2vh, 24px) clamp(16px, 2.5vw, 28px) clamp(12px, 2.2vh, 24px);
+  padding: var(--gutter-y) var(--gutter);
   min-width: 0;
   min-height: 0;
   overflow: visible;
@@ -472,8 +483,7 @@ body {
   bottom: -6px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 3px 10px;
-  border-radius: 999px;
+  padding: 4px 10px;  border-radius: 999px;
   background: var(--bg-surface);
   border: 1px solid color-mix(in srgb, var(--brand-sky) 55%, transparent);
   color: var(--brand-sky);
@@ -520,8 +530,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  height: 20px;
+  gap: 4px;  height: 20px;
   opacity: 0.3;
   transition: opacity 200ms ease;
 }
@@ -583,6 +592,10 @@ body {
   margin-right: 2px;
 }
 
+@media (max-width: 520px) {
+  .mic-test-label { display: none; }
+}
+
 .quick-prompts {
   display: flex;
   flex-wrap: wrap;
@@ -595,8 +608,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 14px;
-  border-radius: 999px;
+  padding: 8px 14px;  border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
@@ -619,9 +631,9 @@ body {
 .cap-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
+  gap: var(--space-2);
+  height: 28px;
+  padding: 0 var(--space-3);
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -662,15 +674,15 @@ body {
   max-width: 640px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
   position: relative;
 }
 
 .dock {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-radius: 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
@@ -681,7 +693,7 @@ body {
   flex: 1;
   min-width: 0;
   height: 38px;
-  padding: 0 12px;
+  padding: 0 var(--space-3);
   border: 0;
   background: transparent;
   color: var(--text-primary);
@@ -696,13 +708,13 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
 .dock-select {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-3);
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -723,8 +735,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  height: 36px;
+  gap: 8px;  height: 36px;
   padding: 0 14px;
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
@@ -778,6 +789,13 @@ body {
   border-radius: 8px;
 }
 
+#micTestBtn {
+  width: auto;
+  min-width: 34px;
+  padding: 0 10px;
+  gap: 6px;
+}
+
 .btn--sm { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
 .btn--dock { height: 38px; border-radius: 11px; padding: 0 16px; }
 
@@ -828,8 +846,7 @@ body {
 .msg {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 10px 12px;
+  gap: 4px;  padding: 10px 12px;
   border-radius: 10px;
   font-size: 13px;
   line-height: 1.55;
@@ -869,7 +886,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 28px 32px 48px;
+  padding: var(--space-7) var(--space-8) var(--space-12);
 }
 
 .page-container {
@@ -1204,8 +1221,7 @@ textarea.field-input {
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1.5;
-  padding: 1px 7px;
-  border-radius: 999px;
+  padding: 1px 8px;  border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   color: var(--text-secondary);
@@ -1218,8 +1234,7 @@ textarea.field-input {
 .sys-badge {
   font-size: 11px;
   font-weight: 500;
-  padding: 2px 9px;
-  border-radius: 999px;
+  padding: 2px 8px;  border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   color: var(--text-secondary);
@@ -1304,8 +1319,7 @@ textarea.field-input {
   gap: 6px;
   max-width: 100%;
   height: 26px;
-  padding: 0 11px;
-  border-radius: 999px;
+  padding: 0 12px;  border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
@@ -1319,8 +1333,7 @@ textarea.field-input {
 }
 .ambient-pill--topbar {
   height: 24px;
-  padding: 0 9px;
-  font-size: 11px;
+  padding: 0 8px;  font-size: 11px;
   background: color-mix(in srgb, var(--bg-surface) 72%, transparent);
   color: var(--text-muted);
   flex-shrink: 1;
@@ -1458,8 +1471,7 @@ textarea.field-input {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  height: 28px;
+  gap: 4px;  height: 28px;
   flex: 1;
   min-width: 120px;
   opacity: 0.45;
@@ -1477,8 +1489,7 @@ textarea.field-input {
 .subtabs {
   display: inline-flex;
   align-self: flex-start;
-  padding: 3px;
-  border-radius: 10px;
+  padding: 4px;  border-radius: 10px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   gap: 2px;
@@ -1695,8 +1706,7 @@ textarea.field-input {
 .pool-stat {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  min-width: 0;
+  gap: 4px;  min-width: 0;
 }
 
 .pool-stat__label {
@@ -1786,8 +1796,7 @@ textarea.field-input {
   justify-content: space-between;
   gap: 10px;
   width: 100%;
-  padding: 9px 12px;
-  border: 0;
+  padding: 8px 12px;  border: 0;
   border-radius: 8px;
   background: transparent;
   color: var(--text-primary);
@@ -1812,8 +1821,7 @@ textarea.field-input {
   right: 20px;
   /* Below the command palette (120) so a toast never floats over its scrim. */
   z-index: 110;
-  padding: 9px 14px;
-  border-radius: 10px;
+  padding: 8px 14px;  border-radius: 10px;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
@@ -1878,7 +1886,7 @@ textarea.field-input {
 @media (max-width: 780px) {
   .app-shell { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 60px; }
   .viewport { max-width: 100vw; overflow-x: hidden; }
-  .topbar { padding: 0 14px; }
+  .topbar { padding: 0 var(--space-4); }
   .mobile-only { display: inline-flex !important; }
   .rail {
     order: 2;
@@ -1895,8 +1903,7 @@ textarea.field-input {
     flex: 1 1 0;
     flex-direction: column;
     justify-content: center;
-    gap: 3px;
-    width: auto;
+    gap: 4px;    width: auto;
     min-width: 0;
     height: 48px;
     padding: 4px 2px;
@@ -1909,7 +1916,7 @@ textarea.field-input {
   .nav-item__badge { display: none; }
   .skin-grid, .two-col, .three-col { grid-template-columns: 1fr; }
   .ambient-pill--topbar { display: none; }
-  .stage-wrap { padding: 14px 14px 16px; }
+  .stage-wrap { padding: var(--space-3) var(--space-4) var(--space-4); }
   /* Phone: the transcript is a full-screen sheet, not a desktop side drawer that
      buries the orb/dock/call controls and clips its own close button. */
   .drawer {
@@ -1936,7 +1943,7 @@ textarea.field-input {
   .settings-layout { grid-template-columns: 1fr; }
   .preset-grid { grid-template-columns: 1fr; }
   .pool-banner { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .page-scroll { padding: 18px 16px 32px; }
+  .page-scroll { padding: var(--space-5) var(--space-4) var(--space-8); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2012,8 +2019,7 @@ textarea.field-input {
   box-shadow: var(--shadow-float);
   display: flex;
   flex-direction: column;
-  gap: 7px;
-}
+  gap: 8px;}
 .approval-pill.hidden { display: none; }
 .approval-pill--tier4 { border-color: rgba(240, 180, 76, 0.55); }
 .approval-pill__head {
@@ -2049,8 +2055,7 @@ textarea.field-input {
 }
 .approval-pill__diff {
   margin: 0;
-  padding: 7px 9px;
-  border-radius: 8px;
+  padding: 8px 8px;  border-radius: 8px;
   background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
   max-height: 120px;
@@ -2078,9 +2083,7 @@ textarea.field-input {
 .chip-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border-radius: 999px;
+  gap: 4px;  padding: 4px 10px;  border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
