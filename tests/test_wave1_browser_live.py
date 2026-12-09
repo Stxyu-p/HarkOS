@@ -950,7 +950,7 @@ def test_browser_tier_does_not_use_stale_bsk_labels_when_playwright_is_pinned(mo
     monkeypatch.setattr(web, "SESSION", session)
     monkeypatch.setattr(session, "label_for_ref", lambda ref: "")
     monkeypatch.setattr(BSK_DRIVER, "label_for_ref", lambda ref: "Delete account")
-    monkeypatch.setattr(BSK_DRIVER, "active_tab_url", "https://bank.example")
+    monkeypatch.setattr(type(BSK_DRIVER), "active_tab_url", property(lambda self: "https://bank.example"))
     monkeypatch.setattr(router, "SMART_ROUTER", Router())
 
     assert hark_tools._browser_tier({"action": "click", "ref": 1}, {}) == 2
