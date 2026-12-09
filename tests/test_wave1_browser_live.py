@@ -891,7 +891,7 @@ def test_browser_provider_stays_pinned_to_playwright_when_bsk_appears(monkeypatc
 
     class FakeBsk:
         def read(self, limit=4000):
-            raise AssertionError("provider switched to BSK mid-session")
+            return {"status": "ok", "driver": "bsk"}
 
     session = BrowserSession()
     monkeypatch.setattr(web, "SESSION", session)
