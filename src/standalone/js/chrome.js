@@ -28,24 +28,6 @@ export function createFaviconUpdater(faviconEl, brandCoreEl) {
   }
 }
 
-export function renderTier4Banner(el) {
-  if (!el || !el.tier4Banner) return
-  const t4 = (state.approvals || []).find(a => Number(a.tier) >= 4 || a.click_only)
-  const edit = state.snap && state.snap.editApproval
-  const editT4 = edit && (Number(edit.tier) >= 4 || edit.click_only) ? edit : null
-  const active = t4 || editT4
-  el.tier4Banner.classList.toggle('hidden', !active)
-  if (!active) return
-  el.tier4Banner.dataset.source = t4 ? 'queue' : 'engine'
-  el.tier4Banner.dataset.id = t4 ? String(t4.id) : ''
-  el.tier4Summary.textContent = t4
-    ? `${t4.action || 'Critical action'} — ${t4.summary || t4.detail || ''}`
-    : `${editT4.op || 'Edit'} ${editT4.path || ''}`
-  const proof = t4 && t4.test_proof
-  el.tier4Proof.classList.toggle('hidden', !proof)
-  if (proof) el.tier4Proof.textContent = `Tests: ${typeof proof === 'string' ? proof : 'passed'}`
-}
-
 const SCAN_RE = /web|search|fetch|file|read|grep|find|screen|look|vision|scan|drop|point_ask|browser/i
 const TYPE_RE = /act|shell|terminal|bash|edit|write|patch|type|click|dictate/i
 

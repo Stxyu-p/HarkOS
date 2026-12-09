@@ -342,3 +342,25 @@ def test_a_verifier_exception_is_not_reported_as_tool_success(home, core, monkey
     assert out["code"] == "verification_failed"
     assert "verification backend unavailable" in out["error"]
     assert out["verification"]["ok"] is False
+
+
+def test_shell_has_its_own_gate(home, core, monkeypatch):
+    """shell was gated by desktop_tools, so turning desktop control off killed the shell too."""
+    monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS, "desktop_tools": False})
+    names = [t["declaration"]["name"] for t in core.tool_catalog(core.load_settings())]
+    assert "shell" in names and "act" not in names
+
+    monkeypatch.setattr(core, "load_settings", lambda: {**core.DEFAULT_SETTINGS, "shell_tools": False})
+    names = [t["declaration"]["name"] for t in core.tool_catalog(core.load_settings())]
+    assert "shell" not in names and "files" in names
+
+
+def test_read_file_alias_uses_the_same_scope_as_files_read(home, core, monkeypatch):
+    """read_file rejected absolute paths and dotfiles while files(action='read') accepted them."""
+    monkeypatch.setattr(core, "load_settings", lambda: {
+        **core.DEFAULT_SETTINGS, "project_root": str(home.path), "fs_access_mode": "user_home"})
+    target = home.path / "note.txt"
+    target.write_text("hello alias\n", encoding="utf-8")
+    out = core.run_server_tool("read_file", {"path": str(target)})
+    assert "error" not in out, out
+    assert "hello alias" in str(out.get("text") or "")

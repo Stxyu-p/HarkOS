@@ -94,7 +94,7 @@ def _clamp(val: Any, default: int, lo: int, hi: int) -> int:
 
 
 def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
-            ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+            ctx: Optional[dict[str, Any]] = None, offset: int = 0) -> dict[str, Any]:
     """List directory tree up to ``depth`` levels cleanly, omitting secret paths."""
     try:
         root = resolve_scoped_path(path, ctx, for_write=False)
@@ -106,16 +106,18 @@ def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
         return {"root": str(root), "count": 1, "entries": [{"path": root.name, "type": "file", "size": root.stat().st_size}]}
 
     max_depth, entries, cap = _clamp(depth, 2, 1, 6), [], 300
+    start = max(0, int(offset or 0))
+    want = cap + start  # one page past the offset, so `next_offset` can point at the rest
 
     def _walk(cur: Path, level: int) -> None:
-        if level > max_depth or len(entries) >= cap:
+        if level > max_depth or len(entries) >= want:
             return
         try:
             kids = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
         except OSError:
             return
         for ch in kids:
-            if len(entries) >= cap or ch.is_symlink() or (not include_hidden and ch.name.startswith(".")) or is_secret_path(ch):
+            if len(entries) >= want or ch.is_symlink() or (not include_hidden and ch.name.startswith(".")) or is_secret_path(ch):
                 continue
             if ch.is_dir() and ch.name in _SKIP_DIRS:
                 continue
@@ -127,7 +129,14 @@ def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
                 entries.append({"path": rel, "type": "file", "size": ch.stat().st_size, "depth": level})
 
     _walk(root, 1)
-    return {"root": str(root), "count": len(entries), "truncated": len(entries) >= cap, "entries": entries}
+    page = entries[start:start + cap]
+    more = len(entries) > start + len(page)
+    out: dict[str, Any] = {"root": str(root), "count": len(page), "truncated": more, "entries": page}
+    if start:
+        out["offset"] = start
+    if more:
+        out["next_offset"] = start + len(page)
+    return out
 
 
 _TOKEN_SPLIT_RE = re.compile(r"[\s_\-./\\]+")

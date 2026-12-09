@@ -1221,32 +1221,6 @@ textarea.field-input {
 
 /* ── Global Tier 4 Click-Only Lock Banner ─────────────────────────────────────────────────── */
 
-.tier4-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 24px;
-  background: color-mix(in srgb, var(--brand-amber) 10%, var(--bg-surface));
-  border-bottom: 1px solid color-mix(in srgb, var(--brand-amber) 42%, transparent);
-  flex: none;
-}
-
-.tier4-banner__left, .tier4-banner__actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.tier4-banner__text {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
 .lock-note {
   font-size: 11.5px;
   color: var(--brand-amber);
@@ -1872,7 +1846,6 @@ textarea.field-input {
     text-overflow: ellipsis;
   }
   .nav-item__badge { display: none; }
-  .tier4-banner { padding: 8px 14px; }
   .skin-grid, .two-col, .three-col { grid-template-columns: 1fr; }
   .ambient-pill--topbar { display: none; }
   .stage-wrap { padding: 14px 14px 16px; }

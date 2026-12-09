@@ -547,6 +547,7 @@ def test_every_writable_setting_has_a_field_on_the_screen(home, core):
         "hotkeys_enabled", "hotkey_call", "hotkey_mute", "hotkey_dictate",
         "hotkey_translate", "hotkey_orb", "hotkey_point_ask",
         "dictate_default_mode", "app_mode", "dictate_restore_clipboard", "tts_voice",
+        "shell_tools",
         "mission_max_steps", "evolution_auto_capture",
         "orb_floating", "orb_gestures",
     }

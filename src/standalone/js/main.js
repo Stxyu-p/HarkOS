@@ -2,7 +2,7 @@
 
 import { api, createEventStream, rest } from './api.js'
 import { createApprovalPill } from './approval_pill.js'
-import { createFaviconUpdater, createOrbLoop, renderTier4Banner } from './chrome.js'
+import { createFaviconUpdater, createOrbLoop } from './chrome.js'
 import { createCmdk } from './cmdk.js'
 import { applyI18n, getLang, setLang, t } from './i18n.js'
 import { createWidgetCard } from './widget_card.js'
@@ -31,8 +31,6 @@ export function bootApp(deps = {}) {
     topbarHeading: $('topbarHeading'), topbarMeta: $('topbarMeta'),
     focusBtn: $('focusBtn'), focusLabel: $('focusLabel'), topbarCallBtn: $('topbarCallBtn'),
     langToggleBtn: $('langToggleBtn'),
-    tier4Banner: $('tier4Banner'), tier4Summary: $('tier4Summary'), tier4Proof: $('tier4Proof'),
-    tier4ApproveBtn: $('tier4ApproveBtn'), tier4DenyBtn: $('tier4DenyBtn')
   }
 
   const engine = createEngine({ rest: (path, init) => rest(path, init), log: () => {} })
@@ -339,7 +337,6 @@ export function bootApp(deps = {}) {
     const badgeCount = (state.approvals || []).length + (state.missions || []).filter(m => !['done', 'failed', 'cancelled'].includes(m.state)).length + (snap.jobs || []).length
     el.activityBadge.textContent = String(badgeCount)
     el.activityBadge.classList.toggle('hidden', badgeCount === 0)
-    renderTier4Banner(el)
     if (approvalPill) approvalPill.render(snap)
   }
 
@@ -554,13 +551,6 @@ export function bootApp(deps = {}) {
 
   if (el.langToggleBtn) {
     el.langToggleBtn.addEventListener('click', () => applyLang(getLang() === 'th' ? 'en' : 'th', true))
-  }
-  if (el.tier4ApproveBtn && el.tier4Banner) {
-    const handleTier4 = approve => (el.tier4Banner.dataset.source === 'queue' && el.tier4Banner.dataset.id)
-      ? answerQueueApproval(el.tier4Banner.dataset.id, approve)
-      : engine.answerEdit(approve, 'ui_click')
-    el.tier4ApproveBtn.addEventListener('click', () => handleTier4(true))
-    el.tier4DenyBtn.addEventListener('click', () => handleTier4(false))
   }
   applyLang(getLang(), false)
 

@@ -414,6 +414,7 @@ export function createSettingsView(ctx) {
       ]) +
       textRow('project_root', 'Project Root Folder', 'Choose the folder HARK should use for scoped file reads, searches, and approved edits.', s.project_root, 'Absolute folder path on this device') +
       toggleRow('file_tools', 'Read & Search Files', 'Enable fs_list, fs_find, fs_read (.docx/.pdf), fs_grep.', s.file_tools !== false) +
+      toggleRow('shell_tools', 'Run Shell Commands', 'Checks and tests run immediately; anything that changes state parks for approval.', s.shell_tools !== false) +
       toggleRow('file_edits', 'Propose Guarded File Edits', 'Creates .bak snapshots before modifying files.', s.file_edits !== false) +
       toggleRow('screen_look', 'Smart Lazy Vision', 'Capture compressed screen context when needed.', s.screen_look === true) +
       selectRow('vision_crop', 'Default Vision Crop', 'Choose focused window, 800×600 cursor region, or full desktop.', s.vision_crop || 'window', [

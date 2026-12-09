@@ -194,7 +194,10 @@ def register_core_tools(core: Any) -> None:
             "limit": {"type": "INTEGER"},
         },
         required=("path",),
-        handler=lambda a, _ctx: _core().read_project_file(a),
+        # Same scope rules as files(action='read'); the old project_file reader rejected
+        # absolute paths and dotfiles, so the "alias" failed where files succeeded.
+        handler=lambda a, ctx: v3_files({"action": "read", "path": a.get("path"),
+                                        "offset": a.get("offset"), "limit": a.get("limit")}, ctx),
     ))
     REGISTRY.register(ToolSpec(
         name="grep_project",
@@ -2074,6 +2077,7 @@ def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             depth=int(args.get("depth") or 2),
             include_hidden=bool(args.get("include_hidden", False)),
             ctx=ctx,
+            offset=int(args.get("offset") or 0),
         )
     elif action == "find":
         res = fs_mod.fs_find(
@@ -2158,7 +2162,10 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     cmd = str(args.get("command") or "").strip()
     cwd = str(args.get("cwd") or "").strip() or None
     sh_name = str(args.get("shell") or "powershell").strip()
-    timeout = float(args.get("timeout") or shell_mod.DEFAULT_TIMEOUT_S)
+    try:
+        timeout = float(str(args.get("timeout") or shell_mod.DEFAULT_TIMEOUT_S).strip().rstrip("s"))
+    except (TypeError, ValueError):
+        return {"error": "timeout must be a number of seconds, for example 30."}
     _emit_progress("shell", "shell.run", cmd[:100], pct=25)
 
     res = shell_mod.win_run(cmd, cwd=cwd, shell=sh_name, timeout=timeout, ctx=ctx)
@@ -2375,9 +2382,13 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
     elif action == "scroll":
         x = int(args["x"]) if isinstance(args.get("x"), (int, float)) else None
         y = int(args["y"]) if isinstance(args.get("y"), (int, float)) else None
+        try:
+            amount = int(float(args.get("amount") or 3))
+        except (TypeError, ValueError):
+            return {"error": "scroll amount must be a number of wheel steps, for example 3."}
         res = desk_mod.desktop_scroll(
             direction=str(args.get("direction") or "down"),
-            amount=int(args.get("amount") or 3),
+            amount=amount,
             x=x, y=y,
         )
     elif action == "type":
@@ -2852,7 +2863,7 @@ def _register_builtin_desktop_tools() -> None:
     REGISTRY.register(ToolSpec(
         name="shell",
         label="Ran shell command",
-        setting="desktop_tools",
+        setting="shell_tools",
         default_enabled=True,
         async_reply=True,
         group="system",
