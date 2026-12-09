@@ -31,13 +31,13 @@ The profile is not a permission grant. Runtime tool dispatch enforces the allowl
 | ID | Responsibility | Tool posture |
 |---|---|---|
 | `generalist` | Mixed or ambiguous work; preserves the existing HARK path | Existing HARK tool policy |
-| `researcher` | Source discovery, comparison, evidence synthesis | Read-only research and project inspection |
-| `architect` | System boundaries, contracts, trade-offs, implementation plans | Read-only inspection and diagnostics |
-| `implementer` | Small, test-led, bounded changes | Project inspection plus `edit_line`; existing approval remains mandatory |
-| `tester` | Regression coverage and acceptance verification | Read-only inspection, diagnostics, and test commands |
-| `security` | Threat modeling, trust boundaries, secrets, and permissions | Read-only inspection and research |
-| `reviewer` | Independent code/PR review | Read-only inspection and research |
-| `verifier` | Independent postcondition and outcome verification | Read-only inspection and diagnostics |
+| `researcher` | Source discovery, comparison, evidence synthesis | `ask_web`, memory recall, and read-only `files` actions |
+| `architect` | System boundaries, contracts, trade-offs, implementation plans | Read-only `files` actions and tier-classified shell diagnostics |
+| `implementer` | Small, test-led, bounded changes | `files.write` and shell operations remain behind HARK's existing approval/tier gates; `files.undo` is excluded |
+| `tester` | Regression coverage and acceptance verification | Read-only `files` actions and tier-classified shell test commands |
+| `security` | Threat modeling, trust boundaries, secrets, and permissions | Read-only `files` actions, shell diagnostics, and research |
+| `reviewer` | Independent code/PR review | Read-only `files` actions, shell diagnostics, and research |
+| `verifier` | Independent postcondition and outcome verification | Read-only `files` actions and shell diagnostics |
 
 Automatic routing is deterministic and intentionally conservative:
 - an explicit `agent_id` always wins if it is registered;
@@ -78,9 +78,9 @@ The response includes `agent_id`; mission journal records retain that identity a
 ## Safety and failure semantics
 
 1. The model receives only tool schemas allowed by the selected profile.
-2. MissionRunner independently checks every emitted tool call against the same allowlist before dispatch. A model cannot expand its own scope by hallucinating a tool.
+2. MissionRunner independently checks every emitted tool call and configured action against the same scope before dispatch. The model receives filtered tool schemas (including filtered `files.action` enums), but runtime enforcement remains authoritative.
 3. Out-of-scope calls return `agent_tool_not_allowed`; they are not dispatched and do not create a file snapshot.
-4. Existing HARK tool policy and approval queue remain authoritative. In particular, the implementer profile can propose `edit_line`, but cannot approve it. The ungated `undo_edit` tool is deliberately excluded.
+4. Existing HARK tool policy and approval queue remain authoritative. The implementer may propose `files.write`, but cannot approve it; `files.undo` is excluded because it is click-only and outside the first implementer scope.
 5. Role instructions are appended beneath the global MissionRunner safety rules. They cannot override user instructions, policy, or approvals.
 6. If routing is ambiguous, HARK uses the existing generalist behavior instead of guessing.
 
