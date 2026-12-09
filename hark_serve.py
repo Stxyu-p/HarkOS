@@ -257,11 +257,12 @@ def create_app(
         return response
 
     @app.get("/overlay", response_class=HTMLResponse)
-    async def overlay_page() -> str:
+    async def overlay_page(request: Request) -> PlainTextResponse:
         try:
-            return _standalone_asset("overlay.html")
+            text = _standalone_asset("overlay.html")
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="Overlay page not found") from None
+        return _static_response(text, "text/html; charset=utf-8", request)
 
     @app.get("/app.css")
     async def app_css(request: Request) -> PlainTextResponse:
@@ -286,8 +287,8 @@ def create_app(
         return _static_response(_cached_asset("style.css", [ROOT / "src" / "ui.css"]), "text/css; charset=utf-8", request)
 
     @app.get("/favicon.svg")
-    async def favicon_svg() -> PlainTextResponse:
-        return PlainTextResponse(_FAVICON_SVG, media_type="image/svg+xml; charset=utf-8")
+    async def favicon_svg(request: Request) -> PlainTextResponse:
+        return _static_response(_FAVICON_SVG, "image/svg+xml; charset=utf-8", request)
 
     @app.get("/api/plugins/hark/commands")
     async def get_commands(since: int = 0) -> dict:
