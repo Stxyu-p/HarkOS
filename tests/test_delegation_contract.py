@@ -178,22 +178,19 @@ def test_child_result_rejects_too_many_or_invalid_artifact_references():
         agent_id="researcher",
         objective="Research",
     )
-    too_many = TaskResult(
-        task_id="task-010",
-        agent_id="researcher",
-        status=TaskStatus.COMPLETED,
-        summary="Done",
-        artifact_refs=tuple(f"artifact-{i}" for i in range(11)),
-    )
-    invalid_ref = TaskResult(
-        task_id="task-010",
-        agent_id="researcher",
-        status=TaskStatus.COMPLETED,
-        summary="Done",
-        artifact_refs=("",),
-    )
-
     with pytest.raises(ValueError, match="artifact"):
-        validate_task_result(contract, too_many)
+        TaskResult(
+            task_id="task-010",
+            agent_id="researcher",
+            status=TaskStatus.COMPLETED,
+            summary="Done",
+            artifact_refs=tuple(f"artifact-{i}" for i in range(11)),
+        )
     with pytest.raises(ValueError, match="artifact"):
-        validate_task_result(contract, invalid_ref)
+        TaskResult(
+            task_id="task-010",
+            agent_id="researcher",
+            status=TaskStatus.COMPLETED,
+            summary="Done",
+            artifact_refs=("",),
+        )
