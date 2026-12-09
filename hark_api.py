@@ -903,6 +903,39 @@ async def post_mcp_enable(name: str, body: dict[str, Any] | None = None) -> dict
     return {"ok": True, **res}
 
 
+@router.post("/mcp/{name}/authorize")
+async def post_mcp_authorize(name: str) -> dict[str, Any]:
+    """Start the OAuth flow for one remote server; poll /mcp/{name}/auth for the outcome."""
+    core = _core()
+    servers = await asyncio.to_thread(core._mcp().load_mcp_servers, core._home())
+    cfg = servers.get(name) or {}
+    url = str(cfg.get("url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail=f"'{name}' is not a remote MCP server.")
+    import hark_mcp_oauth
+
+    res = await asyncio.to_thread(hark_mcp_oauth.start_authorization, name, url, home_dir=core._home())
+    if "error" in res:
+        raise HTTPException(status_code=400, detail=res["error"])
+    return {"ok": True, **res}
+
+
+@router.get("/mcp/{name}/auth")
+async def get_mcp_auth(name: str) -> dict[str, Any]:
+    core = _core()
+    import hark_mcp_oauth
+
+    return {"ok": True, **await asyncio.to_thread(hark_mcp_oauth.authorization_status, name, home_dir=core._home())}
+
+
+@router.post("/mcp/{name}/revoke")
+async def post_mcp_revoke(name: str) -> dict[str, Any]:
+    core = _core()
+    import hark_mcp_oauth
+
+    return {"ok": True, **await asyncio.to_thread(hark_mcp_oauth.revoke, name, home_dir=core._home())}
+
+
 @router.delete("/mcp/{name}")
 async def delete_mcp(name: str) -> dict[str, Any]:
     core = _core()

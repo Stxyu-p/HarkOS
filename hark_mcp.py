@@ -134,21 +134,17 @@ def save_oauth_tokens(name: str, tokens: dict[str, Any], home_dir: Optional[Path
 
 
 def oauth_access_token(name: str, home_dir: Optional[Path] = None) -> str:
-    """A stored, still-valid bearer token for this server, or ''."""
+    """A stored, still-valid bearer token for this server, or '' (refreshed when possible)."""
     if not name:
         return ""
-    path = _token_file(name, home_dir)
-    if not path.is_file():
+    try:
+        import hark_mcp_oauth
+    except Exception:
         return ""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return hark_mcp_oauth.access_token(name, home_dir=home_dir)
+    except Exception:
         return ""
-    token = str(data.get("access_token") or "").strip()
-    expires_at = float(data.get("expires_at") or 0)
-    if token and expires_at and time.time() > expires_at - 60:
-        return ""  # expired; stage 2 refreshes it
-    return token
 
 
 def oauth_status(name: str, home_dir: Optional[Path] = None) -> dict[str, Any]:

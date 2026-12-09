@@ -202,6 +202,10 @@ export function createPluginsView(ctx) {
         `      <span class="timeline-row__detail mono">${esc(detail)}</span>` +
         `    </div>` +
         `    <div class="mcp-item__actions">` +
+        (remote && String(srv.auth || '').toLowerCase() === 'oauth'
+          ? `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-auth="${esc(name)}">Authorize</button>` +
+            `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-revoke="${esc(name)}">Revoke</button>`
+          : '') +
         `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-toggle="${esc(name)}" data-mcp-on="${enabled ? '0' : '1'}">${enabled ? 'Turn off' : 'Turn on'}</button>` +
         `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-inspect="${esc(name)}">${open ? 'Hide tools' : `Inspect (${tools.length})`}</button>` +
         `      <button type="button" class="btn btn--sm btn--ghost" data-mcp-del="${esc(name)}">Remove</button>` +
@@ -383,6 +387,33 @@ export function createPluginsView(ctx) {
   })
 
   el.mcpList.addEventListener('click', async e => {
+    const authBtn = e.target.closest('[data-mcp-auth]')
+    if (authBtn) {
+      const name = authBtn.dataset.mcpAuth
+      try {
+        await api.mcpAuthorize(name)
+        toast(`Authorizing "${name}" — finish in the browser tab that just opened`)
+        for (let i = 0; i < 40; i += 1) {
+          await new Promise(r => setTimeout(r, 1500))
+          const st = await api.mcpAuth(name).catch(() => null)
+          if (!st) continue
+          if (st.state === 'authorized') { toast(`"${name}" authorized`); break }
+          if (st.state === 'failed') { toast(st.error || 'Authorization failed'); break }
+        }
+        await refresh()
+      } catch (err) { toast(err.message || 'Could not start authorization') }
+      return
+    }
+    const revokeBtn = e.target.closest('[data-mcp-revoke]')
+    if (revokeBtn) {
+      const name = revokeBtn.dataset.mcpRevoke
+      try {
+        await api.mcpRevoke(name)
+        toast(`Revoked access for "${name}"`)
+        await refresh()
+      } catch (err) { toast(err.message || 'Could not revoke') }
+      return
+    }
     const toggle = e.target.closest('[data-mcp-toggle]')
     if (toggle) {
       const name = toggle.dataset.mcpToggle

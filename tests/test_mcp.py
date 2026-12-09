@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import sys
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -213,3 +215,93 @@ def test_a_remote_url_must_be_http(tmp_path):
 
     assert "http" in hark_mcp.add_mcp_server("bad", url="file:///c:/x", home_dir=tmp_path)["error"]
     assert "name" in hark_mcp.add_mcp_server("", url="https://x/mcp", home_dir=tmp_path)["error"]
+
+
+class _FakeOAuth(http.server.BaseHTTPRequestHandler):
+    """A minimal authorization server: metadata, DCR, authorize redirect, token exchange."""
+
+    def _json(self, payload, code=200):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        if self.path.startswith("/.well-known/oauth-authorization-server"):
+            self._json({
+                "issuer": base,
+                "authorization_endpoint": f"{base}/authorize",
+                "token_endpoint": f"{base}/token",
+                "registration_endpoint": f"{base}/register",
+                "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": ["none"],
+            })
+        elif self.path.startswith("/authorize"):
+            q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            target = f"{q['redirect_uri']}?code=CODE-1&state={q['state']}"
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.end_headers()
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode()
+        if self.path.startswith("/register"):
+            payload = json.loads(body)
+            assert payload["token_endpoint_auth_method"] == "none"
+            assert payload["redirect_uris"][0].startswith("http://127.0.0.1:")
+            self._json({"client_id": "cid-1", "redirect_uris": payload["redirect_uris"]})
+        elif self.path.startswith("/token"):
+            fields = {k: v[0] for k, v in parse_qs(body).items()}
+            assert fields["grant_type"] == "authorization_code" and fields["code"] == "CODE-1"
+            assert fields["code_verifier"]
+            self._json({"access_token": "at-1", "refresh_token": "rt-1",
+                        "token_type": "Bearer", "expires_in": 3600, "scope": "read"})
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def test_oauth_loopback_flow_stores_tokens(tmp_path, monkeypatch):
+    """The whole flow against a local authorization server: discover, register, PKCE, exchange."""
+    import threading
+    import urllib.request
+    import hark_mcp_oauth
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _FakeOAuth)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        # Stand in for the browser: follow the authorization redirect to the loopback callback.
+        monkeypatch.setattr(hark_mcp_oauth.webbrowser, "open",
+                            lambda url: urllib.request.urlopen(url, timeout=5).read())
+        out = hark_mcp_oauth.authorize("fake", base, home_dir=tmp_path, timeout=15)
+        assert out["status"] == "authorized"
+        status = hark_mcp_oauth.status("fake", home_dir=tmp_path)
+        assert status["authorized"] is True and status["can_refresh"] is True
+        assert hark_mcp_oauth.access_token("fake", home_dir=tmp_path) == "at-1"
+        client = json.loads((tmp_path / "mcp-tokens" / "fake.client.json").read_text(encoding="utf-8"))
+        assert client["client_id"] == "cid-1"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_an_expired_token_is_refreshed(tmp_path, monkeypatch):
+    import hark_mcp_oauth
+
+    tokens = tmp_path / "mcp-tokens"
+    tokens.mkdir(parents=True)
+    (tokens / "s.json").write_text(json.dumps({
+        "access_token": "old", "refresh_token": "rt", "expires_at": 1, "scope": "read"}), encoding="utf-8")
+    (tokens / "s.meta.json").write_text(json.dumps({"token_endpoint": "http://x/token"}), encoding="utf-8")
+    (tokens / "s.client.json").write_text(json.dumps({"client_id": "cid"}), encoding="utf-8")
+    monkeypatch.setattr(hark_mcp_oauth, "_post_form",
+                        lambda url, fields, timeout=20: {"access_token": "new", "expires_in": 3600})
+    assert hark_mcp_oauth.access_token("s", home_dir=tmp_path) == "new"
