@@ -935,6 +935,13 @@ def test_child_artifact_attachment_rejects_foreign_and_finished_missions(tmp_pat
         lambda *_args, **_kwargs: {"ok": True},
     )
     assert parent_entered.wait(timeout=2)
+    other_parent_entered, other_parent_release = threading.Event(), threading.Event()
+    other_parent_id = runner.start_mission(
+        "Other parent task",
+        _parent_brain(other_parent_entered, other_parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert other_parent_entered.wait(timeout=2)
     child_id = runner.start_child_mission(
         parent_id,
         _contract(parent_id, "task-artifact-owner"),
@@ -946,7 +953,7 @@ def test_child_artifact_attachment_rejects_foreign_and_finished_missions(tmp_pat
 
     with pytest.raises(ValueError, match="direct child"):
         runner.attach_child_artifact(
-            "different-parent",
+            other_parent_id,
             child_id,
             b"not allowed",
             filename="foreign.txt",
@@ -1004,6 +1011,56 @@ def test_child_artifact_count_and_total_size_are_bounded(tmp_path: Path):
             b"x",
             filename="overflow.bin",
             media_type="application/octet-stream",
+        )
+
+    child_release.set()
+    assert runner.wait(child_id, timeout=3).state == MissionState.DONE
+    parent_release.set()
+    other_parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+    assert runner.wait(other_parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_artifact_total_size_is_bounded(tmp_path: Path):
+    from hark.agent.artifacts import (
+        MAX_ARTIFACT_BYTES,
+        MAX_ARTIFACT_BYTES_PER_CHILD,
+    )
+
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+    child_entered, child_release = threading.Event(), threading.Event()
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-artifact-total-size"),
+        brain=_child_brain(child_entered, child_release),
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert child_entered.wait(timeout=2)
+
+    two_mib = b"x" * MAX_ARTIFACT_BYTES
+    runner.attach_child_artifact(
+        parent_id, child_id, two_mib,
+        filename="part-1.bin", media_type="application/octet-stream",
+    )
+    runner.attach_child_artifact(
+        parent_id, child_id, two_mib,
+        filename="part-2.bin", media_type="application/octet-stream",
+    )
+    runner.attach_child_artifact(
+        parent_id, child_id, b"x" * (MAX_ARTIFACT_BYTES_PER_CHILD - 2 * MAX_ARTIFACT_BYTES),
+        filename="part-3.bin", media_type="application/octet-stream",
+    )
+    with pytest.raises(ValueError, match="total limit"):
+        runner.attach_child_artifact(
+            parent_id, child_id, b"x",
+            filename="overflow.bin", media_type="application/octet-stream",
         )
 
     child_release.set()
