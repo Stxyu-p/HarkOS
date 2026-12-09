@@ -311,3 +311,32 @@ def test_child_runtime_enforces_parent_tool_and_action_scopes(tmp_path: Path):
     assert runner.wait(child_id, timeout=3).state == MissionState.DONE
     parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_runtime_falls_back_to_parent_specialist_profile_scope(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Research parent",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+        agent_id="researcher",
+    )
+    assert parent_entered.wait(timeout=2)
+
+    reviewer_contract = build_task_contract(
+        task_id="task-parent-profile-scope",
+        parent_mission_id=parent_id,
+        agent_id="reviewer",
+        objective="Review this change",
+    )
+    with pytest.raises(ValueError, match="parent mission tool scope"):
+        runner.start_child_mission(
+            parent_id,
+            reviewer_contract,
+            brain=lambda *_args, **_kwargs: {"text": "Must not start.", "tool_calls": []},
+            tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        )
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
