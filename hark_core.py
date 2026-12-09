@@ -45,7 +45,9 @@ from hark.core.events import PROGRESS_BUS  # noqa: E402
 from hark.core.approvals import APPROVAL_QUEUE, APPROVAL_SCOPES, UI_SESSIONS  # noqa: E402
 from hark.agent.runner import MissionRunner  # noqa: E402
 from hark.agent.evolve import EvolutionEngine  # noqa: E402
-from hark.agent.specialists import list_agents as _list_specialists, route_agent  # noqa: E402
+from hark.agent.specialists import (  # noqa: E402
+    list_agents as _list_specialists, route_agent, restrict_tool_parameters,
+)
 from hark.agent.dictate import DictateEngine, VALID_MODES as DICTATE_MODES  # noqa: E402
 from hark.llm.brain import BrainClient, BrainConfig  # noqa: E402
 from hark.plugins.trinity import (  # noqa: E402
@@ -1341,15 +1343,8 @@ def start_mission(
             if decl.get("parameters"):
                 fn_obj["parameters"] = copy.deepcopy(decl["parameters"])
             action_scope = (allowed_tool_actions or {}).get(name)
-            if action_scope is not None:
-                properties = (fn_obj.get("parameters") or {}).get("properties") or {}
-                action_schema = properties.get("action")
-                if isinstance(action_schema, dict):
-                    declared = action_schema.get("enum")
-                    if isinstance(declared, list):
-                        action_schema["enum"] = [item for item in declared if item in action_scope]
-                    else:
-                        action_schema["enum"] = sorted(action_scope)
+            if action_scope is not None and isinstance(fn_obj.get("parameters"), dict):
+                fn_obj["parameters"] = restrict_tool_parameters(fn_obj["parameters"], action_scope)
             out.append({"type": "function", "function": fn_obj})
         return out
 
