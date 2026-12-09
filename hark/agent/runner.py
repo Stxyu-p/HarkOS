@@ -682,6 +682,7 @@ class MissionRunner:
         agent_id: str = "generalist",
         system_prompt: str = "",
         allowed_tools: Optional[frozenset[str]] = None,
+        allowed_tool_actions: Optional[dict[str, frozenset[str]]] = None,
     ) -> str:
         """Start mission in background daemon thread; returns mission_id immediately (<300ms)."""
         mid = f"mission-{uuid.uuid4().hex[:10]}"
@@ -698,7 +699,7 @@ class MissionRunner:
         _emit(progress_bus, "mission", "queued", rec.goal, pct=0, meta={"mission_id": mid})
         threading.Thread(
             target=self._run_loop,
-            args=(rec, brain, tool_executor, skill_loader, progress_bus, approval_queue, max(1, int(max_steps)), verifier, list(tools) if tools else None, str(system_prompt or ""), frozenset(allowed_tools) if allowed_tools is not None else None),
+            args=(rec, brain, tool_executor, skill_loader, progress_bus, approval_queue, max(1, int(max_steps)), verifier, list(tools) if tools else None, str(system_prompt or ""), frozenset(allowed_tools) if allowed_tools is not None else None, dict(allowed_tool_actions) if allowed_tool_actions is not None else None),
             name=f"hark-{mid}", daemon=True,
         ).start()
         return mid
@@ -884,7 +885,8 @@ class MissionRunner:
                   skill_loader: Optional[Callable[[str], Any]], bus: Any, approval_queue: Any,
                   max_steps: int, verifier: Optional[Callable[[MissionRecord], tuple[bool, str]]],
                   tools: Optional[list[dict[str, Any]]] = None, system_prompt: str = "",
-                  allowed_tools: Optional[frozenset[str]] = None) -> None:
+                  allowed_tools: Optional[frozenset[str]] = None,
+                  allowed_tool_actions: Optional[dict[str, frozenset[str]]] = None) -> None:
         try:
             if rec._cancel_flag:
                 return
@@ -960,6 +962,10 @@ class MissionRunner:
                         return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
                     t_name, t_args = str(tc.get("name") or tc.get("tool") or "").strip(), dict(tc.get("args") or tc.get("arguments") or {})
                     tool_allowed = allowed_tools is None or t_name in allowed_tools
+                    action_scope = (allowed_tool_actions or {}).get(t_name)
+                    action_name = str(t_args.get("action") or "").strip().lower()
+                    if tool_allowed and action_scope is not None:
+                        tool_allowed = action_name in action_scope
                     pre = [rec.snapshot.capture_pre_state(p) for p in _candidate_paths(t_args)] if tool_allowed else []
                     # Write-ahead: persist all file baselines before a tool can mutate them.
                     for pre_state in pre:
@@ -977,7 +983,11 @@ class MissionRunner:
                         if not tool_allowed:
                             out = {
                                 "ok": False,
-                                "error": f"Tool '{t_name}' is outside the {rec.agent_id} tool scope.",
+                                "error": (
+                                    f"Tool action '{t_name}.{action_name}' is outside the {rec.agent_id} tool scope."
+                                    if action_scope is not None else
+                                    f"Tool '{t_name}' is outside the {rec.agent_id} tool scope."
+                                ),
                                 "code": "agent_tool_not_allowed",
                             }
                         else:
