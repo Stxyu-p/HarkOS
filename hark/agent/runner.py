@@ -1748,6 +1748,11 @@ class MissionRunner:
             timeout_seconds = _bounded_tool_integer(
                 "timeout_seconds", args.get("timeout_seconds"), 60, 1, MAX_CHILD_TIMEOUT_SECONDS
             )
+            if rec._deadline_monotonic is not None:
+                remaining = rec._deadline_monotonic - time.monotonic()
+                if remaining < 1:
+                    raise TimeoutError("parent mission has insufficient time remaining to start a child")
+                timeout_seconds = min(timeout_seconds, max(1, int(remaining)))
             criteria = args.get("acceptance_criteria", [])
             if not isinstance(criteria, (list, tuple)):
                 raise ValueError("acceptance_criteria must be an array of text values")
@@ -1922,10 +1927,6 @@ class MissionRunner:
             )
             if delegation_enabled:
                 existing_tools = list(tools or [])
-                existing_names = {
-                    str((item.get("function") or {}).get("name") or "")
-                    for item in existing_tools if isinstance(item, dict)
-                }
                 # Reserved internal names cannot be shadowed by a registry tool.
                 existing_tools = [
                     item for item in existing_tools
