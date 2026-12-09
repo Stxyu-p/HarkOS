@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import copy
 import hashlib
 import inspect
 import json
@@ -26,7 +27,7 @@ from typing import Any, Callable, Optional
 from hark_paths import resolve_user_paths
 
 from .delegation import MAX_CHILD_TIMEOUT_SECONDS, TaskContract, TaskStatus
-from .specialists import get_agent
+from .specialists import get_agent, restrict_tool_parameters
 
 
 class MissionState(str, Enum):
@@ -387,6 +388,42 @@ def _call_brain(
     else:
         resp = fn(messages, system=system)
     return resp if isinstance(resp, dict) else {"text": str(resp or ""), "tool_calls": []}
+
+def _filter_child_tool_schemas(
+    tools: Optional[list[dict[str, Any]]],
+    allowed_tools: frozenset[str],
+    allowed_tool_actions: dict[str, frozenset[str]],
+) -> Optional[list[dict[str, Any]]]:
+    """Fail closed when child-visible schemas exceed the immutable task contract."""
+    if tools is None:
+        return None
+    filtered: list[dict[str, Any]] = []
+    for schema in tools:
+        if not isinstance(schema, dict):
+            continue
+        function = schema.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if not name or name not in allowed_tools:
+            continue
+        candidate = copy.deepcopy(schema)
+        candidate_function = candidate["function"]
+        action_scope = allowed_tool_actions.get(name)
+        if action_scope is not None:
+            parameters = candidate_function.get("parameters")
+            properties = parameters.get("properties") if isinstance(parameters, dict) else None
+            action_schema = properties.get("action") if isinstance(properties, dict) else None
+            # If the tool is action-scoped but the schema cannot express that scope,
+            # omit it instead of exposing an unconstrained capability.
+            if not isinstance(action_schema, dict):
+                continue
+            candidate_function["parameters"] = restrict_tool_parameters(
+                parameters, action_scope
+            )
+        filtered.append(candidate)
+    return filtered
+
 
 def _call_tool(
     executor: Callable[..., Any], name: str, args: dict[str, Any], approved: bool = False,
@@ -917,7 +954,14 @@ class MissionRunner:
                     approval_queue=approval_queue,
                     max_steps=contract.max_steps,
                     verifier=verifier,
-                    tools=tools,
+                    tools=_filter_child_tool_schemas(
+                        tools,
+                        frozenset(contract.allowed_tools),
+                        {
+                            tool: frozenset(actions)
+                            for tool, actions in contract.allowed_tool_actions
+                        },
+                    ),
                     agent_id=contract.agent_id,
                     system_prompt=profile.instructions,
                     allowed_tools=frozenset(contract.allowed_tools),
