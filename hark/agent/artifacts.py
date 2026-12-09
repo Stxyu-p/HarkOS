@@ -32,7 +32,9 @@ def _sha256(data: bytes) -> str:
 
 
 def _bounded_owner(name: str, value: object) -> str:
-    text = str(value or "").strip()
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be text")
+    text = value.strip()
     if not text or len(text) > 128 or any(ord(char) < 32 for char in text):
         raise ValueError(f"{name} must be non-empty text of at most 128 characters")
     return text
@@ -74,7 +76,11 @@ class ArtifactRef:
             or any(ord(char) < 32 or ord(char) == 127 for char in filename)
         ):
             raise ValueError("artifact filename must be a plain filename of at most 120 characters")
-        if isinstance(self.schema_version, bool) or self.schema_version != 1:
+        if (
+            isinstance(self.schema_version, bool)
+            or not isinstance(self.schema_version, int)
+            or self.schema_version != 1
+        ):
             raise ValueError("unsupported artifact reference schema version")
         created_at = self.created_at
         if isinstance(created_at, bool) or not isinstance(created_at, (int, float)) or not math.isfinite(created_at) or created_at <= 0:
@@ -136,6 +142,8 @@ class ArtifactStore:
     @staticmethod
     def _secure_dir(path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError("artifact storage directory must be a real directory")
         try:
             path.chmod(0o700)
         except OSError:
@@ -164,7 +172,17 @@ class ArtifactStore:
             # refuses to replace an existing content-addressed object.
             try:
                 os.link(temp, path)
+                try:
+                    directory_fd = os.open(str(path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
+                except OSError:
+                    pass
             except FileExistsError:
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError("existing artifact blob is not a regular file")
                 existing = path.read_bytes()
                 if len(existing) != len(data) or _sha256(existing) != _sha256(data):
                     raise ValueError("existing artifact blob failed SHA-256 integrity verification")
