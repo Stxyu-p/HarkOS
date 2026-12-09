@@ -787,244 +787,80 @@ def read_aloud(
 
 
 # ── Clipboard, Active Window & Local Desktop Timers ─────────────────────────────────────────────
+# Implementation lives in hark.tools.desktop_local (pure code motion). Facade
+# wrappers forward through live hark_tools globals at call time, so tests that
+# monkeypatch _core, _TIMERS, _TIMER_FILE, _notify_timer, _tts_muted,
+# _get_clipboard_text, or _get_active_window_title still reach the real code.
+from hark.tools import desktop_local as _desktop_local_mod  # noqa: E402
 
-_SECRET_CLIP_RE = re.compile(
-    r"(?:AIza[0-9A-Za-z\-_]{30,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY)",
-    re.I,
-)
+_SECRET_CLIP_RE = _desktop_local_mod._SECRET_CLIP_RE
+_TIMER_LOCK = _desktop_local_mod._TIMER_LOCK
+_TIMERS = _desktop_local_mod._TIMERS
+_TIMERS_RESTORED = False
+_TIMER_FILE = _desktop_local_mod._TIMER_FILE
 
 
 def _get_clipboard_text() -> str:
-    if os.name == "nt":
-        CF_UNICODETEXT = 13
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        kernel32.GlobalLock.restype = ctypes.c_void_p
-        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
-        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
-        user32.GetClipboardData.restype = ctypes.c_void_p
-        if not user32.OpenClipboard(0):
-            raise RuntimeError("Clipboard is busy.")
-        try:
-            handle = user32.GetClipboardData(CF_UNICODETEXT)
-            if not handle:
-                return ""
-            ptr = kernel32.GlobalLock(handle)
-            if not ptr:
-                return ""
-            try:
-                return ctypes.wstring_at(ptr)
-            finally:
-                kernel32.GlobalUnlock(handle)
-        finally:
-            user32.CloseClipboard()
-    if sys.platform == "darwin":
-        return subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=3, check=True).stdout
-    for cmd in (["wl-paste", "--no-newline"], ["xclip", "-o", "-selection", "clipboard"]):
-        if shutil.which(cmd[0]):
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=True).stdout
-    raise RuntimeError("No clipboard utility found on this OS.")
+    return _desktop_local_mod._get_clipboard_text()
 
 
 def read_clipboard(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Read plain text currently copied to the user's clipboard (secret-guarded)."""
-    try:
-        text = _get_clipboard_text()
-    except Exception as exc:
-        return {"error": f"Could not read clipboard: {exc}"}
-    text = str(text or "").strip()
-    if not text:
-        return {"status": "empty", "text": ""}
-    if _SECRET_CLIP_RE.search(text):
-        return {"refused": True, "layer": "secrets", "reason": "clipboard looks like a key or secret"}
-    limit = 4000
-    truncated = len(text) > limit
-    return {"status": "ok", "chars": len(text), "truncated": truncated, "text": text[:limit]}
+    return _desktop_local_mod.read_clipboard(args, _context, clipboard_text_fn=_get_clipboard_text)
 
 
 def _get_active_window_title() -> str:
-    if os.name == "nt":
-        user32 = ctypes.windll.user32
-        hwnd = user32.GetForegroundWindow()
-        if not hwnd:
-            return ""
-        length = user32.GetWindowTextLengthW(hwnd)
-        if length <= 0:
-            return ""
-        buf = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buf, length + 1)
-        return buf.value.strip()
-    if sys.platform == "darwin":
-        out = subprocess.run(
-            ["osascript", "-e", 'tell application "System Events" to get name of first process whose frontmost is true'],
-            capture_output=True, text=True, timeout=3, check=True,
-        ).stdout
-        return out.strip()
-    if shutil.which("xdotool"):
-        return subprocess.run(["xdotool", "getactivewindow", "getwindowname"], capture_output=True, text=True, timeout=3, check=True).stdout.strip()
-    return ""
+    return _desktop_local_mod._get_active_window_title()
 
 
 def active_window(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Return the title of the currently focused desktop window (<5ms, no screenshot)."""
-    try:
-        title = _get_active_window_title()
-    except Exception as exc:
-        return {"error": f"Could not read active window: {exc}"}
-    return {"status": "ok", "title": title or "(none)"}
+    return _desktop_local_mod.active_window(args, _context, window_title_fn=_get_active_window_title)
 
 
-_TIMER_LOCK = threading.Lock()
-_TIMERS: dict[str, dict[str, Any]] = {}
-_TIMERS_RESTORED = False
 def _default_timer_path() -> Path:
     """Keep persisted reminders alongside the active HARK user profile."""
-    return resolve_user_paths().root / "timers.json"
-
-
-_TIMER_FILE: Optional[Path] = None
+    return _desktop_local_mod._default_timer_path()
 
 
 def _save_timers_locked() -> None:
     """Persist pending timers so a gateway restart cannot silently swallow them."""
-    rows = [
-        {"id": tid, "label": t["label"], "ends_at": t["ends_at"]}
-        for tid, t in _TIMERS.items() if not t["fired"]
-    ]
-    timer_file = _TIMER_FILE or _default_timer_path()
-    try:
-        timer_file.parent.mkdir(parents=True, exist_ok=True)
-        timer_file.write_text(json.dumps(rows), encoding="utf-8")
-    except OSError:
-        pass
+    return _desktop_local_mod._save_timers_locked(timers=_TIMERS, timer_file=_TIMER_FILE)
 
 
 def _tts_muted() -> bool:
     """A test run must not speak or beep; hark_tts owns the same rule."""
-    try:
-        return bool(_core()._tts()._muted())
-    except Exception:
-        return bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    return _desktop_local_mod._tts_muted(core_resolver=_core)
 
 
 def _notify_timer(label: str, seconds: float = 0) -> dict[str, Any]:
     """Alert the user a timer fired: speak the label, beep only if speech failed."""
-    thai = bool(re.search(r"[\u0E00-\u0E7F]", label))
-    spoken = f"หมดเวลาแล้ว {label}" if thai else f"Timer finished. {label}"
-    result: dict[str, Any] = {"label": label, "seconds": round(seconds)}
-    try:
-        _core().PROGRESS_BUS.emit("timer", "fired", label, status="done", meta={"label": label, "seconds": round(seconds)})
-    except Exception:
-        pass
-    try:
-        # A reminder must never wait out the full reading retry budget.
-        tts_res = _core()._tts().SPEAKER.speak(spoken, voice=_local_tts_voice(), attempts=1, timeout=8)
-    except Exception as exc:
-        tts_res = {"error": f"{type(exc).__name__}: {exc}"}
-    if "error" in tts_res:
-        result["speech_error"] = tts_res["error"]
-        if os.name == "nt" and not _tts_muted():
-            try:
-                import winsound
-                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-            except Exception:
-                pass
-    else:
-        result["engine"] = tts_res.get("engine", "")
-    return result
+    return _desktop_local_mod._notify_timer(
+        label, seconds, core_resolver=_core, tts_muted_fn=_tts_muted,
+        local_tts_voice_fn=_local_tts_voice)
 
 
 def _schedule_locked(tid: str, label: str, ends_at: float, secs: float) -> None:
-    def _fire() -> None:
-        with _TIMER_LOCK:
-            rec = _TIMERS.get(tid)
-            if rec:
-                rec["fired"] = True
-            _save_timers_locked()
-        _notify_timer(label, secs)
-
-    handle = threading.Timer(max(0.0, secs), _fire)
-    handle.daemon = True
-    _TIMERS[tid] = {"label": label, "ends_at": ends_at, "fired": False, "handle": handle}
-    handle.start()
+    return _desktop_local_mod._schedule_locked(
+        tid, label, ends_at, secs, timers=_TIMERS, timer_file=_TIMER_FILE,
+        core_resolver=_core, notify_fn=_notify_timer, tts_muted_fn=_tts_muted,
+        local_tts_voice_fn=_local_tts_voice)
 
 
 def _restore_timers() -> dict[str, int]:
     """Re-arm timers saved before a restart; announce ones that expired while down."""
-    try:
-        rows = json.loads((_TIMER_FILE or _default_timer_path()).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"restored": 0, "missed": 0}
-    restored = missed = 0
-    for row in rows if isinstance(rows, list) else []:
-        try:
-            tid, label, ends_at = str(row["id"]), str(row["label"])[:120], float(row["ends_at"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        left = ends_at - time.time()
-        with _TIMER_LOCK:
-            if left < 1:
-                _TIMERS[tid] = {"label": label, "ends_at": ends_at, "fired": True,
-                                "handle": threading.Timer(0, lambda: None)}
-                missed += 1
-            else:
-                _schedule_locked(tid, label, ends_at, left)
-                restored += 1
-        if left < 1:
-            late = threading.Timer(0.5, lambda l=label, s=-left: _notify_timer(l, s))
-            late.daemon = True
-            late.start()
-    with _TIMER_LOCK:
-        _save_timers_locked()
-    return {"restored": restored, "missed": missed}
+    return _desktop_local_mod._restore_timers(
+        timers=_TIMERS, timer_file=_TIMER_FILE, core_resolver=_core,
+        notify_fn=_notify_timer, tts_muted_fn=_tts_muted,
+        local_tts_voice_fn=_local_tts_voice)
 
 
 def set_timer(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Set, list, or cancel a local desktop countdown reminder (no iPhone required)."""
-    action = str(args.get("action") or "set").strip().lower()
-    if action == "list":
-        now = time.time()
-        with _TIMER_LOCK:
-            for tid in [k for k, v in _TIMERS.items() if v["fired"] and now - v["ends_at"] > 300]:
-                _TIMERS.pop(tid, None)
-            rows = [
-                {
-                    "id": tid,
-                    "label": t["label"],
-                    "fired": bool(t["fired"]),
-                    "seconds_left": max(0, round(t["ends_at"] - now)),
-                }
-                for tid, t in _TIMERS.items()
-            ]
-        return {"status": "ok", "timers": rows}
-
-    if action == "cancel":
-        tid = str(args.get("timer_id") or "").strip()
-        with _TIMER_LOCK:
-            target = _TIMERS.pop(tid, None) if tid else None
-            if target is None and not tid and len(_TIMERS) == 1:
-                tid, target = _TIMERS.popitem()
-            if target:
-                _save_timers_locked()
-        if not target:
-            return {"error": "No matching timer to cancel."}
-        target["handle"].cancel()
-        return {"status": "cancelled", "id": tid, "label": target["label"]}
-
-    # action == "set"
-    try:
-        secs = float(args.get("seconds") or 0) + float(args.get("minutes") or 0) * 60.0
-    except (TypeError, ValueError):
-        return {"error": "Provide seconds or minutes as a number."}
-    if secs < 1 or secs > 86400:
-        return {"error": "Timer must be between 1 second and 24 hours."}
-    label = str(args.get("label") or "Reminder").strip()[:120] or "Reminder"
-    tid = f"t-{os.urandom(3).hex()}"
-    ends_at = time.time() + secs
-    with _TIMER_LOCK:
-        _schedule_locked(tid, label, ends_at, secs)
-        _save_timers_locked()
-    return {"status": "set", "id": tid, "label": label, "seconds": round(secs)}
+    return _desktop_local_mod.set_timer(
+        args, _context, timers=_TIMERS, timer_file=_TIMER_FILE,
+        core_resolver=_core, notify_fn=_notify_timer, tts_muted_fn=_tts_muted,
+        local_tts_voice_fn=_local_tts_voice)
 
 
 _UI_TREE_PS = r"""
