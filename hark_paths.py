@@ -102,15 +102,6 @@ def resolve_user_paths(
     return UserPaths(_absolute(root), source, False)
 
 
-def user_data_dir(
-    environ: Optional[Mapping[str, str]] = None,
-    home: Optional[Union[Path, str]] = None,
-    platform: Optional[str] = None,
-) -> Path:
-    """Return only the canonical HARK user-data root."""
-    return resolve_user_paths(environ=environ, home=home, platform=platform).root
-
-
 def default_api_keys_path(
     environ: Optional[Mapping[str, str]] = None,
     home: Optional[Union[Path, str]] = None,

@@ -219,6 +219,26 @@ def test_files_multi_root_discovery_docx_and_secret_blocklist(tmp_path: Path) ->
     assert found["count"] == 1
     assert found["matches"][0]["name"] == "รายงานสรุป_2026.docx"
 
+    # A multi-word request finds a file whose path carries the words, and the best name ranks first
+    (workspace / "lotus-6650-final").mkdir(parents=True, exist_ok=True)
+    (workspace / "lotus-6650-final" / "deck.md").write_text("สไลด์\n", encoding="utf-8")
+    (workspace / "readme-old.txt").write_text("note\n", encoding="utf-8")
+    (project / "README.md").write_text("hello\n", encoding="utf-8")
+    token_hit = fs_find("lotus 6650 deck", root=str(workspace), ctx=ctx)
+    assert any(m["rel"] == "lotus-6650-final/deck.md" for m in token_hit["matches"]), token_hit
+    ranked = fs_find("readme", root=str(workspace), ctx=ctx)
+    assert ranked["matches"][0]["name"] == "README.md", ranked["matches"][:3]
+
+    # A grep root that does not exist is an error, not a clean zero-hit answer
+    bogus = fs_grep("needle", root=str(tmp_path / "does-not-exist"), ctx=ctx)
+    assert "error" in bogus, bogus
+
+    # Nothing by name: offer near misses and say which file mentions it inside
+    (project / "notes.txt").write_text("the secret codeword is zebracorn\n", encoding="utf-8")
+    miss = fs_find("zebracorn", root=str(project), ctx=ctx)
+    assert miss["count"] == 0 and "suggestions" in miss
+    assert any(h["rel"] == "notes.txt" for h in miss["content_hits"]), miss
+
     # fs_read reads absolute path outside project_root (inside user_home) + extracts .docx!
     docx_res = fs_read(str(thai_doc), ctx=ctx)
     assert "รายงานประจำเดือน" in docx_res["text"]
@@ -584,3 +604,41 @@ def test_memcore_dictionary_expansion_and_skill_proof() -> None:
     assert sel["selected"]["name"] == "memcore"
     assert sp.evolve_queue()["ok"] is True
     assert sp.evolve_digest()["ok"] is True
+
+
+def test_a_project_relative_path_heals_into_the_project_folder(core, tmp_path, monkeypatch):
+    """project_root is the workspace, so 'src/x.js' missed one level up and every read failed."""
+    import os
+
+    ws = tmp_path / "Workspace"
+    (ws / "alpha" / "src").mkdir(parents=True)
+    (ws / "beta" / "src").mkdir(parents=True)
+    old = ws / "alpha" / "src" / "unit.js"
+    new = ws / "beta" / "src" / "unit.js"
+    old.write_text("export const alpha = 1\n", encoding="utf-8")
+    new.write_text("export const beta = 1\n", encoding="utf-8")
+    os.utime(old, (1_000_000, 1_000_000))
+
+    monkeypatch.setattr(core, "load_settings", lambda: {
+        **core.DEFAULT_SETTINGS, "project_root": str(ws), "fs_access_mode": "workspace"})
+    out = core.run_server_tool("files", {"action": "read", "path": "src/unit.js"}, {})
+    assert "error" not in out, out
+    assert "beta" in out["text"], "the copy edited last wins"
+    assert out["resolved_from"] == "src/unit.js"
+    assert out["other_matches"], "the other copy is disclosed, not hidden"
+
+
+def test_mouse_guard_yield_is_a_window_not_a_latch() -> None:
+    """One mouse move used to disable every later coordinate click until the process restarted."""
+    now = [100.0]
+    pos = [(0, 0)]
+    guard = MouseGuard(threshold_px=40, quiet_ms=1000,
+                       cursor_provider=lambda: pos[0], escape_provider=lambda: False,
+                       clock=lambda: now[0])
+    pos[0] = (500, 500)
+    assert guard.check() is False and guard.yielded is True
+    now[0] += 0.5
+    assert guard.check() is False, "still inside the quiet window"
+    now[0] += 1.0
+    assert guard.check() is True, "the human stopped moving, the guard takes the wheel back"
+    assert guard.yielded is False

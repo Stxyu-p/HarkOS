@@ -64,7 +64,12 @@ export function createWidgetCard() {
       if (act === 'close') return hide()
       if (act === 'expand') {
         expanded = !expanded
-        render()
+        // Toggle in place: a full render() rebuilds the iframe and reloads the widget.
+        if (root) {
+          root.classList.toggle('widget-card--expanded', expanded)
+          const label = root.querySelector('[data-wcard="expand"]')
+          if (label) label.textContent = expanded ? 'Compact' : 'Expand'
+        }
         return
       }
       if (act === 'copy' && current) {

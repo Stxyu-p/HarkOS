@@ -90,7 +90,7 @@ function fakeGateway() {
   return { calls, emit, rpc, state, onEvent: fn => (listeners.add(fn), () => listeners.delete(fn)) }
 }
 
-function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {}, journal } = {}) {
+function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {}, journal, noRpc = false } = {}) {
   let failsLeft = sessionFails
   let skipsLeft = sessionSkip
   const { createGeminiLiveEngine } = loadEngine()
@@ -107,6 +107,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
   const logs = []
   const journalNotes = []
   const editAnswers = []
+  const approvalAnswers = []
   const rest = async (path, opts) => {
     if (path === '/log') {
       logs.push(opts && opts.body)
@@ -120,6 +121,10 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
       return { ok: true, status: 'saved' }
     }
     if (path === '/edit/proof') return { ok: true, approval_proof: 'proof-e1' }
+    if (path === '/approvals/answer') {
+      approvalAnswers.push(opts && opts.body)
+      return { ok: true }
+    }
     if (path === '/edit/answer') {
       editAnswers.push(opts && opts.body)
       return { ok: true, status: opts && opts.body && opts.body.approve ? 'applied' : 'denied' }
@@ -154,7 +159,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
   const composer = []
   const engine = createGeminiLiveEngine({
     rest,
-    rpc: gateway.rpc,
+    rpc: noRpc ? undefined : gateway.rpc,
     onEvent: gateway.onEvent,
     focus: () => ({ sessionId: 'live-1' }),
     gestures: () => Boolean(engine && engine._env_gestures),
@@ -164,7 +169,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
 
   // With batching, logs holds batches: loggedEvents() is what tests should assert on.
   return { engine, gateway, restCalls, logs, loggedEvents: () => logs.flatMap(batch => (batch && batch.events) || [batch]),
-           journalNotes, editAnswers, composer, sockets: () => globalThis.WebSocket.all }
+           journalNotes, editAnswers, approvalAnswers, composer, sockets: () => globalThis.WebSocket.all }
 }
 
 let callSeq = 0
@@ -1181,6 +1186,24 @@ test('an approval is spoken and only the user can answer it', async () => {
   await t.engine.stop()
 })
 
+test('a voice approval reaches the server queue when the host has no rpc', async () => {
+  // The standalone app has no host RPC: a parked tool lives on the server, so the answer must
+  // go to /approvals/answer or the block never closes and the tool never runs.
+  const t = makeEngine({ voiceApproval: true, noRpc: true })
+  await t.engine.start({})
+  await tick(5)
+  const { state, syncApproval } = t.engine._test
+  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'clean up', toolCount: 0 }
+  syncApproval([{ request_id: 'a1', command: 'write a.md', description: 'tier 2 write', tier: 2 }])
+  assert.equal(state.delegation.approval.id, 'a1')
+  state.transcript.push({ id: 'v1', role: 'user', text: 'approve', ts: 0, final: true })
+  t.engine._test.listenForApproval()
+  await new Promise(r => setTimeout(r, 900))
+  assert.deepEqual(t.approvalAnswers.at(-1), { id: 'a1', approve: true, source: 'voice' })
+  assert.equal(state.delegation.approval, null, 'the block clears once the server has the answer')
+  await t.engine.stop()
+})
+
 test('with AirPods Approvals, the voice offers nod or shake and hears a gesture answer', async () => {
   const gateway = fakeGateway()
   const t = makeEngine({ gateway })
@@ -1643,7 +1666,7 @@ test('Living Orb semantic gestures: scanning, typing, mission rim dots, waiting 
     }
     return { g, rec }
   }
-  const base = { input: 0, output: 0, phase: 'idle', working: false, tools: 0, names: [], color: '#e4e7ee', skin: 'obsidian-mist', mood: 'idle', reduced: false }
+  const base = { input: 0, output: 0, phase: 'idle', working: false, tools: 0, names: [], color: '#e4e7ee', skin: 'obsidian-mist', mood: 'idle', reduced: false, intensity: 100, expressive: true }
 
   // 1. scanning: draws horizontal luminous scan line sweeping top-to-bottom.
   {
@@ -1740,7 +1763,7 @@ test('Living Orb semantic gestures: scanning, typing, mission rim dots, waiting 
   {
     const orbDisabled = harkCreateOrb()
     const off = makeRec()
-    orbDisabled.draw(off.g, 280, { ...base, gesture: 'scanning', missionStep: 2, missionTotal: 5, gesturesEnabled: false, now: 100 })
+    orbDisabled.draw(off.g, 280, { ...base, gesture: 'scanning', missionStep: 2, missionTotal: 5, gesturesEnabled: false, expressive: true, now: 100 })
     const orbClean = harkCreateOrb()
     const clean = makeRec()
     orbClean.draw(clean.g, 280, { ...base, now: 100 })
@@ -1748,6 +1771,56 @@ test('Living Orb semantic gestures: scanning, typing, mission rim dots, waiting 
     assert.equal(off.rec.strokes.length, clean.rec.strokes.length, 'no gesture strokes when gesturesEnabled=false')
     assert.equal(off.rec.arcs.length, clean.rec.arcs.length, 'no mission rim dots when gesturesEnabled=false')
   }
+})
+
+
+test('Living Orb A+B: expressive gates overlays and intensity dims or hides the orb', () => {
+  const { harkCreateOrb } = loadEngine()
+  const makeRec = () => {
+    const rec = { lines: [], arcs: [], ellipses: [], strokes: [], fills: [] }
+    let lastMove = null
+    const g = {
+      clearRect() {}, beginPath() {},
+      moveTo(x, y) { lastMove = [x, y] },
+      lineTo(x, y) { if (lastMove) rec.lines.push([lastMove[0], lastMove[1], x, y]); lastMove = [x, y] },
+      arc(x, y, r, s, e) { rec.arcs.push({ x, y, r, s, e }) },
+      ellipse(x, y, rx, ry) { rec.ellipses.push({ x, y, rx, ry }) },
+      fill() { rec.fills.push({ style: g.fillStyle, alpha: g.globalAlpha }) },
+      stroke() { rec.strokes.push({ style: g.strokeStyle, alpha: g.globalAlpha, lw: g.lineWidth }) },
+      createRadialGradient() { return { addColorStop() {} } },
+      globalAlpha: 1, fillStyle: '', strokeStyle: '', lineWidth: 1
+    }
+    return { g, rec }
+  }
+  const base = { input: 0, output: 0, phase: 'idle', working: false, tools: 0, names: [], color: '#e4e7ee', skin: 'constellation', mood: 'thinking', reduced: false, now: 100 }
+
+  const expressiveOrb = harkCreateOrb()
+  const a = makeRec()
+  expressiveOrb.draw(a.g, 280, { ...base, expressive: true, intensity: 100, gesture: 'scanning', missionStep: 2, missionTotal: 4 })
+  assert.ok(a.rec.lines.some(([, y1, , y2]) => Math.abs(y1 - y2) < 1e-6), 'expressive mode draws the scan overlay')
+  assert.ok(a.rec.strokes.length > 0, 'expressive mode draws overlay strokes')
+  assert.ok(a.rec.fills.length > 0, 'expressive mode draws the constellation dots')
+
+  const calmOrb = harkCreateOrb()
+  const b = makeRec()
+  calmOrb.draw(b.g, 280, { ...base, expressive: false, intensity: 55, gesture: 'scanning', missionStep: 2, missionTotal: 4 })
+  assert.equal(b.rec.lines.length, 0, 'calm mode suppresses the scan overlay')
+  assert.ok(b.rec.fills.length > 0, 'calm mode still draws the core orb')
+  const calmAlphas = b.rec.fills.map(f => f.alpha).sort((x, y) => x - y)
+  const calmMedian = calmAlphas[Math.floor(calmAlphas.length / 2)]
+  assert.ok(calmMedian <= 0.55, 'calm intensity dims the median fill alpha')
+
+  const hiddenOrb = harkCreateOrb()
+  const c = makeRec()
+  hiddenOrb.draw(c.g, 280, { ...base, expressive: true, intensity: 0, gesture: 'scanning' })
+  assert.equal(c.rec.fills.length, 0, 'intensity 0 draws no fills')
+  assert.equal(c.rec.strokes.length, 0, 'intensity 0 draws no strokes')
+  assert.equal(c.rec.arcs.length, 0, 'intensity 0 draws no arcs')
+
+  const nanOrb = harkCreateOrb()
+  const d = makeRec()
+  nanOrb.draw(d.g, 280, { ...base, intensity: NaN })
+  assert.ok(d.rec.fills.length > 0, 'NaN intensity falls back to full strength')
 })
 
 test('Tier 4 / click_only edit strictly ignores voice approval and only accepts ui_click', async () => {

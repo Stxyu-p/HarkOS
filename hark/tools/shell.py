@@ -95,6 +95,29 @@ def _clamp_timeout(timeout: Any) -> float:
     return max(1.0, min(val, MAX_TIMEOUT_S))
 
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """A timeout must stop the whole tree: a child holding the pipe keeps the call open."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        import signal
+
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def _cap_text(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
@@ -171,40 +194,45 @@ def win_run(
     env.setdefault("PYTHONIOENCODING", "utf-8")
 
     t0 = time.monotonic()
+    popen_kw: dict[str, Any] = dict(
+        cwd=run_cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", env=env,
+    )
+    if os.name == "nt":
+        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kw["start_new_session"] = True
     try:
-        proc = subprocess.run(
-            argv,
-            cwd=run_cwd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-            env=env,
-        )
-    except subprocess.TimeoutExpired as exc:
-        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
-        out_raw = exc.stdout if isinstance(exc.stdout, str) else ""
-        err_raw = exc.stderr if isinstance(exc.stderr, str) else ""
-        return {
-            "ok": False,
-            "error": f"Command timed out after {timeout_s:.1f}s.",
-            "returncode": -1,
-            "stdout": out_raw[:cap],
-            "stderr": err_raw[:cap],
-            "tier": tier,
-            "duration_ms": elapsed_ms,
-            "truncated": len(out_raw) > cap or len(err_raw) > cap,
-            "command": cmd,
-            "cwd": run_cwd or os.getcwd(),
-        }
+        proc = subprocess.Popen(argv, **popen_kw)
     except OSError as exc:
         return {"ok": False, "error": f"Could not execute command: {exc}", "tier": tier, "command": cmd}
 
+    try:
+        out_raw, err_raw = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        # A grandchild holding the pipe keeps run() waiting long past the deadline: kill the tree.
+        _kill_tree(proc)
+        try:
+            out_raw, err_raw = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            out_raw, err_raw = "", ""
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        return {
+            "ok": False,
+            "error": f"Command timed out after {timeout_s:.1f}s (process tree stopped).",
+            "returncode": -1,
+            "stdout": (out_raw or "")[:cap],
+            "stderr": (err_raw or "")[:cap],
+            "tier": tier,
+            "duration_ms": elapsed_ms,
+            "truncated": len(out_raw or "") > cap or len(err_raw or "") > cap,
+            "command": cmd,
+            "cwd": run_cwd or os.getcwd(),
+        }
+
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    stdout, trunc_out = _cap_text(proc.stdout or "", cap)
-    stderr, trunc_err = _cap_text(proc.stderr or "", cap)
+    stdout, trunc_out = _cap_text(out_raw or "", cap)
+    stderr, trunc_err = _cap_text(err_raw or "", cap)
     return {
         "ok": proc.returncode == 0,
         "returncode": proc.returncode,

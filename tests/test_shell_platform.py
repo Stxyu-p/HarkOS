@@ -38,3 +38,22 @@ def test_execute_refuses_rather_than_spawning_nothing(shell, tmp_path):
         assert "output" in out or "error" in out
     else:
         assert out.get("refused") is True and "POSIX" in str(out.get("reason", ""))
+
+
+def test_a_timeout_stops_the_process_tree_instead_of_waiting_for_a_child(tmp_path):
+    """subprocess.run(timeout=) waited for a grandchild holding the pipe: 3s became 107s."""
+    import sys
+    import time
+
+    from hark.tools.shell import win_run
+
+    import shutil
+
+    if not shutil.which("python"):
+        pytest.skip("python is not on PATH here")
+    started = time.monotonic()
+    out = win_run('python -c "import time; time.sleep(20)"', timeout=2,
+                  ctx={"project_root": str(tmp_path)})
+    elapsed = time.monotonic() - started
+    assert "timed out" in str(out.get("error")), out
+    assert elapsed < 12, f"the deadline must be a wall-clock bound, took {elapsed:.1f}s"

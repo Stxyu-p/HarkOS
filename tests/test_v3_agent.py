@@ -621,6 +621,14 @@ def test_paste_at_cursor_preserves_clipboard_and_terminal_shortcut():
     assert cb.get_text() == "keep-my-clipboard"
 
 
+def test_paste_at_cursor_can_keep_the_dictated_text_on_the_clipboard():
+    cb = FakeClipboard(initial="old-clip")
+    res = paste_at_cursor("dictated", active_window="Notepad", delay_ms=0,
+                          clipboard=cb, sender=lambda _c: None, restore=False)
+    assert res["clipboard_restored"] is False
+    assert cb.get_text() == "dictated"
+
+
 def test_dictate_engine_modes_dictionary_rewrite_and_history(tmp_path: Path):
     cb = FakeClipboard(initial="saved-user-clip")
     combos: list[tuple[int, ...]] = []
@@ -1160,3 +1168,120 @@ def test_mission_verification_status_respects_effect_confirmation():
         "command_completed": False, "effect_confirmed": False,
         "verification_level": "precondition_rejected",
     }}) == "failed"
+
+
+def test_mission_verifier_sees_the_final_answer(tmp_path: Path):
+    """The verifier ran before rec.result was assigned, so every verified mission ended FAILED."""
+    seen: list[str] = []
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        return {"text": "All three slides are rebuilt and the deck is exported.", "tool_calls": []}
+
+    def verifier(rec: Any) -> tuple[bool, str]:
+        seen.append(str(getattr(rec, "result", "")))
+        return (bool(rec.result), "" if rec.result else "The mission ended without a written result.")
+
+    mid = runner.start_mission("rebuild the deck", brain, lambda n, a: {"ok": True},
+                               max_steps=3, verifier=verifier)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert seen == ["All three slides are rebuilt and the deck is exported."]
+    assert rec.state.value == "done", (rec.state, rec.error)
+    assert rec.result.startswith("All three slides")
+
+
+def test_a_second_brain_turn_sends_openai_shaped_tool_calls(tmp_path: Path):
+    """The assistant tool_calls had no type/function and the tool reply had no tool_call_id, so
+    every openai_compat mission died with 'tool calls and tool results do not match' (code 11148)."""
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+    turns: list[list[dict[str, Any]]] = []
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns.append([dict(m) for m in messages])
+        if len(turns) == 1:
+            return {"text": "checking", "tool_calls": [{"id": "call_abc", "name": "probe", "arguments": {"a": 1}}]}
+        return {"text": "done", "tool_calls": []}
+
+    mid = runner.start_mission("probe twice", brain, lambda n, a: {"ok": True}, max_steps=3)
+    runner.wait(mid, timeout=5.0)
+    assert len(turns) == 2, turns
+    second = turns[1]
+    assistant = [m for m in second if m.get("role") == "assistant" and m.get("tool_calls")][0]
+    call = assistant["tool_calls"][0]
+    assert call["type"] == "function" and call["id"] == "call_abc"
+    assert call["function"]["name"] == "probe"
+    assert json.loads(call["function"]["arguments"]) == {"a": 1}
+    tool_msg = [m for m in second if m.get("role") == "tool"][0]
+    assert tool_msg["tool_call_id"] == "call_abc"
+
+
+def test_cancelling_a_parked_mission_leaves_no_live_approval(tmp_path: Path):
+    """The queue item stayed pending after cancel; answering it later reported 'approved' and ran nothing."""
+    aq = DummyApprovalQueue()
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        return {"text": "writing", "tool_calls": [{"name": "files", "args": {"path": "a.md"}}]}
+
+    def tool_executor(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"status": "needs_approval", "tier": 2}
+
+    mid = runner.start_mission("write a file", brain, tool_executor, approval_queue=aq, max_steps=4)
+    for _ in range(50):
+        rec = runner.get_mission(mid)
+        if rec is not None and rec.pending_approval:
+            break
+        time.sleep(0.05)
+    assert rec is not None and rec.pending_approval, "the mission must park on the approval"
+    aid = rec.pending_approval["approval_id"]
+    runner.cancel(mid)
+    runner.wait(mid, timeout=5.0)
+    assert aq.items[aid]["status"] != "pending", "a cancelled mission must not leave a live card"
+
+
+def test_3_strike_counts_failures_across_different_tools(tmp_path: Path):
+    """Alternating two failing tools reset the streak every turn, so the guard never fired."""
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps", strike_limit=3)
+    turns = {"n": 0}
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        turns["n"] += 1
+        name = "tool_a" if turns["n"] % 2 else "tool_b"
+        return {"text": "trying", "tool_calls": [{"name": name, "args": {}}]}
+
+    mid = runner.start_mission("spin", brain, lambda n, a: {"error": "broken"}, max_steps=10)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    assert rec.state == MissionState.FAILED
+    assert "3-strike" in rec.error, rec.error
+    assert len(rec.steps) == 3, f"the guard must stop at 3 failures, ran {len(rec.steps)}"
+
+
+def test_rollback_admits_what_it_could_not_revert(tmp_path: Path):
+    """rollback answered ok:true while reverting nothing for a shell mutation."""
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages: list[dict[str, Any]], system: str = "") -> dict[str, Any]:
+        return {"text": "done", "tool_calls": [{"name": "shell", "args": {"command": "echo hacked > notes.txt"}}]}
+
+    mid = runner.start_mission("mutate by shell", brain, lambda n, a: {"ok": True}, max_steps=3)
+    rec = runner.wait(mid, timeout=5.0)
+    assert rec is not None
+    out = runner.rollback(mid)
+    assert out.get("uncovered") == ["shell"], out
+    assert "Verify by hand" in str(out.get("warning")), out
+
+
+def test_the_journal_clips_what_it_persists(tmp_path: Path):
+    """The journal rewrote the whole payload per transition, so one big step slowed every later one."""
+    from hark.agent.runner import MissionJournal, MissionRecord
+
+    journal = MissionJournal(tmp_path / "m.sqlite3")
+    rec = MissionRecord(id="m1", goal="g", state=MissionState.EXECUTING)
+    rec.steps = [{"step": 1, "tool": "browser", "output": {"text": "y" * 50000}}]
+    journal.save(rec)
+    stored = journal.load_all()[0]["steps"][0]["output"]
+    assert stored["_chars"] >= 50000
+    assert len(stored["_clipped"]) <= 2000
+    assert len(rec.steps[0]["output"]["text"]) == 50000, "the live record keeps the full output"

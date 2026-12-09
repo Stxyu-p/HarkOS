@@ -56,27 +56,38 @@ def is_escape_pressed() -> bool:
     return bool(_user32.GetAsyncKeyState(_VK_ESCAPE) & 0x8000) if _IS_WIN else False
 
 class MouseGuard:
-    """Co-Pilot human override guard: yields if mouse moves >40px or Escape pressed."""
-    def __init__(self, threshold_px: int = 40, *,
+    """Co-Pilot human override guard: yields if the mouse moves >40px or Escape is pressed.
+
+    The yield is a window, not a latch: once the human stops moving for ``quiet_ms`` the guard
+    takes the wheel back, otherwise one mouse move would disable every later coordinate click.
+    """
+    def __init__(self, threshold_px: int = 40, *, quiet_ms: int = 1500,
                  cursor_provider: Optional[Callable[[], tuple[int, int]]] = None,
-                 escape_provider: Optional[Callable[[], bool]] = None) -> None:
+                 escape_provider: Optional[Callable[[], bool]] = None,
+                 clock: Optional[Callable[[], float]] = None) -> None:
         self.threshold_px = max(5, int(threshold_px))
         self._cursor_fn = cursor_provider or get_cursor_pos
         self._escape_fn = escape_provider or is_escape_pressed
+        self._clock = clock or time.monotonic
+        self._quiet_s = max(0.2, int(quiet_ms) / 1000.0)
+        self._yielded_at = 0.0
         self._expected: tuple[int, int] = self._cursor_fn()
         self.yielded, self.reason = False, ""
     def expect(self, x: int, y: int) -> None:
         self._expected = (int(x), int(y))
     def check(self) -> bool:
+        if self.yielded and (self._clock() - self._yielded_at) > self._quiet_s:
+            self.resume()
         if self.yielded:
             return False
         if self._escape_fn():
-            self.yielded, self.reason = True, "escape_pressed"
+            self.yielded, self.reason, self._yielded_at = True, "escape_pressed", self._clock()
             return False
         cx, cy = self._cursor_fn()
         ex, ey = self._expected
         if math.hypot(cx - ex, cy - ey) > self.threshold_px:
-            self.yielded, self.reason = True, f"mouse_moved ({cx},{cy} vs expected {ex},{ey})"
+            self.yielded, self._yielded_at = True, self._clock()
+            self.reason = f"mouse_moved ({cx},{cy} vs expected {ex},{ey})"
             return False
         return True
     def resume(self, *, sync_cursor: bool = True) -> None:

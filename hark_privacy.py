@@ -15,7 +15,7 @@ from typing import Iterable
 
 MAX_EXPORT_BYTES = 20 * 1024 * 1024
 _EVENT_FIELDS = frozenset({
-    "ts", "event", "tool", "status", "ms", "first_audio_ms",
+    "ts", "event", "tool", "status", "code", "ms", "first_audio_ms",
     "tool_wait_ms", "job", "session",
 })
 
