@@ -972,3 +972,22 @@ def test_bsk_only_actions_do_not_switch_a_pinned_playwright_session(monkeypatch)
 
     assert result["code"] == "browser_provider_mismatch"
     assert getattr(session, "_hark_browser_provider") == "playwright"
+
+
+def test_invalid_open_does_not_reset_unavailable_bsk_provider(monkeypatch):
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class FakeBsk:
+        def snapshot(self, limit=60):
+            return {"status": "snapshot", "driver": "bsk"}
+
+    session = BrowserSession()
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: FakeBsk())
+    first = hark_tools.v3_browser({"action": "snapshot"})
+    invalid = hark_tools.v3_browser({"action": "open", "url": "file:///C:/Windows/win.ini"})
+
+    assert first["driver"] == "bsk"
+    assert "error" in invalid
+    assert getattr(session, "_hark_browser_provider") == "bsk"
