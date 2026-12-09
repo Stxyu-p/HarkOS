@@ -62,6 +62,7 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
     parent_turn = {"count": 0}
     parent_id_holder: list[str] = []
     child_id_holder: list[str] = []
+    parent_id_ready = threading.Event()
     child_id_ready = threading.Event()
     generic_calls: list[tuple[str, dict[str, Any]]] = []
     artifact_bytes = b"Source evidence captured by the child worker."
@@ -141,6 +142,7 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
 
         child_tools_seen.append(names)
         child_schemas_seen.append(list(tools or []))
+        assert parent_id_ready.wait(timeout=5)
         assert child_id_ready.wait(timeout=5)
         runner.attach_child_artifact(
             parent_id_holder[0],
@@ -163,6 +165,7 @@ def test_parent_gets_bounded_delegation_tools_and_full_child_lifecycle(tmp_path)
         max_steps=8,
     )
     parent_id_holder.append(parent_id)
+    parent_id_ready.set()
     parent = runner.wait(parent_id, timeout=8)
     assert parent is not None and parent.state == MissionState.DONE
 
