@@ -205,6 +205,7 @@ node --check src/standalone/app.js       # Syntax-check Standalone frontend
 ```
 
 ### Guides & Documentation
+- [`docs/SPECIALIST_AGENTS.md`](docs/SPECIALIST_AGENTS.md) — specialist roles, deterministic routing, tool scopes, and Phase 2 boundaries
 - [`docs/USER_DATA_PATHS.md`](docs/USER_DATA_PATHS.md) — OS-native user data locations, overrides, and compatibility
 - [`docs/PRIVACY_DATA.md`](docs/PRIVACY_DATA.md) — Local activity data, export, deletion, and boundaries
 - [`docs/FIRST_RUN_SETUP.md`](docs/FIRST_RUN_SETUP.md) — First-run setup and OS credential-store behavior
