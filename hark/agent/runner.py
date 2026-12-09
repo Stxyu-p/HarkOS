@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 
 from hark_paths import resolve_user_paths
 
-from .delegation import TaskContract
+from .delegation import MAX_CHILD_TIMEOUT_SECONDS, TaskContract, TaskStatus
 from .specialists import get_agent
 
 
@@ -337,10 +337,13 @@ class MissionRecord:
     agent_id: str = "generalist"
     parent_mission_id: Optional[str] = None
     task_id: Optional[str] = None
+    timeout_seconds: Optional[int] = None
+    task_status: Optional[str] = None
     child_mission_ids: list[str] = field(default_factory=list)
     allowed_tools: Optional[tuple[str, ...]] = None
     allowed_tool_actions: tuple[tuple[str, tuple[str, ...]], ...] = ()
     _child_slot_acquired: bool = field(default=False, repr=False)
+    _deadline_monotonic: Optional[float] = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "agent_id": self.agent_id, "state": self.state.value, "steps": list(self.steps),
@@ -349,6 +352,7 @@ class MissionRecord:
                 "pending_approval": self.pending_approval, "files_touched": self.snapshot.files_touched,
                 "steering_notes": list(self.steering_notes), "cancel_requested": self._cancel_flag,
                 "parent_mission_id": self.parent_mission_id, "task_id": self.task_id,
+                "timeout_seconds": self.timeout_seconds, "task_status": self.task_status,
                 "child_mission_ids": list(self.child_mission_ids),
                 "allowed_tools": list(self.allowed_tools) if self.allowed_tools is not None else None,
                 "allowed_tool_actions": {
@@ -453,6 +457,8 @@ class MissionJournal:
             "agent_id": rec.agent_id,
             "parent_mission_id": rec.parent_mission_id,
             "task_id": rec.task_id,
+            "timeout_seconds": rec.timeout_seconds,
+            "task_status": rec.task_status,
             "child_mission_ids": list(rec.child_mission_ids),
             "allowed_tools": list(rec.allowed_tools) if rec.allowed_tools is not None else None,
             "allowed_tool_actions": {
@@ -555,6 +561,24 @@ class MissionRunner:
 
     def _persist(self, rec: MissionRecord) -> None:
         self._journal.save(rec)
+
+    @staticmethod
+    def _deadline_expired(rec: MissionRecord) -> bool:
+        return (
+            rec._deadline_monotonic is not None
+            and time.monotonic() >= rec._deadline_monotonic
+        )
+
+    def _mark_timed_out(self, rec: MissionRecord, bus: Any, phase: str) -> None:
+        if rec._cancel_flag:
+            return self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
+        timeout = rec.timeout_seconds or 0
+        rec.task_status = TaskStatus.TIMED_OUT.value
+        rec.error = (
+            f"Child mission timed out after {timeout} second(s) during {phase}. "
+            "Any in-flight synchronous call was allowed to return; no further work was dispatched."
+        )
+        return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
 
     def _notify_incident(
         self, rec: MissionRecord, tool_name: str, error: str,
@@ -660,6 +684,12 @@ class MissionRunner:
                 agent_id=str(payload.get("agent_id") or "generalist"),
                 parent_mission_id=str(payload.get("parent_mission_id") or "").strip() or None,
                 task_id=str(payload.get("task_id") or "").strip() or None,
+                timeout_seconds=(
+                    int(payload["timeout_seconds"])
+                    if isinstance(payload.get("timeout_seconds"), int)
+                    and not isinstance(payload.get("timeout_seconds"), bool) else None
+                ),
+                task_status=str(payload.get("task_status") or "").strip() or None,
                 child_mission_ids=[
                     str(child_id) for child_id in (payload.get("child_mission_ids") or [])
                     if str(child_id).strip()
@@ -734,8 +764,17 @@ class MissionRunner:
         parent_mission_id: Optional[str] = None,
         task_id: Optional[str] = None,
         _child_slot_acquired: bool = False,
+        _timeout_seconds: Optional[int] = None,
     ) -> str:
         """Start mission in background daemon thread; returns mission_id immediately (<300ms)."""
+        if _timeout_seconds is not None and (
+            isinstance(_timeout_seconds, bool)
+            or not isinstance(_timeout_seconds, int)
+            or not 1 <= _timeout_seconds <= MAX_CHILD_TIMEOUT_SECONDS
+        ):
+            raise ValueError(
+                f"_timeout_seconds must be an integer between 1 and {MAX_CHILD_TIMEOUT_SECONDS}"
+            )
         mid = f"mission-{uuid.uuid4().hex[:10]}"
         rec = MissionRecord(
             id=mid,
@@ -743,6 +782,10 @@ class MissionRunner:
             agent_id=str(agent_id or "generalist"),
             parent_mission_id=str(parent_mission_id or "").strip() or None,
             task_id=str(task_id or "").strip() or None,
+            timeout_seconds=_timeout_seconds,
+            _deadline_monotonic=(
+                time.monotonic() + _timeout_seconds if _timeout_seconds is not None else None
+            ),
             allowed_tools=(
                 tuple(sorted({str(tool).strip() for tool in allowed_tools if str(tool).strip()}))
                 if allowed_tools is not None else None
@@ -885,6 +928,7 @@ class MissionRunner:
                     parent_mission_id=parent_id,
                     task_id=contract.task_id,
                     _child_slot_acquired=True,
+                    _timeout_seconds=contract.timeout_seconds,
                 )
                 slot_transferred = True
                 parent.child_mission_ids.append(child_id)
