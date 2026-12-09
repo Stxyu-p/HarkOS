@@ -525,3 +525,77 @@ def test_child_deadline_blocks_approval_resumed_after_expiry(tmp_path: Path):
 
     parent_release.set()
     assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
+
+
+def test_child_receives_only_contract_tool_schemas_with_action_enums_filtered(tmp_path: Path):
+    runner = MissionRunner(snapshot_root=tmp_path / "snapshots", journal_path=tmp_path / "missions.sqlite3")
+    parent_entered, parent_release = threading.Event(), threading.Event()
+    parent_id = runner.start_mission(
+        "Parent task",
+        _parent_brain(parent_entered, parent_release),
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    assert parent_entered.wait(timeout=2)
+
+    schemas = [
+        {
+            "type": "function",
+            "function": {
+                "name": "ask_web",
+                "description": "Search public sources",
+                "parameters": {"type": "OBJECT", "properties": {"query": {"type": "STRING"}}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "files",
+                "description": "Read files",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {
+                            "type": "STRING",
+                            "enum": ["list", "find", "read", "grep", "write", "undo"],
+                        }
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "shell",
+                "description": "Run shell commands",
+                "parameters": {"type": "OBJECT", "properties": {"command": {"type": "STRING"}}},
+            },
+        },
+    ]
+    original_file_actions = list(schemas[1]["function"]["parameters"]["properties"]["action"]["enum"])
+    received_schemas: list[list[dict]] = []
+
+    def observing_brain(_messages, system="", tools=None):
+        received_schemas.append(tools or [])
+        return {"text": "Bounded research complete.", "tool_calls": []}
+
+    child_id = runner.start_child_mission(
+        parent_id,
+        _contract(parent_id, "task-filter-schemas"),
+        brain=observing_brain,
+        tool_executor=lambda *_args, **_kwargs: {"ok": True},
+        tools=schemas,
+    )
+    child = runner.wait(child_id, timeout=3)
+    assert child is not None and child.state == MissionState.DONE
+
+    assert len(received_schemas) == 1
+    visible = received_schemas[0]
+    names = [item["function"]["name"] for item in visible]
+    assert names == ["ask_web", "files"]
+    assert visible[1]["function"]["parameters"]["properties"]["action"]["enum"] == [
+        "find", "grep", "list", "read"
+    ]
+    assert schemas[1]["function"]["parameters"]["properties"]["action"]["enum"] == original_file_actions
+
+    parent_release.set()
+    assert runner.wait(parent_id, timeout=3).state == MissionState.DONE
