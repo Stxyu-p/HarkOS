@@ -58,6 +58,28 @@ def test_read_aloud_local_tts_offload_and_stop(home, core, monkeypatch):
     assert st["status"] == "stopped" and stopped == [True]
 
 
+def test_read_aloud_local_reports_stopped_not_speaking(home, core, monkeypatch):
+    """A speak() stopped mid-flight must not be reported as playing."""
+    tts = core._tts()
+    monkeypatch.setattr(tts.SPEAKER, "speak",
+                        lambda text, **kw: {"status": "stopped", "engine": "edge-tts",
+                                            "chars": len(text)})
+    root = home.path / "novels"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "a.txt").write_text("hello there " * 400, encoding="utf-8")
+    monkeypatch.setattr(core, "load_settings",
+                        lambda: {**core.DEFAULT_SETTINGS, "desktop_tools": True,
+                                 "project_root": str(root)})
+
+    res = core.run_server_tool("read_aloud", {"source": "a.txt", "speak": "local"})
+    assert res["status"] == "stopped", res
+    assert res["status"] != "speaking_local"
+
+    # The resume/next path (second aload site) must behave the same way.
+    res2 = core.run_server_tool("read_aloud", {"action": "next", "speak": "local"})
+    assert res2["status"] == "stopped", res2
+
+
 def test_empty_audio_is_reported_not_reported_as_speaking(core, monkeypatch):
     """edge-tts exits 0 but writes a 0-byte file: the silence must surface as an error."""
     tts = core._tts()
@@ -156,11 +178,12 @@ def test_stop_returns_while_synthesis_is_running(core, monkeypatch):
         t0 = time.monotonic()
         stopped = speaker.stop()
         assert time.monotonic() - t0 < 1.0, "stop() blocked on synthesis"
-        assert stopped["status"] in ("stopped", "idle")
+        assert stopped["status"] == "stopped"
     finally:
         release.set()
         thread.join(timeout=5)
     assert not thread.is_alive(), "speak() never returned after synthesis ended"
+    assert result and result[0]["status"] == "stopped", result
 
 
 def test_synthesis_stopped_midway_never_starts_playback(core, monkeypatch):
@@ -177,5 +200,6 @@ def test_synthesis_stopped_midway_never_starts_playback(core, monkeypatch):
         release.set()
         thread.join(timeout=5)
     assert not thread.is_alive(), "speak() never returned after synthesis ended"
+    assert result and result[0]["status"] == "stopped", result
     assert played == [], f"stopped synthesis started playback: {played}"
     assert speaker.status()["speaking"] is False

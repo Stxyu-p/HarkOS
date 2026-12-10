@@ -213,7 +213,12 @@ class LocalSpeaker:
             tmp = Path(tempfile.mkdtemp(prefix="hark-tts-"))
             self._tmp_dir = tmp
         txt_file = tmp / "speech.txt"
-        txt_file.write_text(clean, encoding="utf-8")
+        try:
+            txt_file.write_text(clean, encoding="utf-8")
+        except OSError:
+            # A concurrent cleanup/stop removed tmp before the write;
+            # report the same stopped shape as a mid-synthesis stop.
+            return {"status": "stopped", "engine": engine, "chars": len(clean)}
 
         def _stale() -> bool:
             with self._lock:
@@ -232,6 +237,8 @@ class LocalSpeaker:
             except OSError as exc:
                 if engine_name == "edge-tts":
                     problems.append(f"player: could not start {Path(player_name).name}: {exc}")
+                elif engine_name == "macos-say":
+                    problems.append(f"say: could not start: {exc}")
                 else:
                     problems.append(f"{engine_name}: could not start: {exc}")
                 return False
