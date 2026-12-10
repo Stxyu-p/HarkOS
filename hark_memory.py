@@ -316,6 +316,15 @@ def recall_memory(query: str) -> dict[str, Any]:
     if name == "off":
         return {"note": "Memory is off for this voice."}
     out: dict[str, Any] = {"builtin": core._builtin_memory(query)}
+    # A5: local call-continuity digests are a recall source too (same home/store
+    # the call-start context already reads). Read-only and fail-open: a missing
+    # or unreadable store must never break builtin/external recall.
+    try:
+        digests = continuity_store().search_digests(query, limit=5)
+    except Exception:
+        digests = []
+    if digests:
+        out["continuity"] = digests
     external = bool(name) and name.lower() not in {"builtin", "default", "none", "built-in", "native"}
     if external:
         hits = core._memcore_search(query) if name.lower() == "memcore" else None
@@ -330,7 +339,7 @@ def recall_memory(query: str) -> dict[str, Any]:
         if "memcore" not in out:
             out["provider"] = name
             out["note"] = f"No matching notes found in local or {name} memory."
-    elif not out["builtin"]:
+    elif not out["builtin"] and "continuity" not in out:
         out["note"] = "No matching memories."
     return out
 
