@@ -212,18 +212,7 @@ function harkTaskQueue(call) {
   }
 
   const rows = []
-  const jobs = call.jobs || []
   const activities = call.activity || []
-
-  jobs.forEach(job => {
-    rows.push({
-      id: `job:${job.id}`,
-      ts: job.startedAt,
-      title: job.request || 'Hermes task',
-      detail: job.status === 'working' && job.lastTool ? `Using ${job.lastTool}` : job.result || '',
-      status: job.status === 'working' ? 'working' : job.status === 'failed' ? 'failed' : 'done'
-    })
-  })
 
   activities.forEach(item => rows.push({
     id: `activity:${item.id}`,
@@ -240,7 +229,7 @@ function harkTaskQueue(call) {
     status: 'queued'
   }))
 
-  const sorted = rows.sort((a, b) => Number(b.ts || b.startedAt || 0) - Number(a.ts || a.startedAt || 0))
+  const sorted = rows.sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0))
   const retained = { working: 0, failed: 0, done: 0 }
 
   return sorted.filter(row => {
@@ -270,18 +259,11 @@ function harkPhaseLabel(call) {
       if (call.muted) {
         return call.pausedUntil ? 'Paused' : 'Muted'
       }
-      const running = (call.jobs || []).filter(j => j.status === 'working').length
-      if (running > 1) {
-        return `${running} jobs running`
-      }
       if (call.modelSpeaking) {
         return 'Speaking'
       }
-      if (call.delegation && call.delegation.approval) {
-        return `${call.agentName} needs you`
-      }
-      if (call.delegation && call.delegation.status === 'working') {
-        return `${call.agentName} is working`
+      if (call.editApproval) {
+        return `${call.agentName || 'Hark'} needs you`
       }
       return call.userSpeaking ? 'Hearing you' : 'Listening'
     }
@@ -319,7 +301,7 @@ function harkSample(kind, n) {
 }
 
 // The call's visual, drawn with one fixed set of dots that are never added or removed. They form a
-// sphere that follows both voices. While Hermes works the sphere opens into a ring of six circles
+// sphere that follows both voices. While a tool runs the sphere opens into a ring of six circles
 // around a still disc of dots. Six shapes spin through that disc, swelling the dots they pass over,
 // and every few seconds swap places through the middle. One group of dots, the messenger, draws
 // each tool's symbol: on the next tool it breathes in and flies to the centre as a ball, where it

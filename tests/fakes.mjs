@@ -70,6 +70,6 @@ export function loadEngine() {
   const source = readdirSync(dir).filter(f => f.endsWith('.js')).sort()
     .map(f => readFileSync(join(dir, f), 'utf8')).join('')
 
-  return new Function(`${source}\nreturn { createGeminiLiveEngine, harkCreateOrb, harkNoticeShown, harkSample, harkSymbolFor, harkCondense, harkPlain, harkPromisedAction, harkPhaseLabel, harkTaskQueue, harkSettingsModel, harkWriteError }`)()
+  return new Function(`${source}\nreturn { createGeminiLiveEngine, harkCreateOrb, harkNoticeShown, harkSample, harkSymbolFor, harkPlain, harkPromisedAction, harkPhaseLabel, harkTaskQueue, harkSettingsModel, harkWriteError }`)()
 }
 

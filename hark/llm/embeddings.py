@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional, Sequence
 from hark.llm.pool import POOL, KeyPool, embed_text
 
 def _default_vector_db_path() -> Path:
-    from hark_paths import resolve_user_paths
+    from hark.core.paths import resolve_user_paths
     return resolve_user_paths().root / "vectors.sqlite"
 
 

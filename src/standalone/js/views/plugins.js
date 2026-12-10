@@ -368,7 +368,7 @@ export function createPluginsView(ctx) {
     const command = (el.mcpCmd.value || '').trim()
     const argsRaw = (el.mcpArgs.value || '').trim()
     const envRaw = el.mcpEnv ? (el.mcpEnv.value || '').trim() : ''
-    // A url instead of a command adds a remote streamable-HTTP server (Hermes-style).
+    // A url instead of a command adds a remote streamable-HTTP server.
     const remoteUrl = /^https?:\/\//i.test(command)
     if (!name || !command) return toast('Server name and a command or url are required')
     const args = !remoteUrl && argsRaw ? splitQuotedArgs(argsRaw) : []

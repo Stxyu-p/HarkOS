@@ -69,7 +69,7 @@ def test_log_keeps_a_reason_code_but_never_the_text(home):
 def test_status_without_key(home):
     body = _client().get("/api/plugins/hark/status").json()
     assert body["configured"] is False and body["model"] == "gemini-4-live"
-    assert {p["id"] for p in body["personas"]} >= {"hermes", "concise"}
+    assert {p["id"] for p in body["personas"]} >= {"concise"}
 
 
 def test_session_without_key_is_412(home):
@@ -106,11 +106,11 @@ def test_every_event_lands_in_a_json_line(home):
     import json
 
     c = _client()
-    c.post("/api/plugins/hark/log", json={"event": "tool.end", "tool": "ask_hermes",
+    c.post("/api/plugins/hark/log", json={"event": "tool.end", "tool": "mission",
                                           "status": "ok", "ms": 1234, "job": "d3"})
     path = home.path / "hark" / "events.jsonl"
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert rows[-1]["event"] == "tool.end" and rows[-1]["tool"] == "ask_hermes"
+    assert rows[-1]["event"] == "tool.end" and rows[-1]["tool"] == "mission"
     assert rows[-1]["ms"] == 1234 and rows[-1]["job"] == "d3" and rows[-1]["status"] == "ok"
 
     c.post("/api/plugins/hark/log", json={"event": "turn.end", "ms": 2600,
@@ -134,7 +134,7 @@ def test_a_persona_can_be_added_and_removed_from_the_screen(home):
     r = c.post("/api/plugins/hark/persona", json={"name": "Pilot", "style": "Short, dry, no filler."})
     assert r.status_code == 200 and "pilot" in r.json()["settings"]["custom_personas"]
     assert {p["id"] for p in c.get("/api/plugins/hark/status").json()["personas"]} >= {"pilot", "mika"}
-    assert c.post("/api/plugins/hark/persona", json={"name": "hermes", "style": "x"}).status_code == 400
+    assert c.post("/api/plugins/hark/persona", json={"name": "concise", "style": "x"}).status_code == 400
     assert c.delete("/api/plugins/hark/persona/pilot").status_code == 200
     assert "pilot" not in c.get("/api/plugins/hark/status").json()["settings"]["custom_personas"]
 
@@ -154,10 +154,10 @@ def test_memory_inventory_is_read_only_and_reports_ownership(home):
     payload = response.json()
     assert payload["schema_version"] == 1
     stores = {item["id"]: item for item in payload["stores"]}
-    assert stores["hermes-native"]["owner"] == "Hermes profile"
+    assert stores["native-files"]["owner"] == "HARK profile"
     assert stores["hark-continuity"]["owner"] == "HARK profile"
     assert stores["hark-events"]["hark_capabilities"]["delete"] is True
-    assert stores["hermes-conversations"]["hark_capabilities"]["delete"] is False
+    assert "hermes-native" not in stores and "hermes-conversations" not in stores
     assert "do not expose this text" not in response.text
 
 def test_log_never_persists_tool_arguments_or_logs_values(home, caplog):

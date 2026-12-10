@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Score a real voice call from the log, because the live model cannot be tested over text.
 
-Every tool the voice chooses is written to the profile's event log by the plugin backend:
+Every tool the voice chooses is written to the HARK event log by the backend:
 
-    {"ts": "...", "event": "tool.start", "tool": "recall_memory", "args": "{...}", "job": "d1"}
-    {"ts": "...", "event": "job.end", "job": "d1", "status": "complete", "ms": 4210}
+    {"ts": "...", "event": "tool.start", "tool": "recall_memory", "args": "{...}"}
+    {"ts": "...", "event": "tool.end", "tool": "recall_memory", "status": "ok", "ms": 4210}
 
 The human line ``hark: tool call <name> {...}`` is still read as a fallback.
 
@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -31,7 +32,12 @@ LINE = re.compile(r"^(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[^\n]*?"
 
 
 def _home() -> Path:
-    return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    override = os.environ.get("HARK_HOME", "").strip()
+    if override:
+        return Path(override)
+    sys.path.insert(0, str(ROOT))
+    from hark_paths import resolve_user_paths
+    return resolve_user_paths().root
 
 
 def calls(events: Path, log: Path, since: str) -> list[dict]:
@@ -116,15 +122,12 @@ def summarize(rows: list[dict], since: str = "", until: str = "") -> dict:
     nums = lambda items, key: [v for v in (r.get(key) for r in items) if isinstance(v, (int, float))]
 
     turns, starts, ends = pick("turn.end"), pick("tool.start"), pick("tool.end")
-    jobs_in, jobs_out = pick("job.start"), pick("job.end")
     turn_ms, first_ms = nums(turns, "ms"), nums(turns, "first_audio_ms")
     tool_ms = nums(ends, "ms")
     failed = [r for r in ends if str(r.get("status") or "ok") != "ok"]
     by_name: dict[str, int] = {}
     for r in starts:
         by_name[str(r.get("tool", "?"))] = by_name.get(str(r.get("tool", "?")), 0) + 1
-    job_ids = [str(r.get("job", "")) for r in jobs_out]
-    started_ids = [str(r.get("job", "")) for r in jobs_in]
 
     return {
         "window": {"since": since or (str(rows[0].get("ts", "")) if rows else ""),
@@ -137,10 +140,6 @@ def summarize(rows: list[dict], since: str = "", until: str = "") -> dict:
                   "errors_by_tool": dict(sorted(Counter(str(r.get("tool", "?")) for r in failed).items())),
                   "median_ms": _pct(tool_ms, 0.5), "p90_ms": _pct(tool_ms, 0.9), "by_name": by_name},
         "postconditions": _postconditions(ends),
-        "jobs": {"started": len(jobs_in), "ended": len(jobs_out),
-                 "duplicate_end": len(job_ids) - len(set(job_ids)),
-                 "started_without_end": len(set(started_ids) - set(job_ids)),
-                 "failed": sum(1 for r in jobs_out if str(r.get("status")) not in ("ok", "done", "complete"))},
     }
 
 
@@ -174,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
 
     found = calls(Path(args.events), Path(args.log), args.since)
     if not found:
-        print(f"no tool calls after {args.since} — was the call on a profile whose log this is?")
+        print(f"no tool calls after {args.since} — check the events path points at the HARK log ({args.events})")
         return 1
     for i, c in enumerate(found, 1):
         print(f"{i:2}. {c['ts']}  {c['name']:<20} {c['args']}")

@@ -262,7 +262,7 @@ export function bootApp(deps = {}) {
       state.status = await api.status()
     } catch (err) {
       el.topbarMeta.textContent = 'Offline'
-      studio.el.error.textContent = err.message || 'Could not reach hark server'
+      studio.el.error.textContent = err.message || 'Could not reach HarkOS server'
       studio.el.error.classList.remove('hidden')
       return
     }
@@ -323,7 +323,7 @@ export function bootApp(deps = {}) {
     setFavicon(stateKey)
     el.railDot.className = 'status-dot' + (stateKey !== 'idle' ? ` status-dot--${stateKey === 'dictate' ? 'live' : stateKey === 'tier4' ? 'muted' : stateKey}` : '')
     const phaseText = window.harkPhaseLabel ? window.harkPhaseLabel(snap) : (snap.phase || 'Ready')
-    document.title = t4 ? 'hark · Tier 4 Approval' : live ? (snap.muted ? 'hark · Muted' : 'hark · Live') : active ? `hark · ${phaseText}` : 'hark · Voice Secretary'
+    document.title = t4 ? 'HarkOS · Tier 4 Approval' : live ? (snap.muted ? 'HarkOS · Muted' : 'HarkOS · Live') : active ? `HarkOS · ${phaseText}` : 'HarkOS · Voice Secretary'
 
     const modelId = snap.model || (state.status && state.status.settings && state.status.settings.model) || 'gemini-4-live'
     const voiceId = snap.voice || (state.status && state.status.settings && state.status.settings.voice) || 'Aoede'
@@ -334,7 +334,7 @@ export function bootApp(deps = {}) {
     el.topbarCallBtn.classList.toggle('btn--live', active)
     el.topbarCallBtn.textContent = active ? t('btn_end_call') : t('btn_start_call')
 
-    const badgeCount = (state.approvals || []).length + (state.missions || []).filter(m => !['done', 'failed', 'cancelled'].includes(m.state)).length + (snap.jobs || []).length
+    const badgeCount = (state.approvals || []).length + (state.missions || []).filter(m => !['done', 'failed', 'cancelled'].includes(m.state)).length
     el.activityBadge.textContent = String(badgeCount)
     el.activityBadge.classList.toggle('hidden', badgeCount === 0)
     if (approvalPill) approvalPill.render(snap)

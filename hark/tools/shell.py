@@ -233,7 +233,7 @@ def win_run(
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
     stdout, trunc_out = _cap_text(out_raw or "", cap)
     stderr, trunc_err = _cap_text(err_raw or "", cap)
-    return {
+    result: dict[str, Any] = {
         "ok": proc.returncode == 0,
         "returncode": proc.returncode,
         "stdout": stdout,
@@ -245,3 +245,14 @@ def win_run(
         "command": cmd,
         "cwd": run_cwd or os.getcwd(),
     }
+    if proc.returncode != 0:
+        # Callers/incidents read `error` first; without it a failed command
+        # collapses to the opaque "tool returned ok=False" and the actual
+        # stderr/message is lost from Evolution history.
+        detail = (stderr or stdout or "").strip().splitlines()
+        tail = detail[-1].strip() if detail else ""
+        result["error"] = (
+            f"Command failed with exit code {proc.returncode}: {tail}"
+            if tail else f"Command failed with exit code {proc.returncode}."
+        )
+    return result

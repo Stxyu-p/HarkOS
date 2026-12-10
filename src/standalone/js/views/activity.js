@@ -21,11 +21,12 @@ export function createActivityView(ctx) {
   }
 
   async function refresh() {
+    let evoErr = null
     try {
       const [appr, miss, evo] = await Promise.all([
         api.approvals().catch(() => null),
         api.missions().catch(() => null),
-        api.evolution().catch(() => null)
+        api.evolution().catch(err => { evoErr = err; return null })
       ])
       if (appr) state.approvals = normalizeApprovals(appr)
       if (miss) state.missions = Array.isArray(miss) ? miss : (miss.missions || [])
@@ -36,7 +37,8 @@ export function createActivityView(ctx) {
           dictionary: evo.dictionary || {}
         }
       }
-    } catch {}
+    } catch (err) { evoErr = evoErr || err }
+    state._evoError = evoErr ? String(evoErr.message || evoErr) : null
     render()
   }
 
@@ -132,14 +134,6 @@ export function createActivityView(ctx) {
     for (const act of (snap.activity || []).slice().reverse()) {
       rows.push({ title: act.label || act.name || 'Tool', detail: act.detail || act.name || '', status: act.status || 'done', time: formatTime(act.ts) })
     }
-    for (const job of (snap.jobs || []).slice().reverse()) {
-      rows.push({
-        title: `Background · ${job.lastTool || 'task'}`,
-        detail: job.request || job.partial || job.result || '',
-        status: job.status === 'running' ? 'working' : job.status === 'error' ? 'error' : 'done',
-        time: formatTime(job.finishedAt || job.startedAt)
-      })
-    }
     const continuity = (state.status && state.status.continuity) || []
     for (const c of (Array.isArray(continuity) ? continuity : []).slice(0, 5)) {
       rows.push({ title: c.title || 'Call Continuity Digest', detail: c.summary || c.digest || '', status: 'done', time: formatTime(c.ts) || 'digest' })
@@ -165,9 +159,15 @@ export function createActivityView(ctx) {
   }
 
   function renderEvolution() {
-    const evo = state.evolution || { incidents: [], ledger: [] }
+    const evo = state.evolution || { incidents: [], ledger: [], lessons: [] }
+    const promotedFps = new Set((evo.lessons || []).map(l => l.fingerprint).filter(Boolean))
+    if (state._evoError) {
+      el.incidentsList.innerHTML = '<div class="empty-state empty-state--compact">Could not load evolution data. ' + esc(state._evoError) + ' — incidents/ledger below may be stale or empty. Press Refresh to retry.</div>'
+    } else {
     el.incidentsList.innerHTML = (evo.incidents || []).length
-      ? evo.incidents.map(inc => (
+      ? evo.incidents.map(inc => {
+          const canPromote = (inc.count || 1) >= 2 && inc.fingerprint && !promotedFps.has(inc.fingerprint)
+          return (
           `<div class="timeline-row">` +
           `  <span class="badge badge--error mono">×${esc(inc.count || 1)}</span>` +
           `  <div class="timeline-row__body">` +
@@ -175,9 +175,11 @@ export function createActivityView(ctx) {
           `    <span class="timeline-row__detail">${esc(inc.error || '')}</span>` +
           `  </div>` +
           `  <span class="mono muted-ts">${esc(formatTime(inc.ts))}</span>` +
+          (canPromote ? `  <button type="button" class="btn btn--sm btn--ghost" data-evo-promote="${esc(inc.fingerprint)}">Promote to lesson</button>` : '') +
           `</div>`
-        )).join('')
+        )}).join('')
       : '<div class="empty-state empty-state--compact">Zero recorded incidents. Smooth sailing.</div>'
+    }
 
     el.ledgerList.innerHTML = (evo.ledger || []).length
       ? evo.ledger.map(entry => {
@@ -273,6 +275,12 @@ export function createActivityView(ctx) {
     }
   })
   el.evolutionPane.addEventListener('click', async e => {
+    const pm = e.target.closest('[data-evo-promote]')
+    if (pm) {
+      try { await api.evolutionPromote(pm.dataset.evoPromote); toast('Incident promoted to lesson'); await refresh() }
+      catch (err) { toast(err.message || 'Promote failed') }
+      return
+    }
     const rb = e.target.closest('[data-evo-rollback]')
     if (!rb) return
     try { await api.evolutionRollback(rb.dataset.evoRollback); toast('Evolution entry rolled back'); await refresh() }

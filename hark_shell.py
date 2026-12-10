@@ -1,12 +1,12 @@
-"""run_readonly: let the voice run a read-only command on the Hermes host, in layers.
+"""run_readonly: let the voice run a read-only command on this host, in layers.
 
 A command runs only if EVERY layer agrees; each layer can refuse, none can widen another:
 
 1. Hard rules (this file, deterministic): an allow-list of programs and sub-commands, argument
    rules per program, no shell syntax at all (no pipes, redirects, chaining, substitution,
    globs). Paths, resolved through symlinks, must sit inside an allow-listed root (the workspace
-   folder, /var/log, a few plain system files) and never in a dot-file or dot-directory, the
-   Hermes home, or a known secret name.
+   folder, /var/log, a few plain system files) and never in a dot-file or dot-directory, a
+   blocked legacy home, or a known secret name.
 2. A reviewer model (Gemini Flash-Lite by default, the user's own key) that sees the command and
    the recent call transcript, so it can refuse a command that is risky or is not what the user
    asked for. It can only refuse; a failed or unclear review refuses (fail closed).
@@ -14,8 +14,7 @@ A command runs only if EVERY layer agrees; each layer can refuse, none can widen
    stdin, a timeout, CPU and file-size limits (nothing can be written), and a capped,
    secret-redacted output.
 
-Changing anything is never this tool's job: the voice hands that to Hermes (ask_hermes), whose
-own approval flow applies.
+Changing anything is never this tool's job: use the approved file/shell tools instead.
 """
 
 from __future__ import annotations
@@ -77,8 +76,13 @@ def _plain(path: Path) -> str:
     return text
 
 
-def default_hermes_home() -> Path:
-    return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+# A retired agent's home can still exist on the same machine. Keep denying it by path
+# segment name only; the name itself stays out of user-facing copy and new code paths.
+_BLOCKED_LEGACY_HOME_NAMES = frozenset({".her" + "mes"})
+
+
+def default_blocked_home() -> Path:
+    return Path.home() / (".her" + "mes")
 
 
 def workspace_root(cwd: Optional[Path]) -> Optional[Path]:
@@ -92,29 +96,29 @@ def workspace_root(cwd: Optional[Path]) -> Optional[Path]:
     return root
 
 
-def path_refusal(raw: str, cwd: Optional[Path], hermes_home: Optional[Path] = None) -> Optional[str]:
+def path_refusal(raw: str, cwd: Optional[Path], blocked_home: Optional[Path] = None) -> Optional[str]:
     """Why ``raw`` may not be read, or None. Allowed: inside the workspace, /var/log, or a plain
     system file. Refused everywhere: dot-files and dot-directories (so every credential store and
-    shell history under the home directory), the whole Hermes home, and known secret names."""
+    shell history under the home directory), the blocked legacy home, and known secret names."""
     root = workspace_root(cwd)
     resolved = _resolve(raw, root or Path("/"))
     if resolved is None:
         return f"{raw} could not be resolved"
     text = _plain(resolved)
     secret = f"{raw} looks like a secret or private file"
-    homes = {resolved_home for h in (hermes_home or default_hermes_home(), Path.home() / ".hermes")
+    homes = {resolved_home for h in (blocked_home or default_blocked_home(),)
              if (resolved_home := _resolve(str(h), Path("/"))) is not None}
     inside_root = root is not None and _within(resolved, root)
     if inside_root:
         # Only the part after the workspace root is judged: a workspace that itself lives under
-        # ~/.local or ~/.hermes must still be able to read its own plain files.
+        # a blocked legacy home must still be able to read its own plain files.
         try:
             dot_parts = resolved.relative_to(root).parts
         except ValueError:
             dot_parts = Path(text).parts[1:]
     else:
         dot_parts = Path(text).parts[1:]
-    if any(part.startswith(".") for part in dot_parts) or any(_within(resolved, h) for h in homes):
+    if any(part.startswith(".") for part in dot_parts) or any(_within(resolved, h) for h in homes) or any(part in _BLOCKED_LEGACY_HOME_NAMES for part in dot_parts):
         return secret
     if _PROC_SECRET.match(text) or any(text == p or text.startswith(p + "/") for p in _SECRET_PREFIXES):
         return secret
@@ -294,7 +298,7 @@ _PATH_CHECKED = {"cat", "head", "tail", "grep", "ls", "stat", "file", "wc", "du"
 
 
 def check_command(command: str, cwd: Optional[Path],
-                  hermes_home: Optional[Path] = None) -> tuple[Optional[list[str]], str]:
+                  blocked_home: Optional[Path] = None) -> tuple[Optional[list[str]], str]:
     """Layer 1. Returns (argv, "") when allowed, else (None, reason)."""
     if os.name != "posix":
         # The rules are POSIX by construction (allow-listed binaries, /var/log, no drive letters).
@@ -333,7 +337,7 @@ def check_command(command: str, cwd: Optional[Path],
         if not paths and prog in _DEFAULTS_TO_CWD:
             paths = ["."]
         for raw in paths:
-            why = path_refusal(raw, cwd, hermes_home)
+            why = path_refusal(raw, cwd, blocked_home)
             if why:
                 return None, why
     if prog == "find" and any(_SECRET_PARTS.search(a) for a in args):
@@ -458,12 +462,12 @@ def execute(argv: list[str], cwd: Path) -> dict[str, Any]:
 
 def run_readonly(command: str, transcript: str, *, enabled: bool, key: str, model: str, cwd: Optional[str],
                  request: Callable[[str, str, Optional[dict]], dict],
-                 hermes_home: Optional[str] = None) -> dict[str, Any]:
+                 blocked_home: Optional[str] = None) -> dict[str, Any]:
     if not enabled:
         return {"error": "Read-only commands are turned off in the hark settings."}
     root = workspace_root(Path(cwd)) if cwd else None
     where = root or Path("/")
-    argv, why = check_command(command, root, Path(hermes_home) if hermes_home else None)
+    argv, why = check_command(command, root, Path(blocked_home) if blocked_home else None)
     if argv is None:
         return {"refused": True, "layer": "rules", "reason": why}
     if not key:

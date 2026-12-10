@@ -68,7 +68,7 @@ def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch):
 
     client = TestClient(mod.create_app(), client=("127.0.0.1", 50030))
     r_index = client.get("/")
-    assert r_index.status_code == 200 and "hark · Voice Secretary" in r_index.text
+    assert r_index.status_code == 200 and "HarkOS · Voice Secretary" in r_index.text
     assert "/app.css" in r_index.text and "/app.js" in r_index.text
     assert "app-shell" in r_index.text and "cmdkBackdrop" in r_index.text and "view-tools" in r_index.text
 

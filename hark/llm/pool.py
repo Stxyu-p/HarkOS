@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from hark_paths import default_api_keys_path
+from hark.core.paths import default_api_keys_path
 
 logger = logging.getLogger(__name__)
 

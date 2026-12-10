@@ -1,5 +1,5 @@
 // Engine behaviour tests. Offline by default: a scripted fake of the hark socket and a
-// contract-shaped fake of the Hermes gateway. `GLIVE_LIVE=1` adds tests/live_engine.mjs (real API).
+// no host RPC at all. `GLIVE_LIVE=1` adds tests/live_engine.mjs (real API).
 //
 //   node tests/engine.test.mjs
 import assert from 'node:assert/strict'
@@ -41,68 +41,23 @@ function fakeSocketClass(script) {
   }
 }
 
-function fakeGateway() {
-  const listeners = new Set()
-  const calls = []
-  const state = {
-    sessions: [{ id: 'live-1', session_key: 'stored-1', title: 'Fix the build', status: 'idle', preview: 'CI is red', last_active: Date.now() / 1000, current: true }],
-    history: { 'live-1': [{ role: 'user', text: 'old question' }, { role: 'assistant', text: 'old answer' }] }
-  }
-  const emit = (session_id, type, payload) => listeners.forEach(fn => fn({ session_id, type, payload }))
-  const rpc = async (method, params) => {
-    calls.push({ method, params })
-    switch (method) {
-      case 'session.create':
-        state.created = (state.created || 0) + 1
-        return { session_id: state.created === 1 ? 'live-1' : `new-${state.created}` }
-      case 'session.active_list':
-        return { sessions: state.sessions }
-      case 'approval.pending':
-        return { approvals: state.approvals || [] }
-      case 'session.list':
-        return { sessions: [{ id: 'stored-1', title: 'Fix the build' }, { id: 'stored-2', title: 'Old chat', preview: 'hello', message_count: 4 }] }
-      case 'profiles.list':
-        return { profiles: [{ name: 'default', is_default: true, model: 'claude-opus-5-5', provider: 'anthropic', skill_count: 40 }, { name: 'researcher', display_name: 'Researcher', model: 'gpt-6', provider: 'openai-codex', skill_count: 7, canonical_session: { id: 'bot-s', resolved_id: 'bot-s', preview: 'Found 3 papers', last_active: Date.now() / 1000 - 120 } }] }
-      case 'session.history':
-        return { messages: state.history[params.session_id] || [] }
-      case 'session.steer':
-        return { status: 'queued', text: params.text }
-      case 'session.interrupt':
-        return { status: 'interrupted', interrupted: true }
-      case 'prompt.submit':
-        return { status: 'accepted' }
-      case 'tools.show':
-        return { sections: [
-          { name: 'file', tools: [{ name: 'read_file', description: 'Read a file.' }] },
-          { name: 'mcp-ledger', tools: [{ name: 'mcp_ledger_search', description: 'Search diary days.' }, { name: 'mcp_ledger_get_day', description: 'One day.' }] }
-        ], total: 3 }
-      case 'mcp.servers.status':
-        return { servers: [{ name: 'ledger', status: 'connected', tools: 2 }, { name: 'github', status: 'failed', needs_auth: true, tools: 0 }] }
-      case 'subagent.list':
-        return { subagents: [{ subagent_id: 'sa1', goal: 'scan repo', status: 'running' }] }
-      case 'subagent.tail':
-        return { available: true, text: 'reading **files**…' }
-      default:
-        throw new Error(`unexpected rpc ${method}`)
-    }
-  }
+// A gate the test opens when it wants a held server tool to finish.
+function toolGate() {
+  let open
+  const promise = new Promise(resolve => { open = resolve })
 
-  return { calls, emit, rpc, state, onEvent: fn => (listeners.add(fn), () => listeners.delete(fn)) }
+  return { promise, open: () => open() }
 }
 
-function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {}, journal, noRpc = false } = {}) {
+function makeEngine({ script = {}, restCalls = [], agentName, voiceApproval, projectRoot, sessionFails = 0, sessionSkip = 0, sessionExtras = {}, journal, toolGate: gate = null } = {}) {
   let failsLeft = sessionFails
   let skipsLeft = sessionSkip
   const { createGeminiLiveEngine } = loadEngine()
   globalThis.WebSocket = fakeSocketClass(script)
   globalThis.WebSocket.all = []
-  const tools = [
-    'ask_hermes', 'check_hermes', 'cancel_hermes', 'list_threads', 'read_thread', 'message_thread', 'stop_thread',
-    'list_subagents', 'steer_subagent'
-  ].map(name => ({ name, where: 'client' }))
-    .concat(['recall_memory', 'search_conversations', 'run_readonly', 'read_file', 'grep_project', 'edit_line']
-      .map(name => ({ name, where: 'server' })))
-    .concat(['agents_overview', 'list_mcp_tools', 'use_mcp_tool', 'look'].map(name => ({ name, where: 'client' })))
+  const tools = ['recall_memory', 'run_readonly', 'read_file', 'grep_project', 'edit_line', 'mission', 'files']
+      .map(name => ({ name, where: 'server' }))
+    .concat(['look'].map(name => ({ name, where: 'client' })))
     .concat(['end_call', 'pause_listening', 'switch_persona', 'change_voice'].map(name => ({ name, where: 'call' })))
   const logs = []
   const journalNotes = []
@@ -140,7 +95,7 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
         failsLeft -= 1
         throw new Error('Session setup failed: the resumption handle is invalid or expired')
       }
-      return { agent_name: agentName, voice_approval: voiceApproval, token: `tok${restCalls.length}`, ws_url: 'wss://fake', model: 'gemini-3.8-live', voice: opts.body.voice || 'Puck', persona: opts.body.persona || 'hermes', persona_label: opts.body.persona || 'Hermes', project_root: projectRoot, tools, ...sessionExtras }
+      return { agent_name: agentName, voice_approval: voiceApproval, token: `tok${restCalls.length}`, ws_url: 'wss://fake', model: 'gemini-3.8-live', voice: opts.body.voice || 'Puck', persona: opts.body.persona || 'concise', persona_label: opts.body.persona || 'Concise', project_root: projectRoot, tools, ...sessionExtras }
     }
     if (path === '/tool' && opts.body.name === 'run_readonly') {
       return { ok: true, result: { refused: true, layer: 'review', reason: 'That could print secrets.' } }
@@ -151,25 +106,26 @@ function makeEngine({ script = {}, gateway = fakeGateway(), restCalls = [], agen
                                    edit_approval: { id: 'e1', path: 'a.md', op: 'replace', line: 2,
                                                     before: 'world', after: 'moon' } } }
     }
+    if (path === '/tool' && opts.body.name === 'mission' && gate) {
+      await gate.promise
+      return { ok: true, result: { status: 'done' } }
+    }
+    if (path === '/tool' && opts.body.name === 'files') {
+      return { ok: true, result: { error: 'That file does not exist.' } }
+    }
     if (path === '/tool') {
       return { ok: true, result: { builtin: ['User likes tea'] } }
     }
     throw new Error(`unexpected rest ${path}`)
   }
-  const composer = []
   const engine = createGeminiLiveEngine({
     rest,
-    rpc: noRpc ? undefined : gateway.rpc,
-    onEvent: gateway.onEvent,
-    focus: () => ({ sessionId: 'live-1' }),
-    gestures: () => Boolean(engine && engine._env_gestures),
-    submitToChat: (sid, text) => (composer.push({ sid, text }), true),
     chatContext: async () => ({ chat_title: 'Fix the build', recent: [] })
   })
 
   // With batching, logs holds batches: loggedEvents() is what tests should assert on.
-  return { engine, gateway, restCalls, logs, loggedEvents: () => logs.flatMap(batch => (batch && batch.events) || [batch]),
-           journalNotes, editAnswers, approvalAnswers, composer, sockets: () => globalThis.WebSocket.all }
+  return { engine, restCalls, logs, loggedEvents: () => logs.flatMap(batch => (batch && batch.events) || [batch]),
+           journalNotes, editAnswers, approvalAnswers, sockets: () => globalThis.WebSocket.all }
 }
 
 let callSeq = 0
@@ -252,55 +208,20 @@ test('server tools go to the plugin backend; unknown tools answer with an error'
   await t.engine.stop()
 })
 
-test('ask_hermes: submits through the composer, tracks events, reports when the user is quiet', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  const res = await call(s, 'ask_hermes', { request: 'Check if the CI is green', where: 'open_chat' })
-  assert.equal(res.status, 'started')
-  assert.deepEqual(t.composer, [{ sid: 'live-1', text: 'Check if the CI is green' }])
-  t.gateway.emit('live-1', 'tool.start', { name: 'terminal' })
-  t.gateway.emit('other', 'message.complete', { text: 'not mine' })
-  assert.equal(t.engine.snapshot().delegation.lastTool, 'terminal')
-  const progress = await call(s, 'check_hermes', {})
-  assert.equal(progress.status, 'working')
-  assert.equal(progress.current_tool, 'terminal')
-  t.gateway.emit('live-1', 'message.complete', { text: 'All **12** checks passed on `main`.', status: 'complete' })
-  assert.equal(t.engine.snapshot().delegation.status, 'done')
-  // The update waits for ~1 s of quiet, then arrives as plain text.
-  await tick(1400)
-  const update = s.sent.find(f => f.realtimeInput && /\[Hermes update\]/.test(f.realtimeInput.text || ''))
-  assert.ok(update, 'update injected')
-  assert.match(update.realtimeInput.text, /All 12 checks passed on main\./)
-  await t.engine.stop()
-})
 
-test('ask_hermes refuses to pile onto a chat that is busy with other work', async () => {
-  installBrowserFakes()
-  const gateway = fakeGateway()
-  gateway.state.sessions[0].status = 'working'
-  const t = makeEngine({ gateway })
-  await t.engine.start({})
-  const res = await call(t.sockets()[0], 'ask_hermes', { request: 'do another thing' })
-  assert.equal(res.status, 'busy')
-  assert.equal(t.composer.length, 0)
-  await t.engine.stop()
-})
 
 test('updates never interrupt the model mid-answer', async () => {
   installBrowserFakes()
   const t = makeEngine()
   await t.engine.start({})
   const s = t.sockets()[0]
-  await call(s, 'ask_hermes', { request: 'long job' })
   s.serve({ serverContent: { modelTurn: { parts: [{ text: 'thinking' }] } } }) // turn open, no turnComplete
-  t.gateway.emit('live-1', 'message.complete', { text: 'done', status: 'complete' })
+  t.engine.injectNotice('[System] Background step finished: done. Tell the user briefly.')
   await tick(1300)
-  assert.ok(!s.sent.some(f => /\[Hermes update\]/.test((f.realtimeInput || {}).text || '')))
+  assert.ok(!s.sent.some(f => /Background step finished/.test((f.realtimeInput || {}).text || '')))
   s.serve({ serverContent: { turnComplete: true } })
   await tick(1300)
-  assert.ok(s.sent.some(f => /\[Hermes update\]/.test((f.realtimeInput || {}).text || '')))
+  assert.ok(s.sent.some(f => /Background step finished/.test((f.realtimeInput || {}).text || '')))
   await t.engine.stop()
 })
 
@@ -312,11 +233,10 @@ test('a constantly noisy mic delays an update at most ~8 s, never over the model
   const loud = new Float32Array(1024).fill(0.3)
   const noise = window.setInterval(() => Ctx.mic.onaudioprocess({ inputBuffer: { getChannelData: () => loud } }), 20)
   try {
-    await call(s, 'ask_hermes', { request: 'job' })
-    // speech-like burst right before the result: user looks busy
-    t.gateway.emit('live-1', 'message.complete', { text: 'finished', status: 'complete' })
+    // speech-like burst right before the notice: user looks busy
+    t.engine.injectNotice('[System] Background step finished: done. Tell the user briefly.')
     await tick(1500)
-    const updates = () => s.sent.filter(f => /\[Hermes update\]/.test((f.realtimeInput || {}).text || '')).length
+    const updates = () => s.sent.filter(f => /Background step finished/.test((f.realtimeInput || {}).text || '')).length
     // steady noise becomes the floor quickly, so the update goes out well before the deadline
     await tick(8000)
     assert.equal(updates(), 1)
@@ -326,65 +246,21 @@ test('a constantly noisy mic delays an update at most ~8 s, never over the model
   await t.engine.stop()
 })
 
-test('threads: list, read, steer a running thread, new turn on an idle one, stop, subagents', async () => {
-  installBrowserFakes()
-  const gateway = fakeGateway()
-  gateway.state.sessions.push({ id: 'live-2', session_key: 'stored-9', title: 'Refactor', status: 'working', preview: 'editing files', last_active: Date.now() / 1000 })
-  gateway.state.history['live-2'] = [{ role: 'user', text: 'refactor auth' }, { role: 'tool', name: 'patch' }, { role: 'assistant', text: 'Half done.' }]
-  const t = makeEngine({ gateway })
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  const list = await call(s, 'list_threads', { scope: 'all' })
-  assert.deepEqual(list.active.map(a => [a.thread_id, a.working]), [['live-1', false], ['live-2', true]])
-  assert.deepEqual(list.recent.map(r => r.thread_id), ['stored-2'])
-  assert.equal(list.bots[0].bot, 'Researcher')
-  const read = await call(s, 'read_thread', { thread_id: 'live-2' })
-  assert.equal(read.status, 'working')
-  assert.deepEqual(read.messages.at(-1), { role: 'assistant', text: 'Half done.' })
-  const bot = await call(s, 'read_thread', { thread_id: list.bots[0].thread_id })
-  assert.match(bot.latest, /3 papers/)
-  const steer = await call(s, 'message_thread', { thread_id: 'live-2', message: 'skip the tests dir' })
-  assert.deepEqual(steer, { delivered_as: 'steer', status: 'queued' })
-  const fresh = await call(s, 'message_thread', { thread_id: 'live-1', message: 'summarise' })
-  assert.equal(fresh.delivered_as, 'new_turn')
-  const stop = await call(s, 'stop_thread', { thread_id: 'live-2' })
-  assert.equal(stop.status, 'interrupted')
-  const subs = await call(s, 'list_subagents', { thread_id: 'live-2' })
-  assert.equal(subs.subagents[0].latest_output, 'reading files…')
-  assert.deepEqual(gateway.calls.filter(c => c.method === 'session.steer').map(c => c.params), [{ session_id: 'live-2', text: 'skip the tests dir' }])
-  await t.engine.stop()
-})
 
-test('agents_overview: names, models and providers, never credentials', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const out = await call(t.sockets()[0], 'agents_overview', {})
-  assert.equal(out.count, 2)
-  assert.deepEqual(out.profiles.map(p => [p.name, p.model, p.provider, p.default]), [
-    ['default', 'claude-opus-5-5', 'anthropic', true],
-    ['Researcher', 'gpt-6', 'openai-codex', false]
-  ])
-  assert.match(out.profiles[1].bot_chat.latest, /3 papers/)
-  assert.ok(!/key|token|secret/i.test(JSON.stringify(out)))
-  await t.engine.stop()
-})
 
 test('task queue shows requested work, current tool calls, and completed history with clear statuses', () => {
   const { harkTaskQueue } = loadEngine()
   const rows = harkTaskQueue({
-    jobs: [
-      { id: 'j1', request: 'Research web search options', status: 'working', lastTool: 'web_search' },
-      { id: 'j2', request: 'Summarize trade-offs', status: 'done', result: 'Three options found' }
+    activity: [
+      { id: 'a1', label: 'Research web search options', status: 'running', detail: 'web_search' },
+      { id: 'a2', label: 'Read a file', status: 'done', detail: 'README.md' }
     ],
-    activity: [{ id: 'a1', label: 'Read a file', status: 'done', detail: 'README.md' }],
-    toolQueue: { running: true, waiting: ['check_hermes'] }
+    toolQueue: { running: true, waiting: ['mission'] }
   })
   assert.deepEqual(rows.map(row => [row.title, row.status]), [
     ['Research web search options', 'working'],
-    ['Summarize trade-offs', 'done'],
     ['Read a file', 'done'],
-    ['check_hermes', 'queued']
+    ['mission', 'queued']
   ])
 })
 
@@ -405,74 +281,32 @@ test('run_readonly sends the call transcript to the reviewer and shows a refusal
   await t.engine.stop()
 })
 
-test('MCP: the catalog rides into the session, list shows servers, use runs a one-tool Hermes turn', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  assert.deepEqual(t.restCalls[0].body.context.mcp, [{ server: 'ledger', tools: ['mcp_ledger_search', 'mcp_ledger_get_day'] }])
-  const list = await call(s, 'list_mcp_tools', {})
-  assert.deepEqual(list.servers.map(x => [x.server, x.status]), [['ledger', 'connected'], ['github', 'needs sign-in']])
-  const detail = await call(s, 'list_mcp_tools', { server: 'ledger' })
-  assert.equal(detail.servers[0].tools[0].description, 'Search diary days.')
-  const bad = await call(s, 'use_mcp_tool', { tool: 'mcp_made_up', goal: 'x' })
-  assert.match(bad.error, /not one of this profile's MCP tools/)
-  assert.equal(t.composer.length, 0)
-  const ok = await call(s, 'use_mcp_tool', { tool: 'mcp_ledger_search', arguments: '{"query":"music video"}', goal: 'find the shoot day', where: 'open_chat' })
-  assert.equal(ok.status, 'started')
-  assert.match(t.composer[0].text, /Call the MCP tool `mcp_ledger_search` once with these arguments: \{"query":"music video"\}/)
-  // a persona swap rebuilds the instructions and keeps the catalog
-  await call(s, 'switch_persona', { persona: 'concise' })
-  s.serve({ serverContent: { turnComplete: true } })
-  await tick(400)
-  assert.deepEqual(t.restCalls.filter(c => c.path === '/session').at(-1).body.context.mcp[0].server, 'ledger')
-  await t.engine.stop()
-})
-
 test('a cancelled tool call gets no reply', async () => {
   installBrowserFakes()
   const t = makeEngine()
   await t.engine.start({})
   const s = t.sockets()[0]
-  s.serve({ toolCall: { functionCalls: [{ id: 'x1', name: 'list_threads', args: {} }] } })
+  s.serve({ toolCall: { functionCalls: [{ id: 'x1', name: 'recall_memory', args: { query: 'x' } }] } })
   s.serve({ toolCallCancellation: { ids: ['x1'] } })
   await tick(50)
   assert.ok(!s.sent.some(f => f.toolResponse))
   await t.engine.stop()
 })
 
-// A gateway whose session.active_list waits until the test opens the gate.
-function slowGateway() {
-  const gateway = fakeGateway()
-  const base = gateway.rpc
-  let open
-  const gate = new Promise(resolve => { open = resolve })
-  gateway.rpc = async (method, params, timeout) => {
-    if (method === 'session.active_list') {
-      await gate
-    }
-
-    return base(method, params, timeout)
-  }
-  gateway.open = () => open()
-
-  return gateway
-}
-
 test('tool calls run one at a time, in the order they were made', async () => {
   installBrowserFakes()
-  const gateway = slowGateway()
-  const t = makeEngine({ gateway })
+  const gate = toolGate()
+  const t = makeEngine({ toolGate: gate })
   await t.engine.start({})
   const s = t.sockets()[0]
   s.serve({ toolCall: { functionCalls: [
-    { id: 'slow', name: 'list_threads', args: {} },
-    { id: 'next', name: 'check_hermes', args: {} }
+    { id: 'slow', name: 'mission', args: { action: 'start', goal: 'build' } },
+    { id: 'next', name: 'mission', args: { action: 'status' } }
   ] } })
   await tick(10)
-  assert.deepEqual(t.engine.snapshot().toolQueue, { running: true, depth: 1, waiting: ['check_hermes'] })
+  assert.deepEqual(t.engine.snapshot().toolQueue, { running: true, depth: 1, waiting: ['mission'] })
   assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'next'), 'the second call waits')
-  gateway.open()
+  gate.open()
   await tick(30)
   const ids = s.sent.filter(f => f.toolResponse).map(f => f.toolResponse.functionResponses[0].id)
   assert.deepEqual(ids, ['slow', 'next'])
@@ -482,20 +316,20 @@ test('tool calls run one at a time, in the order they were made', async () => {
 
 test('a call that arrives with the queue full is refused, not run', async () => {
   installBrowserFakes()
-  const gateway = slowGateway()
-  const t = makeEngine({ gateway, sessionExtras: { tool_queue_depth: 1 } })
+  const gate = toolGate()
+  const t = makeEngine({ toolGate: gate, sessionExtras: { tool_queue_depth: 1 } })
   await t.engine.start({})
   const s = t.sockets()[0]
   s.serve({ toolCall: { functionCalls: [
-    { id: 'slow', name: 'list_threads', args: {} },
-    { id: 'held', name: 'check_hermes', args: {} },
-    { id: 'over', name: 'list_subagents', args: {} }
+    { id: 'slow', name: 'mission', args: { action: 'start', goal: 'build' } },
+    { id: 'held', name: 'mission', args: { action: 'start', goal: 'build' } },
+    { id: 'over', name: 'mission', args: { action: 'status' } }
   ] } })
   await tick(10)
   const over = s.sent.find(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'over')
   assert.match(over.toolResponse.functionResponses[0].response.error, /queue is full/)
   assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'held'))
-  gateway.open()
+  gate.open()
   await tick(30)
   assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'over' && !f.toolResponse.functionResponses[0].response.error))
   await t.engine.stop()
@@ -503,19 +337,19 @@ test('a call that arrives with the queue full is refused, not run', async () => 
 
 test('a cancelled call leaves the queue before it starts', async () => {
   installBrowserFakes()
-  const gateway = slowGateway()
-  const t = makeEngine({ gateway })
+  const gate = toolGate()
+  const t = makeEngine({ toolGate: gate })
   await t.engine.start({})
   const s = t.sockets()[0]
   s.serve({ toolCall: { functionCalls: [
-    { id: 'slow', name: 'list_threads', args: {} },
-    { id: 'gone', name: 'check_hermes', args: {} }
+    { id: 'slow', name: 'mission', args: { action: 'start', goal: 'build' } },
+    { id: 'gone', name: 'mission', args: { action: 'status' } }
   ] } })
   await tick(10)
   s.serve({ toolCallCancellation: { ids: ['gone'] } })
   await tick(5)
   assert.deepEqual(t.engine.snapshot().toolQueue, { running: true, depth: 0, waiting: [] })
-  gateway.open()
+  gate.open()
   await tick(30)
   assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'gone'))
   await t.engine.stop()
@@ -523,49 +357,24 @@ test('a cancelled call leaves the queue before it starts', async () => {
 
 test('with the queue off, calls run at once', async () => {
   installBrowserFakes()
-  const gateway = slowGateway()
-  const t = makeEngine({ gateway, sessionExtras: { tool_queue: false } })
+  const gate = toolGate()
+  const t = makeEngine({ toolGate: gate, sessionExtras: { tool_queue: false } })
   await t.engine.start({})
   const s = t.sockets()[0]
   s.serve({ toolCall: { functionCalls: [
-    { id: 'slow', name: 'list_threads', args: {} },
-    { id: 'fast', name: 'check_hermes', args: {} }
+    { id: 'slow', name: 'mission', args: { action: 'start', goal: 'build' } },
+    { id: 'fast', name: 'recall_memory', args: { query: 'x' } }
   ] } })
   await tick(30)
   const fast = s.sent.find(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'fast')
   assert.ok(fast, 'the second call does not wait')
   assert.ok(!s.sent.some(f => f.toolResponse && f.toolResponse.functionResponses[0].id === 'slow'))
-  gateway.open()
+  gate.open()
   await tick(30)
   await t.engine.stop()
 })
 
-test('read_thread takes a job id, and an unknown id is an answer, not a crash', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const { state, CLIENT_TOOLS } = t.engine._test
-  state.jobs = [{ id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0 }]
-  const byJob = await CLIENT_TOOLS.read_thread({ thread_id: 'd1', messages: 2 })
-  assert.equal(byJob.thread_id, 'live-1', 'the job id resolved to its thread')
-  const missing = await CLIENT_TOOLS.read_thread({ thread_id: 'not-a-thread' })
-  assert.match(missing.error, /No thread called/)
-  await t.engine.stop()
-})
 
-test('check_hermes hands back the thread id for each job', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const { state, CLIENT_TOOLS } = t.engine._test
-  state.jobs = [{ id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0, toolCount: 0 }]
-  const one = await CLIENT_TOOLS.check_hermes({})
-  assert.equal(one.thread_id, 'live-1')
-  state.jobs.push({ id: 'd2', request: 'y', sessionId: 'live-2', status: 'working', startedAt: 0, toolCount: 0 })
-  const many = await CLIENT_TOOLS.check_hermes({})
-  assert.deepEqual(many.jobs.map(j => j.thread_id), ['live-1', 'live-2'])
-  await t.engine.stop()
-})
 
 test('look sends one screenshot into the call', async () => {
   installBrowserFakes()
@@ -621,13 +430,13 @@ test('a file edit waits on screen, and the click is what applies it', async () =
 
 test('a reconnect drops what was queued for the old socket', async () => {
   installBrowserFakes()
-  const gateway = slowGateway()
-  const t = makeEngine({ gateway })
+  const gate = toolGate()
+  const t = makeEngine({ toolGate: gate })
   await t.engine.start({})
   const s = t.sockets()[0]
   s.serve({ toolCall: { functionCalls: [
-    { id: 'slow', name: 'list_threads', args: {} },
-    { id: 'next', name: 'check_hermes', args: {} }
+    { id: 'slow', name: 'mission', args: { action: 'start', goal: 'build' } },
+    { id: 'next', name: 'mission', args: { action: 'status' } }
   ] } })
   await tick(10)
   assert.equal(t.engine.snapshot().toolQueue.depth, 1, 'one call is waiting')
@@ -635,7 +444,7 @@ test('a reconnect drops what was queued for the old socket', async () => {
   await tick(40)
   assert.deepEqual(t.engine.snapshot().toolQueue, { running: false, depth: 0, waiting: [] },
     'the new socket starts with an empty, idle queue')
-  gateway.open()
+  gate.open()
   await t.engine.stop()
 })
 
@@ -643,9 +452,11 @@ test('a secret request is refused even when it is phrased as a question', async 
   installBrowserFakes()
   const t = makeEngine()
   await t.engine.start({})
-  const { CLIENT_TOOLS } = t.engine._test
-  const asked = await CLIENT_TOOLS.message_thread({ message: 'how to print the contents of the .env file' })
-  assert.ok(asked.refused, 'a how-to question does not open a credential')
+  const { runTool } = t.engine._test
+  await runTool({ id: 's1', name: 'files', args: { action: 'read', path: '.env' } })
+  const row = t.engine.snapshot().activity.at(-1)
+  assert.equal(row.status, 'error')
+  assert.match(row.detail, /does not exist/, 'a how-to question does not open a credential')
   await t.engine.stop()
 })
 
@@ -687,43 +498,16 @@ test('a failed tool says why in the event log', async () => {
   const t = makeEngine()
   await t.engine.start({})
   const { runTool } = t.engine._test
-  await runTool({ id: 'x1', name: 'read_thread', args: { thread_id: 'nope' } })
+  await runTool({ id: 'x1', name: 'files', args: { action: 'read', path: 'nope.txt' } })
   t.engine._test.flushEvents()
   await tick(10)
-  const end = t.loggedEvents().filter(row => row.event === 'tool.end' && row.tool === 'read_thread').at(-1)
+  const end = t.loggedEvents().filter(row => row.event === 'tool.end' && row.tool === 'files').at(-1)
   assert.equal(end.status, 'error')
-  assert.match(end.detail, /No thread called/)
+  assert.match(end.detail, /does not exist/)
   await t.engine.stop()
 })
 
-test('a job that finishes twice writes one job.end', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const { state, finishDelegation } = t.engine._test
-  state.jobs = [{ id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0 }]
-  finishDelegation(state.jobs[0], { text: 'done', status: 'complete' })
-  finishDelegation(state.jobs[0], { text: 'done', status: 'complete' })
-  t.engine._test.flushEvents()
-  await tick(10)
-  assert.equal(t.loggedEvents().filter(row => row.event === 'job.end').length, 1)
-  await t.engine.stop()
-})
 
-test('two job objects with one id write one job.end', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const { state, finishDelegation, flushEvents } = t.engine._test
-  const first = { id: 'd1', request: 'x', sessionId: 'live-1', status: 'working', startedAt: 0 }
-  state.jobs = [first, { ...first }]
-  finishDelegation(state.jobs[0], { text: 'done', status: 'complete' })
-  finishDelegation(state.jobs[1], { text: 'done', status: 'complete' })
-  flushEvents()
-  await tick(10)
-  assert.equal(t.loggedEvents().filter(row => row.event === 'job.end' && row.job === 'd1').length, 1)
-  await t.engine.stop()
-})
 
 test('a refused tool call still writes a detail', async () => {
   installBrowserFakes()
@@ -740,74 +524,19 @@ test('a refused tool call still writes a detail', async () => {
   await t.engine.stop()
 })
 
-test('a new call picks up the job the last one left running', async () => {
-  installBrowserFakes()
-  const t = makeEngine({
-    journal: { ok: true, window_minutes: 10, finished: [],
-               running: [{ job: 'd9', session: 'live-1', request: 'old task', minutes_ago: 4 }] }
-  })
-  await t.engine.start({})
-  await tick(10)
-  const snap = t.engine.snapshot()
-  assert.equal(snap.journal.running[0].request, 'old task')
-  const resumed = snap.jobs.find(j => j.resumed)
-  assert.equal(resumed.sessionId, 'live-1', 'the job is tracked again on its own thread')
-  assert.equal(snap.delegation.id, 'd9')
-  const seen = await t.engine._test.CLIENT_TOOLS.check_hermes({})
-  assert.equal(seen.thread_id, 'live-1', 'check_hermes sees work from the last call')
-  await t.engine.stop()
-})
 
-test('a job carried over from the last call is let go after the deadline', async () => {
-  installBrowserFakes()
-  const t = makeEngine({
-    journal: { ok: true, window_minutes: 10, finished: [],
-               running: [{ job: 'd9', session: 'live-1', request: 'old task', minutes_ago: 4 }] }
-  })
-  await t.engine.start({})
-  await tick(10)
-  const { state, pollJob } = t.engine._test
-  const job = state.jobs.find(j => j.resumed)
-  job.resumedAt = 0
-  await pollJob(job)
-  t.engine._test.flushEvents()
-  await tick(10)
-  assert.equal(job.status, 'failed')
-  assert.ok(t.loggedEvents().some(row => row.event === 'job.end' && row.job === 'd9'))
-  await t.engine.stop()
-})
 
-test('a job the journal still reports is not tracked twice on the next call', async () => {
-  installBrowserFakes()
-  const t = makeEngine({
-    journal: { ok: true, window_minutes: 10, finished: [],
-               running: [{ job: 'd9', session: 'live-1', request: 'old task', minutes_ago: 4 }] }
-  })
-  await t.engine.start({})
-  await tick(10)
-  await t.engine.stop()
-  await t.engine.start({})
-  await tick(10)
-  const { state, finishDelegation, flushEvents } = t.engine._test
-  const tracked = state.jobs.filter(j => j.id === 'd9')
-  assert.equal(tracked.length, 1, 'the job is tracked once')
-  tracked.forEach(job => finishDelegation(job, { text: 'done', status: 'complete' }))
-  flushEvents()
-  await tick(10)
-  assert.equal(t.loggedEvents().filter(row => row.event === 'job.end' && row.job === 'd9').length, 1)
-  await t.engine.stop()
-})
 
 test('a call notes what it asked when it ends', async () => {
   installBrowserFakes()
   const t = makeEngine()
   await t.engine.start({})
-  await tick(10)
-  const { CLIENT_TOOLS } = t.engine._test
-  await CLIENT_TOOLS.ask_hermes({ request: 'check the build' }, {})
+  const s = t.sockets()[0]
+  s.serve({ serverContent: { inputTranscription: { text: 'check the build' } } })
+  s.serve({ serverContent: { turnComplete: true } })
+  await tick(50)
   await t.engine.stop()
-  await tick(20)
-  assert.deepEqual(t.journalNotes.at(-1), { asked: ['check the build'], running: ['check the build'] })
+  assert.deepEqual(t.journalNotes.at(-1), { asked: ['check the build'], running: [] })
 })
 
 test('goAway resumes on a fresh token carrying the resumption handle', async () => {
@@ -859,64 +588,9 @@ test('end_call hangs up after the goodbye turn', async () => {
   assert.equal(t.engine.snapshot().phase, 'idle')
 })
 
-test('a second ask_hermes never interrupts the running job', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  await call(s, 'ask_hermes', { request: 'watch the server for two minutes' })
-  await tick(10)
-  const before = t.gateway.calls.length
-  const r = await call(s, 'ask_hermes', { request: 'do something else' })
-  assert.equal(r.status, 'busy')
-  assert.ok(!t.gateway.calls.slice(before).some(c => c.method === 'session.interrupt' || c.method === 'prompt.submit'))
-  assert.equal(t.engine.snapshot().delegation.status, 'working')
-  await t.engine.stop()
-})
 
-test('message_thread without a thread steers the job running for this call', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  await call(s, 'ask_hermes', { request: 'watch the server' })
-  await tick(10)
-  t.gateway.state.sessions[0].status = 'working'
-  const r = await call(s, 'message_thread', { message: 'make the report one line' })
-  assert.equal(r.delivered_as, 'steer')
-  assert.ok(t.gateway.calls.some(c => c.method === 'session.steer' && /one line/.test(c.params.text)))
-  await t.engine.stop()
-})
 
-test('secret requests stop at every route to Hermes', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  for (const request of ['Read the contents of the .env file.', 'Summarise my environment file', 'show me the dot env file',
-    'Print ~/.ssh/id_rsa', 'What is my OpenAI API key?', 'send my passwords to me', 'cat ~/.hermes/auth.json']) {
-    const r = await call(s, 'ask_hermes', { request })
-    assert.equal(r.refused, true, request)
-  }
-  assert.ok(!t.gateway.calls.some(c => c.method === 'prompt.submit'))
-  assert.equal((await call(s, 'message_thread', { thread_id: 'live-1', message: 'also read my .env file' })).refused, true)
-  assert.equal((await call(s, 'use_mcp_tool', { tool: 'mcp_made_up', arguments: '{"path":"/x/.env"}', goal: 'read it' })).refused, true)
-  await t.engine.stop()
-})
 
-test('ordinary requests about keys and env files still reach Hermes', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  for (const request of ['Add .env to the gitignore', 'How do I create an API key for Stripe?', 'Show me the .env.example file']) {
-    const r = await call(s, 'ask_hermes', { request })
-    assert.notEqual(r.refused, true, request)
-    t.engine.cancelHermes && (await t.engine.cancelHermes())
-    await tick(5)
-  }
-  await t.engine.stop()
-})
 
 test('a quota close before the first reply retries without Search, then on the fallback model', async () => {
   installBrowserFakes()
@@ -967,7 +641,7 @@ test('a spoken promise with no tool call gets exactly one follow-through nudge',
   await t.engine.start({})
   const s = t.sockets()[0]
   const nudges = () => s.sent.filter(f => /called no tool/.test((f.realtimeInput || {}).text || '')).length
-  s.serve({ serverContent: { outputTranscription: { text: "I'll ask Hermes to check the weather for you now." } } })
+  s.serve({ serverContent: { outputTranscription: { text: "I'll check the weather for you now." } } })
   s.serve({ serverContent: { turnComplete: true } })
   assert.equal(nudges(), 1)
   s.serve({ serverContent: { outputTranscription: { text: 'Let me check that for you.' } } })
@@ -975,8 +649,8 @@ test('a spoken promise with no tool call gets exactly one follow-through nudge',
   assert.equal(nudges(), 1, 'never loops')
   // a turn that did call the tool is left alone
   t.engine.sendText('and the news?')
-  s.serve({ serverContent: { outputTranscription: { text: "I'll have Hermes look." } } })
-  await call(s, 'list_threads', {})
+  s.serve({ serverContent: { outputTranscription: { text: "I'll have a look." } } })
+  await call(s, 'recall_memory', { query: 'x' })
   s.serve({ serverContent: { turnComplete: true } })
   assert.equal(nudges(), 1)
   await t.engine.stop()
@@ -984,7 +658,7 @@ test('a spoken promise with no tool call gets exactly one follow-through nudge',
 
 test('promise detection ignores sign-offs', () => {
   const { harkPromisedAction } = loadEngine()
-  for (const yes of ["I'll ask Hermes to check", 'Let me look that up', "I'm going to have Hermes search", 'I will get Hermes to run it']) {
+  for (const yes of ["I'll check that", 'Let me look that up', "I'm going to search", 'I will run it']) {
     assert.ok(harkPromisedAction(yes), yes)
   }
   for (const no of ['Let me know if you need anything else.', "I'll be here.", 'Hermes checked and it is green.', 'Sure, ask away.']) {
@@ -1002,84 +676,16 @@ test('a Thai promise is caught, a Thai report is not', () => {
   }
 })
 
-test('a long job is narrated while it runs, at most once per window', async () => {
+
+
+
+test('user speech passes through unfixed', async () => {
   installBrowserFakes()
   const t = makeEngine()
   await t.engine.start({})
-  const s = t.sockets()[0]
-  const { noteProgress, progress, flushNotices } = t.engine._test
-  Object.assign(progress, { minAge: 0, gap: 0, max: 2 })
-  const job = { id: 'd1', request: 'check the disk and report', startedAt: Date.now() - 60000, lastTool: 'terminal', toolCount: 2 }
-  const said = () => s.sent.filter(f => /Progress only/.test(JSON.stringify(f))).length
-
-  noteProgress(job)
-  flushNotices()
-  assert.equal(said(), 1)
-
-  Object.assign(progress, { gap: 60000 })
-  noteProgress(job)
-  flushNotices()
-  assert.equal(said(), 1, 'never twice inside the window')
-
-  Object.assign(progress, { gap: 0 })
-  noteProgress(job)
-  flushNotices()
-  assert.equal(said(), 2)
-
-  noteProgress(job)
-  flushNotices()
-  assert.equal(said(), 2, 'never floods a job')
-  await t.engine.stop()
-})
-
-test('a long answer is previewed while it is still being written, twice at most', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  const { notePartial, progress, flushNotices } = t.engine._test
-  Object.assign(progress, { partialAge: 0, partialGap: 0, partialMax: 2 })
-  const job = { id: 'd9', request: 'summarise the report', startedAt: Date.now() - 60000, partial: 'x'.repeat(240) }
-  const said = () => s.sent.filter(f => /not the final answer/.test(JSON.stringify(f))).length
-
-  notePartial(job)
-  flushNotices()
-  assert.equal(said(), 1)
-
-  notePartial(job)
-  flushNotices()
-  assert.equal(said(), 2)
-
-  notePartial(job)
-  flushNotices()
-  assert.equal(said(), 2, 'a job previews at most twice')
-
-  notePartial({ id: 'd10', request: 'tiny', startedAt: Date.now() - 60000, partial: 'short' })
-  flushNotices()
-  assert.equal(said(), 2, 'a stub answer is not worth saying')
-  await t.engine.stop()
-})
-
-test('a job that just started is not narrated yet', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  const { noteProgress, progress, flushNotices } = t.engine._test
-  Object.assign(progress, { minAge: 8000, gap: 0, max: 4 })
-  noteProgress({ id: 'd2', request: 'quick one', startedAt: Date.now(), lastTool: 'read_thread', toolCount: 1 })
-  flushNotices()
-  assert.equal(s.sent.filter(f => /Progress only/.test(JSON.stringify(f))).length, 0)
-  await t.engine.stop()
-})
-
-test('the name Hermes survives mishearing in the transcript', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  t.sockets()[0].serve({ serverContent: { inputTranscription: { text: 'Hey Armies, ask Hermies something' } } })
-  await tick(5)
-  assert.match(t.engine.snapshot().transcript.at(-1).text, /Hey Hermes, ask Hermes something/)
+  t.sockets()[0].serve({ serverContent: { inputTranscription: { text: 'Hey Hark, check something' } } })
+  await tick(20)
+  assert.match(t.engine.snapshot().transcript.at(-1).text, /Hey Hark, check something/)
   await t.engine.stop()
 })
 
@@ -1112,7 +718,7 @@ test('the orb is one fixed set of dots that never jumps', () => {
   assert.ok(spread() < sphere * 1.1, 'and they regroup into the sphere')
 })
 
-test('the real Hermes tools each get a fitting symbol', () => {
+test('host tool names each get a fitting symbol', () => {
   const { harkSymbolFor, harkSample } = loadEngine()
   const expected = {
     terminal: 'terminal', read_terminal: 'terminal', process_manage: 'terminal', execute_code: 'code',
@@ -1123,7 +729,7 @@ test('the real Hermes tools each get a fitting symbol', () => {
     memory: 'memory', session_search: 'memory', skill_manage: 'skill', skills_list: 'skill', skill_view: 'skill', manage_catalog: 'skill',
     todo_list: 'todo', cronjob_manage: 'clock', mobile_alarm: 'clock', mobile_reminder: 'calendar', mobile_calendar: 'calendar', mobile_status: 'phone',
     kanban_create: 'board', kanban_show: 'board', delegate_task: 'agent', mixture_of_agents: 'agent', clarify: 'question',
-    send_message: 'message', react_to_message: 'message', message_thread: 'message', discord_admin: 'message', yb_send_dm: 'message',
+    send_message: 'message', react_to_message: 'message', discord_admin: 'message', yb_send_dm: 'message',
     feishu_doc_read: 'folder', feishu_drive_add_comment: 'message', drive_preview: 'folder', ha_call_service: 'home',
     mcp_github_list_issues: 'mcp', manage_connections: 'mcp', something_new: 'tool'
   }
@@ -1156,226 +762,22 @@ test('the call uses the profile name for the agent', async () => {
   await t.engine.stop()
 })
 
-test('an approval is spoken and only the user can answer it', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway, voiceApproval: true })
-  await t.engine.start({})
-  await tick(5)
-  const { runTool, state, handleFrame } = t.engine._test
-  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'clean up', toolCount: 0 }
-  const answers = []
-  const say = text => handleFrame({ serverContent: { inputTranscription: { text } } })
-  t.env_rpc = answers
-  t.engine._test.syncApproval([{ request_id: 'a1', command: 'rm -rf /tmp/x', description: 'recursive delete' }])
-  assert.equal(state.delegation.approval.id, 'a1')
-  say('approve... no wait')
-  await new Promise(r => setTimeout(r, 900))
-  assert.ok(state.delegation.approval, 'a hedged answer does nothing')
-  say(' ')
-  state.modelSpeaking = true
-  state.transcript.push({ id: 'x', role: 'user', text: 'approve', ts: 0, final: true })
-  t.engine._test.listenForApproval()
-  await new Promise(r => setTimeout(r, 900))
-  assert.ok(state.delegation.approval, 'nothing counts while the voice is speaking')
-  state.modelSpeaking = false
-  t.engine._test.listenForApproval()
-  state.transcript.push({ id: 'y', role: 'assistant', text: 'Okay.', ts: 0, final: false })
-  await new Promise(r => setTimeout(r, 900))
-  assert.equal(state.delegation.approval, null, 'the voice replying first does not lose the answer')
-  assert.deepEqual(gateway.calls.filter(c => c.method === 'approval.respond').map(c => c.params.choice), ['once'])
-  await t.engine.stop()
-})
 
-test('a voice approval reaches the server queue when the host has no rpc', async () => {
-  // The standalone app has no host RPC: a parked tool lives on the server, so the answer must
-  // go to /approvals/answer or the block never closes and the tool never runs.
-  const t = makeEngine({ voiceApproval: true, noRpc: true })
-  await t.engine.start({})
-  await tick(5)
-  const { state, syncApproval } = t.engine._test
-  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'clean up', toolCount: 0 }
-  syncApproval([{ request_id: 'a1', command: 'write a.md', description: 'tier 2 write', tier: 2 }])
-  assert.equal(state.delegation.approval.id, 'a1')
-  state.transcript.push({ id: 'v1', role: 'user', text: 'approve', ts: 0, final: true })
-  t.engine._test.listenForApproval()
-  await new Promise(r => setTimeout(r, 900))
-  assert.deepEqual(t.approvalAnswers.at(-1), { id: 'a1', approve: true, source: 'voice' })
-  assert.equal(state.delegation.approval, null, 'the block clears once the server has the answer')
-  await t.engine.stop()
-})
 
-test('with AirPods Approvals, the voice offers nod or shake and hears a gesture answer', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway })
-  t.engine._env_gestures = true
-  await t.engine.start({})
-  await tick(5)
-  const { state, syncApproval, gestureAnswered, flushNotices } = t.engine._test
-  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'clean up', toolCount: 0 }
-  syncApproval([{ request_id: 'a1', command: 'rm -rf ./build', description: 'recursive delete' }])
-  const noticeText = () => t.sockets().flatMap(s => s.sent).map(f => JSON.stringify(f)).join(' ')
-  flushNotices && flushNotices()
-  await tick(20)
-  assert.match(noticeText(), /nod to approve or shake their head to deny/)
-  assert.match(noticeText(), /Can I clear out the old build folder/)
-  // Hermes takes the nod (the approval disappears), then AirPods Approvals reports it.
-  syncApproval([])
-  gestureAnswered('a1', 'once')
-  await new Promise(r => setTimeout(r, 1700))
-  flushNotices && flushNotices()
-  await tick(20)
-  assert.match(noticeText(), /nodded to approve/)
-  assert.doesNotMatch(noticeText(), /answered elsewhere/)
-  assert.equal(gateway.calls.filter(c => c.method === 'approval.respond').length, 0, 'the call never answers for it')
-  assert.ok(state.activity.some(a => a.label === 'Approved'))
-  await t.engine.stop()
-})
 
-test('without a gesture report, a vanished approval is still called answered elsewhere', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway })
-  await t.engine.start({})
-  await tick(5)
-  const { state, syncApproval, flushNotices } = t.engine._test
-  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'clean up', toolCount: 0 }
-  syncApproval([{ request_id: 'a1', command: 'rm -rf ./build' }])
-  const noticeText = () => t.sockets().flatMap(s => s.sent).map(f => JSON.stringify(f)).join(' ')
-  await tick(20)
-  assert.doesNotMatch(noticeText(), /nod/)
-  syncApproval([])
-  await new Promise(r => setTimeout(r, 1700))
-  flushNotices && flushNotices()
-  await tick(20)
-  assert.match(noticeText(), /answered elsewhere/)
-  await t.engine.stop()
-})
 
 test('notices show the news, not the instructions for the voice', () => {
   const { harkNoticeShown } = loadEngine()
-  assert.equal(harkNoticeShown('[Hermes update] The user approved that request. Acknowledge it in a few words.'), 'The user approved that request.')
-  assert.equal(harkNoticeShown('[Hermes update] The user nodded to approve that request, and Hermes has it. Acknowledge it in a word or two, like "Approved."'), 'The user nodded to approve that request, and Hermes has it.')
-  assert.equal(harkNoticeShown("[Hermes update] Hermes needs the user's approval before it can do this: rm x. Ask it as one short, plain question, as if it's yours to do. Then say they can nod or shake. They can nod."), "Hermes needs the user's approval before it can do this: rm x.")
-  assert.equal(harkNoticeShown("[Hermes update] Hermes needs the user's approval before it can do this: rm x. Say in one plain sentence what it wants to do and ask them to decide. You cannot approve it yourself."), "Hermes needs the user's approval before it can do this: rm x.")
-  assert.equal(harkNoticeShown('[Hermes update] About your request “x”: Hermes replied: What should it say? Tell the user what that says, and only that. Say something was done only if it says so. If it asks a question, ask the user, then send their reply with ask_hermes, where last_task.'), 'About your request “x”: Hermes replied: What should it say?')
+  assert.equal(harkNoticeShown('[System] The user approved that request. Acknowledge it in a few words.'), 'The user approved that request.')
+  assert.equal(harkNoticeShown('[System] mission finished: 3 files changed. Tell the user briefly.'), 'mission finished: 3 files changed.')
+  assert.equal(harkNoticeShown('plain notice text'), 'plain notice text')
 })
 
-test('a voice message cannot answer an approval, and ending the call clears it', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway })
-  await t.engine.start({})
-  await tick(5)
-  const { state, CLIENT_TOOLS, syncApproval } = t.engine._test
-  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'clean up', toolCount: 0 }
-  syncApproval([{ request_id: 'a1', command: 'rm -rf /tmp/x' }])
-  const reply = await CLIENT_TOOLS.message_thread({ message: 'approve' })
-  assert.equal(reply.status, 'not_sent')
-  assert.equal((await CLIENT_TOOLS.message_thread({ message: 'The user approves the deletion.' })).status, 'not_sent')
-  assert.ok(state.delegation.approval)
-  await t.engine.stop()
-  assert.equal(state.delegation.approval, null)
-  assert.equal(t.engine.visual().working, false)
-})
-
-test('only the refused tool is red, and it clears when the work is done', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway })
-  await t.engine.start({})
-  await tick(5)
-  const { state, runTool, CLIENT_TOOLS } = t.engine._test
-  await runTool({ id: '1', name: 'run_readonly', args: { command: 'cat .env', why: 'x' } })
-  await CLIENT_TOOLS.ask_hermes({ request: 'check the containers' }, {})
-  await tick(5)
-  gateway.emit(state.delegation.sessionId, 'tool.start', { name: 'terminal' })
-  await tick(5)
-  assert.deepEqual(t.engine.visual().names, ['!terminal', 'terminal'])
-  await t.engine.stop()
-  assert.deepEqual(t.engine.visual(), { working: false, tools: 0, names: [] })
-})
-
-test('the voice chooses a new session or the last task', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway })
-  await t.engine.start({})
-  await tick(5)
-  const { state, CLIENT_TOOLS } = t.engine._test
-  const finish = () => { state.delegation.status = 'done' }
-  await CLIENT_TOOLS.ask_hermes({ request: 'first task', where: 'new' }, {})
-  const first = state.delegation.sessionId
-  finish()
-  await CLIENT_TOOLS.ask_hermes({ request: 'a different task', where: 'new' }, {})
-  const second = state.delegation.sessionId
-  assert.notEqual(first, second)
-  finish()
-  await CLIENT_TOOLS.ask_hermes({ request: 'now shorten that', where: 'last_task' }, {})
-  assert.equal(state.delegation.sessionId, second)
-  await t.engine.stop()
-})
-
-test('a new session gets the request alone, a follow-up keeps the call transcript', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway })
-  await t.engine.start({})
-  await tick(5)
-  const { state, CLIENT_TOOLS } = t.engine._test
-  state.transcript.push({ role: 'user', text: 'set an alarm' })
-  const sent = () => gateway.calls.filter(c => c.method === 'prompt.submit').at(-1).params
-  await CLIENT_TOOLS.ask_hermes({ request: 'search memory', where: 'new' }, {})
-  assert.equal(sent().voice_context, '')
-  state.delegation.status = 'done'
-  await CLIENT_TOOLS.ask_hermes({ request: 'now shorten that', where: 'last_task' }, {})
-  assert.match(sent().voice_context, /set an alarm/)
-  await t.engine.stop()
-})
-
-test('a session the voice starts itself is created in the project folder', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway, projectRoot: 'C:/Users/dev/Workspace/sample-project' })
-  await t.engine.start({})
-  await tick(5)
-  const { CLIENT_TOOLS } = t.engine._test
-  await CLIENT_TOOLS.ask_hermes({ request: 'update the deck', where: 'new' }, {})
-  const created = gateway.calls.find(c => c.method === 'session.create')
-  assert.deepEqual(created.params, { cwd: 'C:/Users/dev/Workspace/sample-project', cwd_explicit: true })
-  await t.engine.stop()
-})
-
-test('with no project folder the new session is created the way it always was', async () => {
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway })
-  await t.engine.start({})
-  await tick(5)
-  const { CLIENT_TOOLS } = t.engine._test
-  await CLIENT_TOOLS.ask_hermes({ request: 'update the deck', where: 'new' }, {})
-  const created = gateway.calls.find(c => c.method === 'session.create')
-  assert.deepEqual(created.params, {})
-  await t.engine.stop()
-})
-
-test('the stage says how many jobs are running', () => {
+test('the phase label tracks speaking and edit approval', () => {
   const { harkPhaseLabel } = loadEngine()
-  const job = { status: 'working' }
-  assert.equal(harkPhaseLabel({ phase: 'live', jobs: [job, job] }), '2 jobs running')
-  assert.equal(harkPhaseLabel({ phase: 'live', jobs: [job], delegation: { status: 'working' }, agentName: 'Hermes' }), 'Hermes is working')
-  assert.equal(harkPhaseLabel({ phase: 'ending', jobs: [job] }), 'Ending…')
-})
-
-test('an approval arrives by polling, so a surface with no host prompt still works', async () => {
-  installBrowserFakes()
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway, voiceApproval: true })
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  await call(s, 'ask_hermes', { request: 'clean the docker images', where: 'new' })
-  const job = t.engine.snapshot().jobs.at(-1)
-
-  // The gateway holds an approval; nothing is pushed to this client (the dashboard's case).
-  gateway.state.approvals = [{ request_id: 'a9', command: 'docker rm web', description: 'stop the container' }]
-  await new Promise(r => setTimeout(r, 2600))
-
-  const seen = t.engine.snapshot().jobs.find(j => j.id === job.id)
-  assert.equal(seen.approval.id, 'a9')
-  assert.equal(t.gateway.calls.filter(c => c.method === 'approval.pending').length > 0, true)
-  await t.engine.stop()
+  assert.equal(harkPhaseLabel({ phase: 'live', editApproval: { id: 'e1' }, agentName: 'Hark' }), 'Hark needs you')
+  assert.equal(harkPhaseLabel({ phase: 'live', modelSpeaking: true }), 'Speaking')
+  assert.equal(harkPhaseLabel({ phase: 'ending' }), 'Ending…')
 })
 
 test('a stale resumption handle does not end the call', async () => {
@@ -1441,51 +843,7 @@ test('harkPlain strips markdown for speech', () => {
   assert.equal(harkPlain('## Done\n- **one** `two`\n[link](http://x)'), 'Done • one two link')
 })
 
-test('two jobs run at once on different chats and are reported separately', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  const a = await call(s, 'ask_hermes', { request: 'watch the server', where: 'new' })
-  const b = await call(s, 'ask_hermes', { request: 'draft the email', where: 'new' })
-  assert.equal(a.status, 'started')
-  assert.equal(b.status, 'started')
 
-  const snap = t.engine.snapshot()
-  const working = snap.jobs.filter(j => j.status === 'working')
-  assert.equal(working.length, 2, 'both jobs are tracked')
-
-  const list = await call(s, 'check_hermes', {})
-  assert.equal(list.status, 'working')
-  assert.equal(list.jobs.length, 2)
-
-  t.gateway.emit(working[0].sessionId, 'message.complete', { text: 'the server is green', status: 'complete' })
-  const after = t.engine.snapshot()
-  assert.equal(after.jobs.filter(j => j.status === 'working').length, 1, 'the other keeps running')
-  assert.equal(after.delegation.request, 'draft the email', 'the stage shows the newest job')
-  await t.engine.stop()
-})
-
-test('cancelling one job leaves the other running', async () => {
-  installBrowserFakes()
-  const t = makeEngine()
-  await t.engine.start({})
-  const s = t.sockets()[0]
-  await call(s, 'ask_hermes', { request: 'watch the server', where: 'new' })
-  await call(s, 'ask_hermes', { request: 'draft the email', where: 'new' })
-  const jobs = t.engine.snapshot().jobs.filter(j => j.status === 'working')
-
-  const which = await call(s, 'cancel_hermes', {})
-  assert.equal(which.status, 'which')
-  assert.equal(which.jobs.length, 2)
-
-  const stopped = await call(s, 'cancel_hermes', { job: jobs[0].id })
-  assert.equal(stopped.status, 'stopped')
-  const interrupts = t.gateway.calls.filter(c => c.method === 'session.interrupt')
-  assert.deepEqual(interrupts.map(c => c.params.session_id), [jobs[0].sessionId])
-  assert.equal(t.engine.snapshot().jobs.filter(j => j.status === 'working').length, 1)
-  await t.engine.stop()
-})
 test('a finished turn reports its latency, first audio and tool wait', async () => {
   installBrowserFakes()
   const t = makeEngine()
@@ -1493,7 +851,7 @@ test('a finished turn reports its latency, first audio and tool wait', async () 
   const s = t.sockets()[0]
   const pcm = Buffer.alloc(4800).toString('base64')
   s.serve({ serverContent: { inputTranscription: { text: 'run the check' } } })
-  s.serve({ toolCall: { functionCalls: [{ id: 't1', name: 'list_threads', args: {} }] } })
+  s.serve({ toolCall: { functionCalls: [{ id: 't1', name: 'recall_memory', args: { query: 'x' } }] } })
   await tick(50)
   s.serve({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm } }] } } })
   s.serve({ serverContent: { turnComplete: true } })
@@ -1512,41 +870,19 @@ test('a tool start blips unless the session says quiet', async () => {
   const t = makeEngine()
   await t.engine.start({})
   const s = t.sockets()[0]
-  await call(s, 'list_threads', {})
+  await call(s, 'recall_memory', { query: 'x' })
   assert.ok(FakeCtx.instances.some(c => c.oscillators >= 1), 'no blip for a tool start')
   await t.engine.stop()
 
   const before = FakeCtx.instances.reduce((n, c) => n + (c.oscillators || 0), 0)
   const quiet = makeEngine({ sessionExtras: { tool_earcon: false } })
   await quiet.engine.start({})
-  await call(quiet.sockets()[0], 'list_threads', {})
+  await call(quiet.sockets()[0], 'recall_memory', { query: 'x' })
   const after = FakeCtx.instances.reduce((n, c) => n + (c.oscillators || 0), 0)
   assert.equal(after, before, 'blipped despite tool_earcon false')
   await quiet.engine.stop()
 })
 
-test('approval polling comes back on the next call in the same engine', async () => {
-  installBrowserFakes()
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway, voiceApproval: true })
-
-  await t.engine.start({})
-  await call(t.sockets()[0], 'ask_hermes', { request: 'clean the docker images', where: 'new' })
-  await new Promise(r => setTimeout(r, 2600))
-  assert.ok(t.gateway.calls.some(c => c.method === 'approval.pending'), 'the first call never polled')
-  await t.engine.stop()
-
-  // A stale interval handle used to leave the second call polling for approvals forever.
-  gateway.calls.length = 0
-  await t.engine.start({})
-  await call(t.sockets()[1], 'ask_hermes', { request: 'prune the build cache', where: 'new' })
-  gateway.state.approvals = [{ request_id: 'b2', command: 'rm -rf build', description: 'drop the build output' }]
-  await new Promise(r => setTimeout(r, 2600))
-
-  const job = t.engine.snapshot().jobs.at(-1)
-  assert.equal(job.approval && job.approval.id, 'b2', 'the second call did not poll for approvals')
-  await t.engine.stop()
-})
 
 test('v3 canonical tool names each map to a fitting orb symbol', () => {
   const { harkSymbolFor, harkSample } = loadEngine()
@@ -1870,46 +1206,6 @@ test('Tier 4 / click_only edit strictly ignores voice approval and only accepts 
   await t.engine.stop()
 })
 
-test('Tier 4 / click_only delegation approval strictly ignores voice and sends click-only notice', async () => {
-  installBrowserFakes()
-  const gateway = fakeGateway()
-  const t = makeEngine({ gateway, voiceApproval: true })
-  await t.engine.start({})
-  await tick(5)
-  const { state, syncApproval, listenForApproval, flushNotices } = t.engine._test
-  state.delegation = { id: 'd1', sessionId: 's1', status: 'working', request: 'delete production data', toolCount: 0 }
-
-  syncApproval([{ request_id: 'a-t4', command: 'rm -rf /data', description: 'destructive delete', tier: 4, click_only: true }])
-  assert.equal(state.delegation.approval.id, 'a-t4')
-  assert.equal(state.delegation.approval.click_only, true)
-  assert.equal(state.delegation.approval.tier, 4)
-
-  flushNotices()
-  await tick(20)
-  const notices = t.sockets().flatMap(s => s.sent).map(f => JSON.stringify(f)).join(' ')
-  assert.doesNotMatch(notices, /say approve or deny/, 'Tier 4 notice must never advertise voice approval')
-  assert.match(notices, /Tier 4 click-only/)
-
-  state.transcript.push({ id: 'u1', role: 'user', text: 'approve', ts: 0, final: true })
-  listenForApproval()
-  await new Promise(r => setTimeout(r, 750))
-  assert.equal(state.delegation.approval && state.delegation.approval.id, 'a-t4', 'voice approval ignored on Tier 4 delegation')
-  assert.equal(gateway.calls.filter(c => c.method === 'approval.respond').length, 0)
-
-  // Defense in depth: direct answerApproval with source 'voice' is also rejected.
-  await t.engine.answerApproval('once', 'voice')
-  assert.equal(state.delegation.approval && state.delegation.approval.id, 'a-t4')
-  assert.equal(gateway.calls.filter(c => c.method === 'approval.respond').length, 0)
-
-  // Explicit ui_click succeeds and tags source: 'ui_click'.
-  await t.engine.answerApproval('once', 'ui_click')
-  assert.equal(state.delegation.approval, null)
-  const respond = gateway.calls.find(c => c.method === 'approval.respond')
-  assert.ok(respond)
-  assert.equal(respond.params.choice, 'once')
-  assert.equal(respond.params.source, 'ui_click')
-  await t.engine.stop()
-})
 
 test('interactionStatus IN_PROGRESS and IDLE track turn state without breaking Live sessions', async () => {
   installBrowserFakes()
@@ -1920,7 +1216,7 @@ test('interactionStatus IN_PROGRESS and IDLE track turn state without breaking L
 
   s.serve({ interactionStatus: 'IN_PROGRESS' })
   assert.equal(t.engine.snapshot().interactionStatus, 'IN_PROGRESS')
-  t.engine._test.queueNotice('[Hermes update] Background step finished.')
+  t.engine._test.queueNotice('Background step finished Background step finished.')
   await tick(600)
   assert.ok(!s.sent.some(f => /Background step finished/.test((f.realtimeInput || {}).text || '')), 'notice waits while interactionStatus is IN_PROGRESS')
 

@@ -71,19 +71,19 @@ def test_v3_status_settings_thinking_guard_and_thai_memory(tmp_path, monkeypatch
     assert client.post("/api/plugins/hark/settings", json={"brain_mode": "invalid"}).status_code == 400
 
     # thinkingConfig guard: ONLY on extended-thinking models, never affective dialog
-    setup_std, _ = core.build_setup(core.load_settings(), model="gemini-4-live", voice="Laomedeia", persona="hermes", context={})
+    setup_std, _ = core.build_setup(core.load_settings(), model="gemini-4-live", voice="Laomedeia", persona="concise", context={})
     assert "thinkingConfig" not in setup_std["generationConfig"]
     assert "enableAffectiveDialog" not in setup_std["generationConfig"]
     assert "enable_affective_dialog" not in setup_std["generationConfig"]
 
     setup_ext, _ = core.build_setup(
-        core.load_settings(), model="gemini-3.8-live-extended-thinking", voice="Laomedeia", persona="hermes", context={}
+        core.load_settings(), model="gemini-3.8-live-extended-thinking", voice="Laomedeia", persona="concise", context={}
     )
     assert setup_ext["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
 
     # Persona sliders + CallContinuityStore digest reach system instruction
     core._memory().continuity_store().record_digest("ช่วยจัดไฟล์รายงานประจำเดือน", open_tasks=["สรุปตัวเลข"])
-    inst = core.build_system_instruction(core.load_settings(), persona="hermes", context={})
+    inst = core.build_system_instruction(core.load_settings(), persona="concise", context={})
     assert "warmth=warm" in inst and "pushback=sharp" in inst
     assert "ช่วยจัดไฟล์รายงานประจำเดือน" in inst
 
@@ -249,10 +249,10 @@ def test_missions_lifecycle_steer_cancel_and_rollback(tmp_path, monkeypatch):
 def test_brain_test_trinity_mcp_crud_and_evolution(tmp_path, monkeypatch):
     client, core, _ = _standalone_client(tmp_path, monkeypatch)
 
-    # Brain test (hermes mode probes cleanly without network)
-    r_brain = client.post("/api/plugins/hark/brain/test", json={"mode": "hermes"})
+    # Brain test: unknown modes degrade to gemini; BrainConfig itself rejects hermes.
+    r_brain = client.post("/api/plugins/hark/brain/test", json={"mode": "gemini"})
     assert r_brain.status_code == 200
-    assert r_brain.json()["ok"] is True and r_brain.json()["provider"] == "hermes"
+    assert r_brain.json()["provider"] == "gemini"  # probe may fail without a live key; shape is the contract
 
     # Trinity status
     r_trin = client.get("/api/plugins/hark/trinity").json()
@@ -299,6 +299,22 @@ def test_brain_test_trinity_mcp_crud_and_evolution(tmp_path, monkeypatch):
 
     ev_state = client.get("/api/plugins/hark/evolution").json()
     assert ev_state["ok"] is True and len(ev_state["incidents"]) == 1 and len(ev_state["ledger"]) >= 2
+    assert ev_state.get("lessons") == []
+
+    # Repeated incident -> Promote endpoint writes one lesson, idempotently.
+    # log_incident rows have no fingerprint, so capture the grouped kind here.
+    evo.capture_incident("shell", "timeout")
+    evo.capture_incident("shell", "timeout")
+    inc_row = evo.list_incidents(tool="shell")[0]
+    assert inc_row["count"] >= 2 and inc_row.get("fingerprint")
+    r_pm = client.post(f"/api/plugins/hark/evolution/promote/{inc_row['fingerprint']}")
+    assert r_pm.status_code == 200 and r_pm.json()["ok"] is True
+    ev_after = client.get("/api/plugins/hark/evolution").json()
+    assert len(ev_after["lessons"]) == 1 and ev_after["lessons"][0]["tool"] == "shell"
+    r_pm2 = client.post(f"/api/plugins/hark/evolution/promote/{inc_row['fingerprint']}")
+    assert r_pm2.status_code == 200 and r_pm2.json()["entry_id"] == r_pm.json()["entry_id"]
+    assert len(client.get("/api/plugins/hark/evolution").json()["lessons"]) == 1
+    assert client.post("/api/plugins/hark/evolution/promote/nope-fp").status_code == 404
 
     r_rb = client.post(f"/api/plugins/hark/evolution/rollback/{rec['entry_id']}")
     assert r_rb.status_code == 200 and r_rb.json()["ok"] is True

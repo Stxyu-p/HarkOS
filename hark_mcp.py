@@ -1,7 +1,7 @@
 """Zero-dependency MCP client for hark standalone mode: JSON-RPC 2.0 over stdio and streamable HTTP.
 
 Reads server definitions from the HARK user-data directory's ``mcp.json`` (or ``HARK_MCP_CONFIG``)
-using the same shape Hermes uses::
+using the standard shape::
 
     {
       "mcpServers": {
@@ -83,7 +83,7 @@ def load_mcp_servers(home_dir: Optional[Path] = None) -> dict[str, dict[str, Any
 
 
 def set_mcp_enabled(name: str, enabled: bool, home_dir: Optional[Path] = None) -> dict[str, Any]:
-    """Turn one server on or off without deleting it (Hermes-style ``enabled``)."""
+    """Turn one server on or off without deleting it (``enabled`` flag)."""
     name = str(name or "").strip()
     servers = load_mcp_servers(home_dir)
     if name not in servers:
@@ -104,7 +104,7 @@ def save_mcp_servers(servers: dict[str, dict[str, Any]], home_dir: Optional[Path
 
 
 def mcp_tokens_dir(home_dir: Optional[Path] = None) -> Path:
-    """Where OAuth tokens live: <profile>/mcp-tokens, the same layout Hermes uses."""
+    """Where OAuth tokens live: <profile>/mcp-tokens."""
     if home_dir is not None:
         base = Path(home_dir).expanduser()
     else:

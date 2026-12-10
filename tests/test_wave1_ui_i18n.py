@@ -41,5 +41,11 @@ def test_approval_pill_unified_and_i18n_modules_valid():
     assert "isProgressEvent" in main_js and "checkVoiceQueueApproval" in main_js
     assert "answerEdit(act === 'confirm' ? 'approve' : 'deny'" in pill_js
     assert "answerEdit('approve', 'ui_click')" in act_js
-    assert "typeof env.rpc !== 'function'" in tools_js
+    # Evolution must be honest when its fetch fails: an unreachable API must
+    # never render as "Smooth sailing" (zero incidents) because .catch()
+    # swallowed the failure and left empty state behind.
+    assert "state._evoError" in act_js
+    assert "Could not load evolution data" in act_js
+    assert "Smooth sailing" in act_js
+    assert "env.rpc" not in tools_js and "env.onEvent" not in tools_js
     assert "devicechange" in audio_js

@@ -93,6 +93,29 @@ def _clamp(val: Any, default: int, lo: int, hi: int) -> int:
         return default
 
 
+def _near_misses(target: Path, ctx: Optional[dict[str, Any]], limit: int = 5) -> list[str]:
+    """Existing files whose names are close to a missing target.
+
+    Walks up from the target looking for directories that actually exist,
+    then ranks their entries by filename similarity.  Secret files are
+    never offered as suggestions.
+    """
+    wanted = target.name.lower()
+    for parent in (target, *target.parents):
+        if not parent.is_dir():
+            continue
+        try:
+            kids = [p for p in parent.iterdir() if p.is_file() and not is_secret_path(p)]
+        except OSError:
+            return []
+        scored = sorted(
+            ((difflib.SequenceMatcher(None, wanted, p.name.lower()).ratio(), str(p)) for p in kids),
+            reverse=True,
+        )
+        return [p for score, p in scored[:limit] if score >= 0.5]
+    return []
+
+
 def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
             ctx: Optional[dict[str, Any]] = None, offset: int = 0) -> dict[str, Any]:
     """List directory tree up to ``depth`` levels cleanly, omitting secret paths."""
@@ -101,7 +124,12 @@ def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
     except PermissionError as exc:
         return {"error": str(exc)}
     if not root.exists():
-        return {"error": f"Path not found: {path or root}"}
+        near = _near_misses(root, ctx)
+        err = {"error": f"Path not found: {path or root} (resolved to {root})"}
+        if near:
+            err["suggestions"] = near
+            err["error"] += ". Did you mean: " + ", ".join(near[:3]) + "?"
+        return err
     if root.is_file():
         return {"root": str(root), "count": 1, "entries": [{"path": root.name, "type": "file", "size": root.stat().st_size}]}
 
@@ -286,7 +314,12 @@ def fs_read(path: str, offset: int = 1, limit: int = 400,
     except PermissionError as exc:
         return {"error": str(exc)}
     if not target.is_file():
-        return {"error": f"File not found: {path}"}
+        near = _near_misses(target, ctx)
+        err = {"error": f"File not found: {path} (resolved to {target})"}
+        if near:
+            err["suggestions"] = near
+            err["error"] += ". Did you mean: " + ", ".join(near[:3]) + "?"
+        return err
     lim, suf = _clamp(limit, _FILE_MAX_LINES, 1, _FILE_MAX_LINES), target.suffix.lower()
     if suf == ".docx":
         try:

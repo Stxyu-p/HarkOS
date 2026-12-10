@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight Standalone Server for hark (FastAPI + uvicorn, no Hermes Desktop required).
+"""Lightweight Standalone Server for hark (FastAPI + uvicorn).
 
     python hark_serve.py                 # starts on http://127.0.0.1:7865
     python hark_serve.py --port 8765     # custom port
@@ -8,7 +8,7 @@
 
 Runs in Standalone mode by default using the OS-native HARK user-data directory and its
 10-key pool (see ``docs/USER_DATA_PATHS.md``), exposing the same ``/api/plugins/hark/*`` REST + SSE
-API used by Hermes Desktop and serving the Standalone Web App from ``src/standalone/``.
+API serving the Standalone Web App from ``src/standalone/``.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, JSONResponse
 
 
 def _load_hotkey_mod():
-    path = ROOT / "hark_hotkey.py"
+    path = ROOT / "hark" / "tools" / "hotkey.py"
     spec = importlib.util.spec_from_file_location("hark_hotkey", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
@@ -439,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
             print("hark floating desktop orb overlay active")
 
     launch_url = f"{url}/?mode=dictate" if args.dictate_only else url
-    print(f"hark standalone listening on {launch_url} (Ctrl+C to stop)")
+    print(f"HarkOS standalone listening on {launch_url} (Ctrl+C to stop)")
     if args.app:
         launched = launch_desktop_app(launch_url)
         print(f"hark desktop app window launched via {launched}")

@@ -29,7 +29,7 @@ ALLOWED_CONFIGURE_KEYS: frozenset[str] = TIER2_CONFIGURE_KEYS | TIER4_PERIMETER_
 
 
 def _hark_core() -> Any:
-    return sys.modules.get("hermes_hark_core") or sys.modules.get("hark_core")
+    return sys.modules.get("hark_core")
 
 
 def list_workspace_projects(workspace_root: Optional[Path], limit: int = MAX_WORKSPACE_PROJECTS) -> list[str]:

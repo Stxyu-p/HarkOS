@@ -307,15 +307,13 @@ function harkStore(env) {
     voice: '',
     persona: '',
     personaLabel: '',
-    agentName: 'Hermes', // this profile's display name, from the backend
+    agentName: 'Hark', // this agent's display name, from the backend
     startedAt: 0,
     transcript: [], // { id, role: 'user'|'assistant'|'system', text, ts, final }
     activity: [], // { id, name, label, status: 'running'|'done'|'error', detail, ts }
-    jobs: [], // { id, request, sessionId, status, lastTool, partial, result, startedAt, finishedAt }
     toolQueue: { running: false, depth: 0, waiting: [] }, // voice tool calls waiting their turn
     journal: { running: [], finished: [] }, // what the previous call left behind
-    editApproval: null, // { id, path, op, line, before, after } waiting for the user's click
-    delegation: null // the newest job that is still working, for the stage and the orb
+    editApproval: null // { id, path, op, line, before, after } waiting for the user's click
   }
   let seq = 0
   let emitQueued = false
@@ -343,9 +341,7 @@ function harkStore(env) {
     return {
       ...state,
       transcript: state.transcript.slice(),
-      activity: state.activity.slice(),
-      jobs: (state.jobs || []).map(j => ({ ...j })),
-      delegation: state.delegation ? { ...state.delegation } : null
+      activity: state.activity.slice()
     }
   }
 
@@ -436,15 +432,13 @@ function createGeminiLiveEngine(env) {
   } = link
   const tools = harkTools(env, store, link, wire)
   const {
-    refreshBrief, stopTracking, dropApproval, answerApproval, gestureAnswered,
-    syncApproval, listenForApproval, runTool, visual, noteProgress, notePartial, CLIENT_TOOLS, threadIndex, finishDelegation,
-    enqueueTool, cancelQueuedTool, clearToolQueue, jobCap, startTracking, pollJob
+    stopTracking, listenForApproval, runTool, visual, CLIENT_TOOLS,
+    enqueueTool, cancelQueuedTool, clearToolQueue
   } = tools
   // Every factory reaches the others through wire, and only through wire.
   wire.send = link.send
   wire.live = link.live
   wire.scheduleNotices = delay => link.scheduleNotices(delay)
-  wire.mcpBrief = tools.mcpBrief
   wire.runTool = call => runTool(call)
   wire.answerEdit = (choice, source) => answerEdit(choice, source)
   wire.enqueueTool = call => enqueueTool(call)
@@ -463,7 +457,6 @@ function createGeminiLiveEngine(env) {
     link.end()
     stopTracking()
     teardown()
-    dropApproval()
     set({ phase: 'error', error: message, modelSpeaking: false, userSpeaking: false, interactionStatus: 'IDLE' })
   }
 
@@ -491,7 +484,6 @@ function createGeminiLiveEngine(env) {
       startedAt: harkNow(),
       transcript: before,
       activity: [],
-      delegation: null,
       model: (options && options.model) || '',
       voice: (options && options.voice) || '',
       persona: (options && options.persona) || ''
@@ -502,7 +494,6 @@ function createGeminiLiveEngine(env) {
       await audio.begin()
       const [context] = await Promise.all([
         env.chatContext ? env.chatContext().catch(() => ({})) : {},
-        refreshBrief().catch(error => log('warn', `MCP catalog unavailable: ${(error && error.message) || error}`)),
         loadJournal()
       ])
       const carried = before.some(row => row.role === 'user' || row.role === 'assistant')
@@ -538,33 +529,6 @@ function createGeminiLiveEngine(env) {
       const finished = (out && out.finished) || []
 
       set({ journal: { running, finished } })
-      if (!running.length) {
-        return
-      }
-
-      // Only a session that still exists is worth tracking again (Hermes host only; standalone skips env.rpc).
-      if (typeof env.rpc !== 'function') {
-        return
-      }
-      const live = await env.rpc('session.active_list', {}, 10000).catch(() => null)
-      const ids = new Set(((live && live.sessions) || []).map(s => s.id))
-      const tracked = new Set((state.jobs || []).map(j => j.id))
-      const attach = running
-        .filter(j => j.session && (!live || ids.has(j.session)) && !tracked.has(j.job))
-        .slice(-jobCap())
-        .map(j => ({
-          id: j.job, request: j.request || '', sessionId: j.session, status: 'working',
-          lastTool: '', partial: '', result: '', toolCount: 0, resumed: true, resumedAt: harkNow(),
-          startedAt: harkNow() - (Number(j.minutes_ago) || 0) * 60000
-        }))
-
-      if (!attach.length) {
-        return
-      }
-
-      state.jobs = [...(state.jobs || []), ...attach].slice(-jobCap())
-      set({ delegation: attach[attach.length - 1] })
-      startTracking()
     } catch (error) {
       log('warn', `journal unavailable: ${(error && error.message) || error}`)
     }
@@ -572,15 +536,16 @@ function createGeminiLiveEngine(env) {
 
   // One line into the journal project, so the next call knows what this one was about.
   function noteJournal() {
-    const jobs = state.jobs || []
-    const asked = jobs.map(j => j.request).filter(Boolean).slice(-5)
-    const running = jobs.filter(j => j.status === 'working').map(j => j.request).filter(Boolean).slice(-5)
+    const asked = state.transcript
+      .filter(row => row.role === 'user' && row.text)
+      .map(row => row.text)
+      .slice(-5)
 
-    if (!asked.length && !running.length) {
+    if (!asked.length) {
       return
     }
 
-    void env.rest('/journal/note', { method: 'POST', body: { asked, running } }).catch(() => undefined)
+    void env.rest('/journal/note', { method: 'POST', body: { asked, running: [] } }).catch(() => undefined)
   }
 
   // One parked file edit waits on screen; Tier 4 / click_only items require explicit UI click.
@@ -634,7 +599,6 @@ function createGeminiLiveEngine(env) {
     set({ phase: 'ending' })
     stopTracking()
     teardown()
-    dropApproval()
     set({ phase: 'idle', modelSpeaking: false, userSpeaking: false, interactionStatus: 'IDLE' })
   }
 
@@ -723,14 +687,11 @@ function createGeminiLiveEngine(env) {
     snapshot,
     levels,
     visual,
-    cancelHermes: () => CLIENT_TOOLS.cancel_hermes(),
     answerEdit: (choice, source) => answerEdit(choice, source),
-    answerApproval: (choice, source) => answerApproval(choice, source),
-    gestureAnswered,
     _test: {
-      syncApproval, gestureAnswered, listenForApproval, handleFrame, runTool, CLIENT_TOOLS, threadIndex, state,
-      enqueueTool, cancelQueuedTool, clearToolQueue, pollJob, startTracking, harkEvent, flushEvents,
-      queueNotice, flushNotices, finishDelegation, noteProgress, notePartial, progress: GL_PROGRESS
+      listenForApproval, handleFrame, runTool, CLIENT_TOOLS, state,
+      enqueueTool, cancelQueuedTool, clearToolQueue, harkEvent, flushEvents,
+      queueNotice, flushNotices
     }
   }
 }

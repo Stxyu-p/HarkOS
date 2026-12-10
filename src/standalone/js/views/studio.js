@@ -141,7 +141,7 @@ export function createStudioView(ctx) {
     const nearBottom = el.transcriptBody.scrollHeight - el.transcriptBody.scrollTop - el.transcriptBody.clientHeight < 64
     el.transcriptBody.innerHTML = items.map(row => {
       const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'assistant' : 'system'
-      const who = role === 'user' ? 'You' : role === 'assistant' ? ((snap && snap.agentName) || 'hark') : 'System'
+      const who = role === 'user' ? 'You' : role === 'assistant' ? ((snap && snap.agentName) || 'HarkOS') : 'System'
       const text = role === 'system' && window.harkNoticeShown ? window.harkNoticeShown(row.text) : row.text
       return `<div class="msg msg--${role}"><span class="msg__who">${esc(who)}</span><span>${esc(text)}</span></div>`
     }).join('')

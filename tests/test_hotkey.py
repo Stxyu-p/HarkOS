@@ -1,4 +1,4 @@
-"""Tests for hark_hotkey.py and standalone CommandBus endpoints."""
+"""Tests for hark.tools.hotkey and standalone CommandBus endpoints."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def _load(name: str, filename: str):
 
 
 def test_parse_hotkey_supports_modifiers_letters_and_special_keys():
-    hk = _load("hark_hotkey_t", "hark_hotkey.py")
+    hk = _load("hark_hotkey_t", "hark/tools/hotkey.py")
 
     mods, vk = hk.parse_hotkey("alt+shift+h")
     assert mods == (hk.MOD_NOREPEAT | hk.MOD_ALT | hk.MOD_SHIFT)

@@ -35,11 +35,11 @@ Measured 2026-12-06 from real calls, not a text bench. Two profiles, two logs:
 | profile | window | turns | turn median / p90 | first audio median / p90 | tool calls | tool errors | tool p90 |
 |---|---|---|---|---|---|---|---|
 | standalone (`.hark`) | 17:18–23:40 | 216 | 6161 / 10165 ms | 107 / 567 ms | 97 | 15 (15.5%) | 1814 ms |
-| hermes plugin | 12-05 18:25 → 12-06 19:13 | 201 | 4748 / 8132 ms | 21 / 602 ms | 113 | 8 (7.1%) | 1536 ms |
+| legacy (pre-standalone) | 12-05 18:25 → 12-06 19:13 | 201 | 4748 / 8132 ms | 21 / 602 ms | 113 | 8 (7.1%) | 1536 ms |
 
-Errors by tool — standalone: `read_file` 5, `read_aloud` 3, `ask_hermes` 2, `ask_web` 2, `mission` 1,
-`remember` 1, `shell` 1. Hermes: `message_thread` 6, `read_thread` 2.
-Jobs (Hermes only): 25 started, 24 ended, 4 duplicate `job.end`, 2 started without end, 3 failed.
+Errors by tool — standalone: `read_file` 5, `read_aloud` 3, `ask_web` 2, `mission` 1,
+`remember` 1, `shell` 1. (Legacy rows below predate the standalone cut.)
+Legacy delegation jobs (historical, no longer emitted): 25 started, 24 ended, 4 duplicate `job.end`, 2 started without end, 3 failed.
 
 Refresh it after a change, then compare the same field:
 

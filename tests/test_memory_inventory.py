@@ -58,7 +58,7 @@ def test_inventory_reports_hark_owned_files_without_reading_content(tmp_path, mo
     result = hark_memory.memory_inventory()
     stores = {item["id"]: item for item in result["stores"]}
 
-    assert stores["hermes-native"]["status"] == "present"
+    assert stores["native-files"]["status"] == "present"
     assert stores["hark-continuity"]["retention"] == {
         "policy": "max_items",
         "max_items": 200,

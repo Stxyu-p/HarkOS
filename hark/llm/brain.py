@@ -1,6 +1,5 @@
-"""Pluggable BYO Thinker (BrainClient) supporting Hermes, OpenAI-compatible, and Gemini modes.
+"""Pluggable BYO Thinker (BrainClient) supporting OpenAI-compatible and Gemini modes.
 
-- ``hermes``: returns a clean auto-delegation signal so the host routes to Hermes runtime.
 - ``openai_compat``: works with any OpenAI-compatible endpoint (9router, OpenRouter, OpenAI,
   Ollama). Never hardcodes private ports in defaults and ALWAYS sends ``"stream": false``.
 - ``gemini``: uses ``hark.llm.pool.generate_text`` with ``FAST_TEXT_LADDER``.
@@ -10,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import copy
 import json
 import logging
 import os
@@ -38,7 +38,7 @@ def _scrub_secret_text(text: str) -> str:
 
 logger = logging.getLogger(__name__)
 
-VALID_BRAIN_MODES: frozenset[str] = frozenset({"hermes", "openai_compat", "gemini"})
+VALID_BRAIN_MODES: frozenset[str] = frozenset({"openai_compat", "gemini"})
 DEFAULT_TOKEN_BLOAT_THRESHOLD = 12000
 
 
@@ -151,7 +151,7 @@ def _parse_openai_tool_calls(raw_calls: Any) -> list[dict[str, Any]]:
 
 
 class BrainClient:
-    """Unified chat client for Hermes delegation, OpenAI-compatible proxies, and Gemini Pool."""
+    """Unified chat client for OpenAI-compatible proxies and Gemini Pool."""
 
     def __init__(
         self,
@@ -185,19 +185,41 @@ class BrainClient:
     ) -> dict[str, Any]:
         """Run a unified chat turn across the configured brain backend."""
         est_tokens = _estimate_input_tokens(messages, system, tools)
-        if self.config.mode == "hermes":
-            return {
-                "text": "",
-                "tool_calls": [],
-                "model": self.config.model or "hermes",
-                "provider": "hermes",
-                "usage": {"input_tokens": est_tokens, "output_tokens": 0, "total_tokens": est_tokens},
-                "warnings": self._check_bloat(est_tokens, 0),
-                "delegate": True,
-            }
         if self.config.mode == "openai_compat":
             return self._chat_openai_compat(messages, tools=tools, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
         return self._chat_gemini(messages, tools=tools, system=system, max_tokens=max_tokens, est_tokens=est_tokens)
+
+    @staticmethod
+    def _lowercase_schema_types(node: Any) -> Any:
+        """Recursively lowercase JSON Schema ``type`` values (Gemini STRING -> string)."""
+        if isinstance(node, list):
+            return [BrainClient._lowercase_schema_types(item) for item in node]
+        if isinstance(node, dict):
+            return {
+                key: (value.lower() if key == "type" and isinstance(value, str) else BrainClient._lowercase_schema_types(value))
+                for key, value in node.items()
+            }
+        return node
+
+    @classmethod
+    def _normalize_openai_tools(cls, tool: Any) -> Any:
+        """Lowercase schema types under ``function.parameters`` only.
+
+        The registry catalog is Gemini-shaped (OBJECT/STRING/...); OpenAI-compatible
+        providers validate strictly and reject uppercase types with HTTP 400.
+        The caller's dict is already deep-copied by the caller, so export through
+        Gemini path (which uppercases again) stays unaffected.
+        """
+        if not isinstance(tool, dict):
+            return tool
+        fn = tool.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("parameters"), dict):
+            fn["parameters"] = cls._lowercase_schema_types(fn["parameters"])
+        # Bare Gemini declarations ({"name": ..., "parameters": ...}) forwarded
+        # by older/custom callers must not leak uppercase types either.
+        if isinstance(tool.get("parameters"), dict):
+            tool["parameters"] = cls._lowercase_schema_types(tool["parameters"])
+        return tool
 
     def _chat_openai_compat(
         self,
@@ -223,7 +245,7 @@ class BrainClient:
             "stream": False,
         }
         if tools:
-            payload["tools"] = [dict(t) for t in tools]
+            payload["tools"] = [self._normalize_openai_tools(copy.deepcopy(t)) for t in tools]
 
         headers = {"Content-Type": "application/json"}
         api_key = self.config.resolve_api_key()
@@ -481,14 +503,6 @@ class BrainClient:
         """Lightweight connectivity probe designed for the Settings UI."""
         t0 = time.monotonic()
         mode = self.config.mode
-        if mode == "hermes":
-            return {
-                "ok": True,
-                "provider": "hermes",
-                "model": self.config.model or "hermes",
-                "latency_ms": int((time.monotonic() - t0) * 1000),
-                "message": "Hermes auto-delegation mode is active.",
-            }
         try:
             res = self.chat([{"role": "user", "content": "Reply with OK"}], max_tokens=16)
             return {
