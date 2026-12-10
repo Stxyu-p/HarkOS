@@ -444,7 +444,8 @@ def create_app(
 # same commands logic) on the zero-dependency ``hark.http.Router``.
 # ``make_stdlib_handler`` validates the bind with the shared rule and
 # returns a ``BaseHTTPRequestHandler`` subclass for ``ThreadingHTTPServer``.
-# ``main()`` still selects FastAPI; the flip lands in Task 7.
+# ``main()`` defaults to the stdlib backend; HARK_HTTP_BACKEND=fastapi
+# keeps the FastAPI/uvicorn path as an opt-in fallback (Task 7 flip).
 # ---------------------------------------------------------------------------
 
 

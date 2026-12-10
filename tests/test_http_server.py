@@ -57,9 +57,6 @@ def _load_serve(name: str):
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    # hark_serve imports fastapi at module top; the gate provides .devdeps,
-    # but skip cleanly on a bare checkout instead of erroring the whole file.
-    pytest.importorskip("fastapi", reason="fastapi is required to import hark_serve")
     spec.loader.exec_module(mod)
     return mod
 
