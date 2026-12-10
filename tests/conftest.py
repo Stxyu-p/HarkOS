@@ -359,7 +359,9 @@ def serve_app():
     """
     clients = []
 
-    def factory(serve_mod, api_mod, *, host="127.0.0.1", auth_token=None, client_host=None):
+    def factory(serve_mod, api_mod=None, *, host="127.0.0.1", auth_token=None, client_host=None):
+        if api_mod is None:
+            api_mod = serve_mod._load_plugin_api()
         core = api_mod._core()
         core.COMMAND_BUS = serve_mod.COMMAND_BUS
         static_router = serve_mod.create_static_router(core, commands=serve_mod.COMMAND_BUS)
@@ -378,3 +380,9 @@ def serve_app():
     yield factory
     for c in clients:
         c.close()
+
+
+@pytest.fixture
+def serve_full_app(serve_app):
+    """Alias of :func:`serve_app` (readability at full-app call sites)."""
+    return serve_app
