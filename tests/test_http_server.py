@@ -713,40 +713,6 @@ def test_make_handler_requires_injected_gate_and_loopback_fact(serve_and_core):
 
 
 # --------------------------------------------------------------------------
-# FastAPI middleware delegates to the same function (one copy of the rule)
-# --------------------------------------------------------------------------
-
-
-def test_fastapi_middleware_uses_shared_rule(serve_and_core):
-    serve, _core, _commands = serve_and_core
-    pytest.importorskip("fastapi.testclient", reason="TestClient needs httpx")
-    from fastapi.testclient import TestClient
-
-    app = serve.create_app(host="127.0.0.1", auth_token="")
-    # TestClient defaults its client host to "testclient" (non-loopback), which
-    # the shared rule rejects as untrusted — pin a loopback client like the
-    # existing tests in test_standalone.py do.
-    client = TestClient(app, client=("127.0.0.1", 50030), raise_server_exceptions=False)
-    resp = client.post("/api/plugins/hark/commands", json={"action": "toggle_call"})
-    assert resp.status_code == 403
-    assert resp.json() == {"detail": DETAIL_UI_SESSION}
-    # And a session obtained from GET / authorizes the write (shared rule).
-    page = client.get("/")
-    assert page.status_code == 200
-    # TestClient persists cookies; the UI token lives in the meta tag.
-    import re
-
-    m = re.search(r'<meta name="hark-ui-token" content="([^"]+)"', page.text)
-    assert m
-    resp2 = client.post(
-        "/api/plugins/hark/commands",
-        json={"action": "toggle_call"},
-        headers={"X-Hark-UI-Token": m.group(1)},
-    )
-    assert resp2.status_code == 200
-
-
-# --------------------------------------------------------------------------
 # (j) Task 1 minors: Headers mutation + immutable URL scheme override
 # --------------------------------------------------------------------------
 
@@ -1110,6 +1076,13 @@ def main_default_server(tmp_path):
 
 @pytest.fixture()
 def main_fastapi_server(tmp_path):
+    # Task 8: skip cleanly (before spawning) when the fastapi family is
+    # absent/incomplete in the env (e.g. the clean-env proof moves
+    # .devdeps/fastapi aside). Probe the full family on sys.path: a lone
+    # site-packages fastapi without uvicorn would die mid-spawn.
+    _needed = ("fastapi", "starlette", "uvicorn", "pydantic")
+    if any(importlib.util.find_spec(m) is None for m in _needed):
+        pytest.skip("fastapi-family backend unavailable in this env")
     yield from _spawn_main("fastapi", tmp_path)
 
 
@@ -1135,6 +1108,11 @@ def test_main_default_backend_is_stdlib(main_default_server):
     assert status == 200
     assert body
 
+    # Task 8 M2: traversal guard on the main() stdlib default path.
+    status, _h, _c, body = _request(port, "GET", "/js/../hark_api.py")
+    assert status == 404
+    assert json.loads(body) == {"detail": "JS asset not found"}
+
     status, _h, _c, body = _request(
         port, "POST", "/api/plugins/hark/setup/credentials",
         body=json.dumps({}).encode("utf-8"),
@@ -1144,6 +1122,12 @@ def test_main_default_backend_is_stdlib(main_default_server):
 
 
 def test_main_fastapi_fallback_backend(main_fastapi_server):
+    # Task 8: skip cleanly when the fastapi family is absent/incomplete
+    # in the env (fixture normally skips first). Default-backend behavior
+    # unchanged.
+    _needed = ("fastapi", "starlette", "uvicorn", "pydantic")
+    if any(importlib.util.find_spec(m) is None for m in _needed):
+        pytest.skip("fastapi-family backend unavailable in this env")
     port = main_fastapi_server
     status, hdrs, _c, body = _request(port, "GET", "/api/plugins/hark/status")
     assert status == 200
@@ -1154,3 +1138,106 @@ def test_main_fastapi_fallback_backend(main_fastapi_server):
     status, _h, _c, body = _request(port, "GET", "/js/../hark_api.py")
     assert status == 404
     assert json.loads(body) == {"detail": "JS asset not found"}
+
+
+# --------------------------------------------------------------------------
+# Task 8: zero-dependency import-block proof
+#
+# A fresh subprocess where every fastapi-family import raises ImportError
+# (meta_path blocker installed before any hark import). The stdlib default
+# path must import and serve with the whole family absent. Pre-refactor
+# this FAILS: hark_serve imported fastapi at module level (:36-37).
+# --------------------------------------------------------------------------
+
+_IMPORT_BLOCK_SCRIPT = "\n".join([
+    "import sys, threading",
+    "sys.path.insert(0, r'''ROOT_PLACEHOLDER''')",
+    "BANNED = {'fastapi', 'starlette', 'uvicorn', 'pydantic', 'httpx', 'h11'}",
+    "class _Blocker:",
+    "    def find_spec(self, fullname, path=None, target=None):",
+    "        if fullname.split('.')[0] in BANNED:",
+    "            raise ImportError(f'banned import blocked: {fullname}')",
+    "        return None",
+    "sys.meta_path.insert(0, _Blocker())",
+    "import hark_api, hark_serve",
+    "api = hark_serve._load_plugin_api()",
+    "core = api._core()",
+    "core.COMMAND_BUS = hark_serve.COMMAND_BUS",
+    "from hark.http import Router",
+    "from http.server import ThreadingHTTPServer",
+    "api_router = Router(prefix='/api/plugins/hark')",
+    "api_router.include_router(api.router)",
+    "handler = hark_serve.make_stdlib_handler(",
+    "    [hark_serve.create_static_router(core), api_router],",
+    "    host='127.0.0.1', auth_token='', core=core)",
+    "server = ThreadingHTTPServer(('127.0.0.1', 0), handler)",
+    "threading.Thread(target=server.serve_forever, daemon=True).start()",
+    "leaked = sorted(m for m in BANNED if m in sys.modules)",
+    "print(f'READY {server.server_address[1]} leaked={leaked}', flush=True)",
+    "server.serve_forever()",
+])
+
+
+def test_import_block_stdlib_default_path_without_fastapi_family(tmp_path):
+    home = tmp_path / "hark_home"
+    home.mkdir(parents=True, exist_ok=True)
+    env = dict(_os.environ)
+    env["HARK_HOME"] = str(home)
+    env.pop("HARK_HTTP_BACKEND", None)
+    script = _IMPORT_BLOCK_SCRIPT.replace("ROOT_PLACEHOLDER", str(ROOT).replace("\\", "\\\\"))
+    proc = _subprocess.Popen(
+        [sys.executable, "-c", script],
+        cwd=str(ROOT), env=env,
+        stdout=_subprocess.PIPE, stderr=_subprocess.STDOUT, text=True,
+    )
+    try:
+        port = None
+        leaked = None
+        lines = []
+        deadline = _time.time() + 30
+        while _time.time() < deadline:
+            line = proc.stdout.readline() if proc.stdout else ""
+            if not line:
+                break
+            lines.append(line.rstrip())
+            if line.startswith("READY "):
+                parts = line.split()
+                port = int(parts[1])
+                leaked = parts[2] if len(parts) > 2 else "?"
+                break
+        assert port is not None, (
+            f"import-block subprocess never became READY "
+            f"(rc={proc.poll()}):\n" + "\n".join(lines)
+        )
+        assert leaked == "leaked=[]", f"banned modules leaked into sys.modules: {leaked}"
+        status, hdrs, _c, body = _request(port, "GET", "/api/plugins/hark/status")
+        assert status == 200
+        assert hdrs.get("server", "").startswith("hark-stdlib/")
+        assert "settings" in json.loads(body)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_main_unknown_backend_exits_2(tmp_path):
+    # Task 8 M1: bogus HARK_HTTP_BACKEND fails loud (rc=2, clear stderr,
+    # nothing listening) instead of silently serving.
+    port = _free_port()
+    home = tmp_path / "hark_home"
+    home.mkdir(parents=True, exist_ok=True)
+    env = dict(_os.environ)
+    env["HARK_HOME"] = str(home)
+    env["HARK_HTTP_BACKEND"] = "bogus"
+    done = _subprocess.run(
+        [sys.executable, "hark_serve.py", "--port", str(port), "--no-hotkey"],
+        cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "unknown HARK_HTTP_BACKEND" in done.stderr
+    with pytest.raises(OSError):
+        with _socket.create_connection(("127.0.0.1", port), timeout=2):
+            pass

@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEPS = ROOT / ".devdeps"
-NEEDED = ("ruamel", "fastapi", "httpx", "websockets")
+NEEDED = ("ruamel", "websockets")
 
 
 def deps_present() -> bool:

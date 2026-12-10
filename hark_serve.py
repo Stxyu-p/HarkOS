@@ -33,9 +33,6 @@ if DEVDEPS.is_dir() and str(DEVDEPS) not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, JSONResponse
-
 
 def _load_hotkey_mod():
     path = ROOT / "hark" / "tools" / "hotkey.py"
@@ -297,8 +294,20 @@ def enforce_write_boundary(
 
 def create_app(
     api_mod: Any = None, *, host: str = "127.0.0.1", auth_token: Optional[str] = None
-) -> FastAPI:
+) -> "FastAPI":
     """Build the standalone app with a loopback-only UI trust boundary by default."""
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+
+    # ``from __future__ import annotations`` makes every annotation a string;
+    # FastAPI resolves nested-handler annotations against module globals, so
+    # publish the lazy imports there (no module-level fastapi import).
+    globals().update({
+        "FastAPI": FastAPI, "Request": Request,
+        "HTMLResponse": HTMLResponse, "PlainTextResponse": PlainTextResponse,
+        "JSONResponse": JSONResponse, "HTTPException": HTTPException,
+    })
+
     os.environ.setdefault("HARK_STANDALONE", "1")
     api = api_mod if api_mod is not None else _load_plugin_api()
     core = api._core()

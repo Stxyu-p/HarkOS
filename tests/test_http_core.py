@@ -291,22 +291,70 @@ def test_package_exports_core_names():
 
 
 def test_http_package_imports_stdlib_only():
-    banned = {"fastapi", "starlette", "uvicorn", "pydantic", "httpx"}
+    banned = {"fastapi", "starlette", "uvicorn", "pydantic", "httpx", "h11"}
     stdlib = sys.stdlib_module_names
-    for path in sorted((ROOT / "hark" / "http").glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+    def imported_roots(tree):
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                imported = [alias.name.split(".")[0] for alias in node.names]
+                yield from (alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 if node.level:  # relative import inside the package: fine
                     continue
-                imported = [(node.module or "").split(".")[0]]
+                yield (node.module or "").split(".")[0]
+
+    # (a) hark_api + hark_core + hark/http/** = ZERO fastapi-family imports
+    # in ANY form (module-level or function-scope lazy). hark/http stays pure.
+    zero_dep_paths = [ROOT / "hark_api.py", ROOT / "hark_core.py"]
+    zero_dep_paths += sorted((ROOT / "hark" / "http").glob("*.py"))
+    for path in zero_dep_paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for mod in imported_roots(tree):
+            assert mod not in banned, f"{path.name} imports banned {mod!r}"
+
+    # hark/http stays stdlib-only (existing rule: banned + non-stdlib rejected).
+    for path in sorted((ROOT / "hark" / "http").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for mod in imported_roots(tree):
+            assert mod not in banned, f"{path.name} imports banned {mod!r}"
+            assert mod in stdlib, f"{path.name} imports non-stdlib {mod!r}"
+
+    # (b) hark_serve: NO module-level fastapi/starlette/uvicorn import
+    # (AST: imports at module scope only; function-scope/lazy OK — the
+    # HARK_HTTP_BACKEND=fastapi fallback imports inside create_app).
+    serve_tree = ast.parse(
+        (ROOT / "hark_serve.py").read_text(encoding="utf-8"),
+        filename=str(ROOT / "hark_serve.py"),
+    )
+    serve_banned = {"fastapi", "starlette", "uvicorn"}
+    for node in serve_tree.body:
+        if isinstance(node, ast.Import):
+            mods = [a.name.split(".")[0] for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            mods = [(node.module or "").split(".")[0]] if not node.level else []
+        else:
+            continue
+        for mod in mods:
+            assert mod not in serve_banned, f"hark_serve.py module-level imports banned {mod!r}"
+
+    # (c) hark_fastapi_compat must not be module-level-imported by
+    # hark_serve / hark_api / hark.http (function-scope import inside
+    # create_app is the sanctioned fallback site in hark_serve).
+    compat_targets = [ROOT / "hark_serve.py", ROOT / "hark_api.py"]
+    compat_targets += sorted((ROOT / "hark" / "http").glob("*.py"))
+    for path in compat_targets:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""] if not node.level else []
             else:
                 continue
-            for mod in imported:
-                assert mod not in banned, f"{path.name} imports banned {mod!r}"
-                assert mod in stdlib, f"{path.name} imports non-stdlib {mod!r}"
+            for name in names:
+                assert name != "hark_fastapi_compat", (
+                    f"{path.name} imports hark_fastapi_compat at module level"
+                )
 
 # ---------------------------------------------------------------- Router: match / dispatch
 
