@@ -1,4 +1,4 @@
-"""The dashboard routes, mounted on a bare FastAPI app (no Hermes server is started)."""
+"""The dashboard routes, mounted on the bare stdlib router (no Hermes server is started)."""
 
 from __future__ import annotations
 
@@ -6,31 +6,30 @@ import importlib.util
 import json
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _client():
+@pytest.fixture
+def api_client(serve_router):
+    """A real-socket client over a fresh hark_api router load (module isolation)."""
     spec = importlib.util.spec_from_file_location("hark_plugin_api_test", ROOT / "hark_api.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    app = FastAPI()
-    app.include_router(module.router, prefix="/api/plugins/hark")
-    return TestClient(app)
+    return serve_router(module)
 
 
-def test_too_many_call_starts_in_a_minute_is_429(home):
-    c = _client()
+def test_too_many_call_starts_in_a_minute_is_429(home, api_client):
+    c = api_client
     for _ in range(20):
         assert c.post("/api/plugins/hark/session", json={}).status_code == 412
     assert c.post("/api/plugins/hark/session", json={}).status_code == 429
 
 
-def test_log_accepts_a_batch(home):
-    c = _client()
+def test_log_accepts_a_batch(home, api_client):
+    c = api_client
     body = {"events": [{"event": "tool.start", "tool": "read_file"}, {"event": "tool.end", "tool": "read_file", "status": "ok"}]}
     r = c.post("/api/plugins/hark/log", json=body)
     assert r.status_code == 200 and r.json()["count"] == 2
@@ -38,9 +37,9 @@ def test_log_accepts_a_batch(home):
     assert [json.loads(line)["event"] for line in lines[-2:]] == ["tool.start", "tool.end"]
 
 
-def test_log_survives_a_broken_payload(home):
+def test_log_survives_a_broken_payload(home, api_client):
     """A malformed event must be recorded or dropped, never a 500 on the call's event loop."""
-    c = _client()
+    c = api_client
     r = c.post("/api/plugins/hark/log", json={"event": "tool.end", "tool": "read_file", "ms": "soon",
                                               "args": {"nested": object.__name__}})
     assert r.status_code == 200 and r.json()["ok"] is True
@@ -49,9 +48,9 @@ def test_log_survives_a_broken_payload(home):
     assert "ms" not in json.loads(lines[-1])
 
 
-def test_log_keeps_a_reason_code_but_never_the_text(home):
+def test_log_keeps_a_reason_code_but_never_the_text(home, api_client):
     """23/23 real failures logged no reason at all, so a broken tool could not be diagnosed."""
-    c = _client()
+    c = api_client
     c.post("/api/plugins/hark/log", json={
         "event": "tool.end", "tool": "files", "status": "error",
         "detail": "Path is outside the allowed roots: /private/report.txt",
@@ -66,19 +65,19 @@ def test_log_keeps_a_reason_code_but_never_the_text(home):
     assert row["code"] == "path_refused"
 
 
-def test_status_without_key(home):
-    body = _client().get("/api/plugins/hark/status").json()
+def test_status_without_key(home, api_client):
+    body = api_client.get("/api/plugins/hark/status").json()
     assert body["configured"] is False and body["model"] == "gemini-4-live"
     assert {p["id"] for p in body["personas"]} >= {"concise"}
 
 
-def test_session_without_key_is_412(home):
-    r = _client().post("/api/plugins/hark/session", json={})
+def test_session_without_key_is_412(home, api_client):
+    r = api_client.post("/api/plugins/hark/session", json={})
     assert r.status_code == 412
 
 
-def test_server_tool_routes(home):
-    c = _client()
+def test_server_tool_routes(home, api_client):
+    c = api_client
     r = c.post("/api/plugins/hark/tool", json={"name": "nope", "args": {}}).json()
     assert r["ok"] is False
     r = c.post("/api/plugins/hark/tool", json={"name": "recall_memory", "args": {"query": "anything"}}).json()
@@ -86,26 +85,26 @@ def test_server_tool_routes(home):
     assert c.post("/api/plugins/hark/tool", json={"name": "recall_memory", "args": "x"}).status_code == 400
 
 
-def test_thread_rejects_bad_ids(home):
-    assert _client().get("/api/plugins/hark/thread/..%2F..%2Fx").status_code == 404
+def test_thread_rejects_bad_ids(home, api_client):
+    assert api_client.get("/api/plugins/hark/thread/..%2F..%2Fx").status_code == 404
 
 
-def test_a_real_calls_tool_choice_is_recorded(home, caplog):
+def test_a_real_calls_tool_choice_is_recorded(home, caplog, api_client):
     """The scorecard for a live call comes from this line, so it must reach the log."""
     import logging
 
     with caplog.at_level(logging.INFO):
-        r = _client().post("/api/plugins/hark/log",
+        r = api_client.post("/api/plugins/hark/log",
                            json={"name": "recall_memory", "args": {"query": "ฟอนต์"}}).json()
     assert r["ok"] is True
     assert any("tool call recall_memory" in rec.getMessage() for rec in caplog.records)
 
 
-def test_every_event_lands_in_a_json_line(home):
+def test_every_event_lands_in_a_json_line(home, api_client):
     """A real call is measured from these lines: one JSON object per event, nothing guessed."""
     import json
 
-    c = _client()
+    c = api_client
     c.post("/api/plugins/hark/log", json={"event": "tool.end", "tool": "mission",
                                           "status": "ok", "ms": 1234, "job": "d3"})
     path = home.path / "hark" / "events.jsonl"
@@ -120,8 +119,8 @@ def test_every_event_lands_in_a_json_line(home):
     assert rows[-1]["tool_wait_ms"] == 1100
 
 
-def test_settings_are_writable_but_only_the_ones_on_the_list(home):
-    c = _client()
+def test_settings_are_writable_but_only_the_ones_on_the_list(home, api_client):
+    c = api_client
     r = c.post("/api/plugins/hark/settings", json={"memory_provider": "native"})
     assert r.status_code == 200 and r.json()["settings"]["memory_provider"] == "native"
     assert c.post("/api/plugins/hark/settings", json={"api_key": "x"}).status_code == 400
@@ -129,8 +128,8 @@ def test_settings_are_writable_but_only_the_ones_on_the_list(home):
     assert c.post("/api/plugins/hark/settings", json={"voice": 7}).status_code == 400
 
 
-def test_a_persona_can_be_added_and_removed_from_the_screen(home):
-    c = _client()
+def test_a_persona_can_be_added_and_removed_from_the_screen(home, api_client):
+    c = api_client
     r = c.post("/api/plugins/hark/persona", json={"name": "Pilot", "style": "Short, dry, no filler."})
     assert r.status_code == 200 and "pilot" in r.json()["settings"]["custom_personas"]
     assert {p["id"] for p in c.get("/api/plugins/hark/status").json()["personas"]} >= {"pilot", "mika"}
@@ -139,17 +138,17 @@ def test_a_persona_can_be_added_and_removed_from_the_screen(home):
     assert "pilot" not in c.get("/api/plugins/hark/status").json()["settings"]["custom_personas"]
 
 
-def test_memory_reports_what_it_will_use(home):
-    body = _client().get("/api/plugins/hark/memory").json()
+def test_memory_reports_what_it_will_use(home, api_client):
+    body = api_client.get("/api/plugins/hark/memory").json()
     assert body["effective"] in {"auto", "native", "memcore", "off"} or body["effective"] == "native"
     assert set(body["options"]) == {"auto", "native", "memcore", "off"}
     assert body["project"] == "default"
 
 
 
-def test_memory_inventory_is_read_only_and_reports_ownership(home):
+def test_memory_inventory_is_read_only_and_reports_ownership(home, api_client):
     (home.path / "memories" / "MEMORY.md").write_text("do not expose this text", encoding="utf-8")
-    response = _client().get("/api/plugins/hark/memory/inventory")
+    response = api_client.get("/api/plugins/hark/memory/inventory")
     assert response.status_code == 200
     payload = response.json()
     assert payload["schema_version"] == 1
@@ -160,10 +159,10 @@ def test_memory_inventory_is_read_only_and_reports_ownership(home):
     assert "hermes-native" not in stores and "hermes-conversations" not in stores
     assert "do not expose this text" not in response.text
 
-def test_log_never_persists_tool_arguments_or_logs_values(home, caplog):
+def test_log_never_persists_tool_arguments_or_logs_values(home, caplog, api_client):
     import logging
 
-    c = _client()
+    c = api_client
     secret = "private-user-content-DO-NOT-STORE"
     with caplog.at_level(logging.INFO):
         response = c.post("/api/plugins/hark/log", json={
@@ -183,12 +182,12 @@ def test_log_never_persists_tool_arguments_or_logs_values(home, caplog):
     assert secret not in caplog.text
 
 
-def test_privacy_status_reports_only_hark_owned_activity_files(home):
+def test_privacy_status_reports_only_hark_owned_activity_files(home, api_client):
     (home.path / "hark").mkdir(exist_ok=True)
     (home.path / "hark" / "events.jsonl").write_text('{"event":"tool.end"}\n', encoding="utf-8")
     (home.path / "sessions.jsonl").write_text('{"summary":"private"}\n', encoding="utf-8")
 
-    response = _client().get("/api/plugins/hark/privacy/data")
+    response = api_client.get("/api/plugins/hark/privacy/data")
     assert response.status_code == 200
     payload = response.json()
     assert payload["ok"] is True
@@ -197,7 +196,7 @@ def test_privacy_status_reports_only_hark_owned_activity_files(home):
     assert all(item["size_bytes"] > 0 for item in payload["files"])
 
 
-def test_privacy_export_contains_activity_and_continuity_without_config_or_keys(home):
+def test_privacy_export_contains_activity_and_continuity_without_config_or_keys(home, api_client):
     import io
     import zipfile
 
@@ -206,7 +205,7 @@ def test_privacy_export_contains_activity_and_continuity_without_config_or_keys(
     (home.path / "sessions.jsonl").write_text('{"summary":"my call"}\n', encoding="utf-8")
     (home.path / "config.yaml").write_text("api_key: must-not-export\n", encoding="utf-8")
 
-    response = _client().get("/api/plugins/hark/privacy/export")
+    response = api_client.get("/api/plugins/hark/privacy/export")
     assert response.status_code == 200
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         names = set(archive.namelist())
@@ -215,7 +214,7 @@ def test_privacy_export_contains_activity_and_continuity_without_config_or_keys(
         assert b"must-not-export" not in b"".join(archive.read(name) for name in names)
 
 
-def test_privacy_clear_deletes_only_hark_activity_files(home):
+def test_privacy_clear_deletes_only_hark_activity_files(home, api_client):
     (home.path / "hark").mkdir(exist_ok=True)
     events = home.path / "hark" / "events.jsonl"
     continuity = home.path / "sessions.jsonl"
@@ -224,7 +223,7 @@ def test_privacy_clear_deletes_only_hark_activity_files(home):
     continuity.write_text('{"summary":"my call"}\n', encoding="utf-8")
     config.write_text("keep: true\n", encoding="utf-8")
 
-    response = _client().delete("/api/plugins/hark/privacy/activity")
+    response = api_client.delete("/api/plugins/hark/privacy/activity")
     assert response.status_code == 200
     assert response.json()["deleted"] == ["events.jsonl", "sessions.jsonl"]
     assert not events.exists()
@@ -232,7 +231,7 @@ def test_privacy_clear_deletes_only_hark_activity_files(home):
     assert config.read_text(encoding="utf-8") == "keep: true\n"
 
 
-def test_privacy_export_fails_closed_when_legacy_log_cannot_be_sanitized(home, monkeypatch):
+def test_privacy_export_fails_closed_when_legacy_log_cannot_be_sanitized(home, monkeypatch, api_client):
     import hark_privacy
 
     (home.path / "hark").mkdir(exist_ok=True)
@@ -240,13 +239,13 @@ def test_privacy_export_fails_closed_when_legacy_log_cannot_be_sanitized(home, m
     def fail_sanitize(_path):
         raise PermissionError("cannot rewrite legacy log")
     monkeypatch.setattr(hark_privacy, "sanitize_event_log", fail_sanitize)
-    response = _client().get("/api/plugins/hark/privacy/export")
+    response = api_client.get("/api/plugins/hark/privacy/export")
     assert response.status_code == 503
     assert b"private" not in response.content
 
 
-def test_app_mode_persists_and_dictate_status_exposes_isolated_mode(home):
-    client = _client()
+def test_app_mode_persists_and_dictate_status_exposes_isolated_mode(home, api_client):
+    client = api_client
     r_save = client.post("/api/plugins/hark/settings", json={"app_mode": "dictate", "dictate_default_mode": "verbatim"})
     assert r_save.status_code == 200
 
@@ -260,14 +259,12 @@ def test_app_mode_persists_and_dictate_status_exposes_isolated_mode(home):
     assert bad.status_code == 400
 
 
-def test_dictate_toggle_preserves_selected_mode_when_omitted(home, monkeypatch):
+def test_dictate_toggle_preserves_selected_mode_when_omitted(home, monkeypatch, serve_router):
     spec = importlib.util.spec_from_file_location("hark_plugin_api_dictate_test", ROOT / "hark_api.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    app = FastAPI()
-    app.include_router(module.router, prefix="/api/plugins/hark")
-    client = TestClient(app)
+    client = serve_router(module)
 
     class FakeRecorder:
         def __init__(self):

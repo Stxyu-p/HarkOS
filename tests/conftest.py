@@ -68,3 +68,313 @@ def home(tmp_path, monkeypatch):
 def core():
     import hark_core
     return importlib.reload(hark_core)
+
+
+# ---------------------------------------------------------------------------
+# Task 6: real stdlib-server client (replaces fastapi TestClient).
+#
+# LiveServerClient speaks HTTP over a real socket (http.client) to a
+# ThreadingHTTPServer bound to an ephemeral loopback port in a thread.
+# The startup pattern is lifted from tests/test_http_server.py's
+# _start_server/_request (Task 4 review) and generalized: two builder
+# shapes mirror the two app shapes the migrated tests used --
+# ``serve_router`` (bare hark_api router, no auth gate: test_api,
+# test_wave2_api_ui, test_setup_api) and ``serve_app`` (full standalone:
+# static router + api router behind the shared write-boundary gate via
+# hark_serve.make_stdlib_handler: test_hotkey, test_standalone,
+# test_v3_api, test_v3_settings_overlay, test_p0_approval_security).
+# ``client_host=`` stamps the request's client IP (the TestClient
+# ``client=`` analogue) for the P0 non-loopback branch tests.
+# ---------------------------------------------------------------------------
+
+import http.client as _http_client
+import threading as _threading
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
+from urllib.parse import quote as _quote
+
+
+class CaseInsensitiveDict(dict):
+    """dict with case-insensitive keys (stored lowercased) -- response.headers."""
+
+    def __init__(self, data=None):
+        super().__init__()
+        for k, v in (data or {}).items():
+            self[str(k).lower()] = v
+
+    def __setitem__(self, key, value):
+        super().__setitem__(str(key).lower(), value)
+
+    def __getitem__(self, key):
+        return super().__getitem__(str(key).lower())
+
+    def get(self, key, default=None):
+        return super().get(str(key).lower(), default)
+
+    def __contains__(self, key):
+        return super().__contains__(str(key).lower())
+
+
+def _merge_headers(*sources):
+    merged = CaseInsensitiveDict()
+    for src in sources:
+        if src:
+            for k, v in dict(src).items():
+                merged[str(k)] = v
+    return merged
+
+
+def _percent_encode_path(path):
+    """UTF-8 percent-encode raw non-ASCII bytes in path/query (browsers do)."""
+    safe = "/:?&=+%#@~`!$'()*,;[]\\-._"
+    return _quote(str(path), safe=safe)
+
+
+def _parse_set_cookie(header_value):
+    first = str(header_value).split(";", 1)[0]
+    name, sep, value = first.partition("=")
+    if not sep:
+        return None, None
+    return name.strip(), value.strip().strip('"')
+
+
+class ClientResponse:
+    """httpx-shaped response surface the migrated tests actually use."""
+
+    def __init__(self, status_code, headers, content):
+        self.status_code = status_code
+        self.headers = CaseInsensitiveDict(headers)
+        self.content = content
+
+    @property
+    def text(self):
+        return self.content.decode("utf-8", errors="replace")
+
+    def json(self):
+        return json.loads(self.text)
+
+    def iter_text(self, chunk_size=8192):
+        for i in range(0, len(self.content), chunk_size):
+            yield self.content[i:i + chunk_size].decode("utf-8", errors="replace")
+
+    def iter_lines(self):
+        yield from self.text.splitlines()
+
+    def iter_bytes(self, chunk_size=8192):
+        for i in range(0, len(self.content), chunk_size):
+            yield self.content[i:i + chunk_size]
+
+    def __repr__(self):
+        return f"ClientResponse({self.status_code})"
+
+
+class LiveServerClient:
+    """TestClient-like client over a real loopback stdlib server.
+
+    One client == one server instance (own ephemeral port, own cookie
+    jar) -- mirroring TestClient(app, client=(host, port)) per-tuple
+    isolation the P0 tests rely on. Servers shut down at fixture
+    teardown; ``close()`` is idempotent.
+    """
+
+    def __init__(self, server, thread, client_host=None):
+        self.server = server
+        self.thread = thread
+        self.port = server.server_address[1]
+        self.client_host = client_host
+        self.headers = CaseInsensitiveDict()
+        self.cookies = {}
+        self._closed = False
+
+    # -- plumbing ----------------------------------------------------------
+    def _open(self, method, path, json_body=None, headers=None, cookies=None, data=None):
+        conn = _http_client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        merged = _merge_headers(self.headers, headers)
+        if json_body is not None:
+            body = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+            if "content-type" not in merged:
+                merged["Content-Type"] = "application/json"
+        elif data is not None:
+            body = data.encode("utf-8") if isinstance(data, str) else data
+        else:
+            body = None
+        jar = dict(self.cookies)
+        if cookies:
+            jar.update(dict(cookies))
+        if jar and "cookie" not in merged:
+            merged["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
+        conn.request(method, _percent_encode_path(path), body=body, headers=dict(merged))
+        return conn
+
+    def _harvest_cookies(self, resp_headers):
+        for name, value in resp_headers:
+            if name.lower() == "set-cookie":
+                cname, cvalue = _parse_set_cookie(value)
+                if cname:
+                    self.cookies[cname] = cvalue
+
+    def request(self, method, path, json=None, headers=None, cookies=None, data=None, **_kw):
+        conn = self._open(method, path, json_body=json, headers=headers, cookies=cookies, data=data)
+        try:
+            resp = conn.getresponse()
+            body = resp.read()
+            resp_headers = resp.getheaders()
+            self._harvest_cookies(resp_headers)
+            hdrs = {}
+            for k, v in resp_headers:
+                hdrs[k] = v
+            return ClientResponse(resp.status, hdrs, body)
+        finally:
+            conn.close()
+
+    def stream(self, method, path, json=None, headers=None, cookies=None, data=None, **_kw):
+        """Context manager yielding a response with live iterators."""
+        client = self
+
+        class _Stream:
+            def __enter__(self):
+                self._conn = client._open(method, path, json_body=json, headers=headers, cookies=cookies, data=data)
+                self._resp = self._conn.getresponse()
+                client._harvest_cookies(self._resp.getheaders())
+                hdrs = {}
+                for k, v in self._resp.getheaders():
+                    hdrs[k] = v
+                self.response = ClientResponse(self._resp.status, hdrs, b"")
+                return self.response
+
+            def __exit__(self, *exc):
+                try:
+                    self.response.content = self._resp.read()
+                except Exception:
+                    pass
+                finally:
+                    self._conn.close()
+                return False
+
+        return _Stream()
+
+    # -- verbs -------------------------------------------------------------
+    def get(self, path, **kw):
+        return self.request("GET", path, **kw)
+
+    def post(self, path, **kw):
+        return self.request("POST", path, **kw)
+
+    def put(self, path, **kw):
+        return self.request("PUT", path, **kw)
+
+    def patch(self, path, **kw):
+        return self.request("PATCH", path, **kw)
+
+    def delete(self, path, **kw):
+        return self.request("DELETE", path, **kw)
+
+    def head(self, path, **kw):
+        return self.request("HEAD", path, **kw)
+
+    def options(self, path, **kw):
+        return self.request("OPTIONS", path, **kw)
+
+    # -- lifecycle ---------------------------------------------------------
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.server.shutdown()
+        except Exception:
+            pass
+        try:
+            self.server.server_close()
+        except Exception:
+            pass
+        self.thread.join(timeout=5)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+class _AllowAllCore:
+    """Gate core for bare servers: allows everything, verifies nothing."""
+
+    class UI_SESSIONS:
+        @staticmethod
+        def verify(session_id, ui_token):
+            return True
+
+
+def _start_live_server(handler_cls):
+    server = _ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    server.daemon_threads = True
+    thread = _threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+@pytest.fixture
+def serve_router():
+    """Factory: bare hark_api router on a real loopback server (no auth gate).
+
+    ``serve_router(api_mod, client_host=None)`` mounts ``api_mod.router``
+    under ``/api/plugins/hark`` -- the stdlib twin of
+    ``FastAPI(); app.include_router(module.router, prefix=...)``.
+    """
+    from hark.http import Router
+    from hark.http.server import make_handler
+
+    clients = []
+
+    def factory(api_mod, client_host=None, prefix="/api/plugins/hark"):
+        router = Router(prefix=prefix)
+        router.include_router(api_mod.router)
+        handler_cls = make_handler(
+            [router], host="127.0.0.1", auth_token="", core=_AllowAllCore(),
+            enforce_fn=lambda *a, **kw: None, host_loopback=True, client_host=client_host,
+        )
+        server, thread = _start_live_server(handler_cls)
+        client = LiveServerClient(server, thread, client_host=client_host)
+        clients.append(client)
+        return client
+
+    yield factory
+    for c in clients:
+        c.close()
+
+
+@pytest.fixture
+def serve_app():
+    """Factory: full standalone app (static + api) behind the real auth gate.
+
+    ``serve_app(serve_mod, api_mod, host=..., auth_token=...,
+    client_host=...)`` mirrors ``serve.create_app(host=...,
+    auth_token=...)`` + ``TestClient(app, client=(client_host, port))``:
+    routers are ``create_static_router(core)`` + the api router mounted
+    under ``/api/plugins/hark``, gated by
+    ``serve.make_stdlib_handler`` (the shared
+    ``enforce_write_boundary``). ``client_host`` stamps the request
+    client IP (TestClient ``client=`` analogue).
+    """
+    clients = []
+
+    def factory(serve_mod, api_mod, *, host="127.0.0.1", auth_token=None, client_host=None):
+        core = api_mod._core()
+        core.COMMAND_BUS = serve_mod.COMMAND_BUS
+        static_router = serve_mod.create_static_router(core, commands=serve_mod.COMMAND_BUS)
+        from hark.http import Router
+
+        api_router = Router(prefix="/api/plugins/hark")
+        api_router.include_router(api_mod.router)
+        handler_cls = serve_mod.make_stdlib_handler(
+            [static_router, api_router], host=host, auth_token=auth_token, core=core, client_host=client_host,
+        )
+        server, thread = _start_live_server(handler_cls)
+        client = LiveServerClient(server, thread, client_host=client_host)
+        clients.append(client)
+        return client
+
+    yield factory
+    for c in clients:
+        c.close()

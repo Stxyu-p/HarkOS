@@ -112,6 +112,7 @@ def make_handler(
     core: Any,
     enforce_fn: EnforceFn,
     host_loopback: bool,
+    client_host: str | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     """Build a request-handler class bound to ``routers`` + the auth gate.
 
@@ -124,6 +125,13 @@ def make_handler(
     package never imports ``hark_serve`` — the zero-dependency AST test
     forbids it — and so exactly one copy of the write-boundary rule
     exists: this adapter holds no auth logic of its own.
+
+    ``client_host`` is a test-only seam (the stdlib analogue of
+    TestClient's ``client=`` parameter): when given, every request is
+    stamped with this client IP instead of the socket peer's, so tests
+    can exercise the non-loopback branches from a loopback-socket
+    server. Production never passes it; the real socket peer stays
+    authoritative.
     """
     router_list = list(routers)
 
@@ -192,12 +200,12 @@ def make_handler(
             return self.rfile.read(length)
 
         def _build_request(self, body: bytes) -> Request:
-            client_host = self.client_address[0] if self.client_address else ""
+            stamped = client_host if client_host is not None else (self.client_address[0] if self.client_address else "")
             return Request(
                 method=self.command,
                 path=self.path,
                 headers=self.headers,
-                client_host=client_host,
+                client_host=stamped,
                 body=body,
             )
 
