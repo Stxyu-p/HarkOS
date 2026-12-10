@@ -140,6 +140,11 @@ class LocalSpeaker:
         self._proc: Optional[subprocess.Popen] = None
         self._tmp_dir: Optional[Path] = None
         self._engine: str = "none"
+        # Bumped by every speak()/stop() under _lock. A speak() synthesising
+        # lock-free compares its generation before starting playback, so a
+        # stop() issued mid-synthesis discards the late audio instead of
+        # playing it after the user said stop.
+        self._generation = 0
 
     def _alive(self) -> bool:
         proc = self._proc
@@ -170,8 +175,12 @@ class LocalSpeaker:
             self._tmp_dir = None
 
     def stop(self) -> dict[str, Any]:
+        # Never waits on an in-flight synthesis: speak() holds _lock only for
+        # short bookkeeping, and bumping _generation makes that synthesis
+        # discard its result instead of starting playback after the stop.
         with self._lock:
-            was_speaking = self._alive()
+            self._generation += 1
+            was_speaking = self._alive() or self._tmp_dir is not None
             self._cleanup_locked()
         return {"status": "stopped" if was_speaking else "idle"}
 
@@ -192,74 +201,138 @@ class LocalSpeaker:
 
         thai = bool(_THAI_RE.search(clean))
         problems: list[str] = []
+        # Claim a generation and take over the speaker slot under the lock,
+        # then synthesise lock-free: edge-tts can take attempts x timeout
+        # (3 x 45s), and holding _lock across that made stop() wait for the
+        # whole synthesis. Before every _play we re-check the generation;
+        # a stop() (or a newer speak()) in between discards this result.
         with self._lock:
             self._cleanup_locked()
+            self._generation += 1
+            generation = self._generation
             tmp = Path(tempfile.mkdtemp(prefix="hark-tts-"))
             self._tmp_dir = tmp
-            txt_file = tmp / "speech.txt"
-            txt_file.write_text(clean, encoding="utf-8")
+        txt_file = tmp / "speech.txt"
+        txt_file.write_text(clean, encoding="utf-8")
 
-            if engine == "edge-tts":
-                mp3 = tmp / "speech.mp3"
-                ok, why = _edge_tts_to_file(_pick_edge_voice(clean, voice), txt_file, mp3,
-                                            attempts=attempts, timeout=timeout)
-                if ok:
-                    player = shutil.which("mpv") or shutil.which("ffplay")
-                    if Path(player).name.lower().startswith("mpv"):
-                        cmd = [player, "--no-video", "--really-quiet", str(mp3)]
-                    else:
-                        cmd = [player, "-nodisp", "-autoexit", "-loglevel", "error", str(mp3)]
-                    try:
-                        self._proc = _play(cmd)
-                    except OSError as exc:
-                        problems.append(f"player: could not start {Path(player).name}: {exc}")
-                    else:
-                        self._engine = "edge-tts"
-                        return {"status": "speaking_local", "engine": "edge-tts", "chars": len(clean)}
-                else:
-                    problems.append(f"edge-tts: {why}")
+        def _stale() -> bool:
+            with self._lock:
+                return self._generation != generation
 
-            if os.name == "nt":
-                if _sapi_supports(clean):
-                    clamped_rate = max(-5, min(int(rate), 5))
-                    ps_script = (
-                        "Add-Type -AssemblyName System.Speech; "
-                        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                        f"$s.Rate = {clamped_rate}; "
-                        f"$t = [System.IO.File]::ReadAllText('{str(txt_file).replace(chr(92), '/')}', [System.Text.Encoding]::UTF8); "
-                        "$s.Speak($t)"
-                    )
-                    try:
-                        self._proc = _play(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script])
-                    except OSError as exc:
-                        problems.append(f"windows-sapi: could not start: {exc}")
-                    else:
-                        self._engine = "windows-sapi"
-                        return {"status": "speaking_local", "engine": "windows-sapi", "chars": len(clean)}
+        def _start_locked(cmd: list[str], engine_name: str, player_name: str) -> bool:
+            """Start playback iff our generation still owns the slot.
+
+            Caller must hold _lock. A stale generation leaves self._proc
+            untouched (it belongs to the stopping/newer call) and records
+            nothing."""
+            if self._generation != generation:
+                return False
+            try:
+                self._proc = _play(cmd)
+            except OSError as exc:
+                if engine_name == "edge-tts":
+                    problems.append(f"player: could not start {Path(player_name).name}: {exc}")
                 else:
-                    problems.append(f"windows-sapi: no {'Thai' if thai else 'English'} voice installed")
-            elif sys.platform == "darwin" and shutil.which("say"):
-                try:
-                    self._proc = _play(["say", "-f", str(txt_file)])
-                except OSError as exc:
-                    problems.append(f"say: could not start: {exc}")
-                else:
-                    self._engine = "macos-say"
-                    return {"status": "speaking_local", "engine": "macos-say", "chars": len(clean)}
+                    problems.append(f"{engine_name}: could not start: {exc}")
+                return False
+            self._engine = engine_name
+            return True
+
+        # _play is invoked under _lock via _start_locked so stop() cannot
+        # slip between the generation check and Popen. _MutedProc makes
+        # this instant under pytest; a real Popen spawn is milliseconds.
+        def cmd_for(engine_name: str) -> list[str]:
+            if engine_name == "edge-tts":
+                player = shutil.which("mpv") or shutil.which("ffplay")
+                if Path(player).name.lower().startswith("mpv"):
+                    return [player, "--no-video", "--really-quiet", str(mp3)]
+                return [player, "-nodisp", "-autoexit", "-loglevel", "error", str(mp3)]
+            if engine_name == "windows-sapi":
+                clamped_rate = max(-5, min(int(rate), 5))
+                ps_script = (
+                    "Add-Type -AssemblyName System.Speech; "
+                    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                    f"$s.Rate = {clamped_rate}; "
+                    f"$t = [System.IO.File]::ReadAllText('{str(txt_file).replace(chr(92), '/')}', [System.Text.Encoding]::UTF8); "
+                    "$s.Speak($t)"
+                )
+                return ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script]
+            if engine_name == "macos-say":
+                return ["say", "-f", str(txt_file)]
+            exe = shutil.which("espeak-ng") or shutil.which("espeak")
+            return [exe, "-f", str(txt_file)]
+
+        def player_name_for(engine_name: str) -> str:
+            if engine_name == "edge-tts":
+                return shutil.which("mpv") or shutil.which("ffplay") or ""
+            return engine_name
+
+        stopped_result = {"status": "stopped", "engine": engine, "chars": len(clean)}
+
+        if engine == "edge-tts":
+            mp3 = tmp / "speech.mp3"
+            ok, why = _edge_tts_to_file(_pick_edge_voice(clean, voice), txt_file, mp3,
+                                        attempts=attempts, timeout=timeout)
+            if _stale():
+                shutil.rmtree(tmp, ignore_errors=True)
+                return stopped_result
+            if ok:
+                with self._lock:
+                    started = _start_locked(cmd_for("edge-tts"), "edge-tts",
+                                            player_name_for("edge-tts"))
+                if started:
+                    return {"status": "speaking_local", "engine": "edge-tts", "chars": len(clean)}
+                if _stale():
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    return stopped_result
             else:
-                exe = shutil.which("espeak-ng") or shutil.which("espeak")
-                if exe:
-                    try:
-                        self._proc = _play([exe, "-f", str(txt_file)])
-                    except OSError as exc:
-                        problems.append(f"espeak: could not start: {exc}")
-                    else:
-                        self._engine = "espeak"
-                        return {"status": "speaking_local", "engine": "espeak", "chars": len(clean)}
-                else:
-                    problems.append("espeak: not installed")
+                problems.append(f"edge-tts: {why}")
 
-            self._cleanup_locked()
+        if _stale():
+            shutil.rmtree(tmp, ignore_errors=True)
+            return stopped_result
+
+        if os.name == "nt":
+            if _sapi_supports(clean):
+                with self._lock:
+                    started = _start_locked(cmd_for("windows-sapi"), "windows-sapi",
+                                            player_name_for("windows-sapi"))
+                if started:
+                    return {"status": "speaking_local", "engine": "windows-sapi", "chars": len(clean)}
+                if _stale():
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    return stopped_result
+            else:
+                problems.append(f"windows-sapi: no {'Thai' if thai else 'English'} voice installed")
+        elif sys.platform == "darwin" and shutil.which("say"):
+            with self._lock:
+                started = _start_locked(cmd_for("macos-say"), "macos-say",
+                                        player_name_for("macos-say"))
+            if started:
+                return {"status": "speaking_local", "engine": "macos-say", "chars": len(clean)}
+            if _stale():
+                shutil.rmtree(tmp, ignore_errors=True)
+                return stopped_result
+        else:
+            exe = shutil.which("espeak-ng") or shutil.which("espeak")
+            if exe:
+                with self._lock:
+                    started = _start_locked(cmd_for("espeak"), "espeak",
+                                            player_name_for("espeak"))
+                if started:
+                    return {"status": "speaking_local", "engine": "espeak", "chars": len(clean)}
+                if _stale():
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    return stopped_result
+            else:
+                problems.append("espeak: not installed")
+
+        if _stale():
+            shutil.rmtree(tmp, ignore_errors=True)
+            return stopped_result
+        with self._lock:
+            if self._generation == generation:
+                self._cleanup_locked()
         return {"error": "Local TTS produced no audio. " + " | ".join(problems)}
 
 

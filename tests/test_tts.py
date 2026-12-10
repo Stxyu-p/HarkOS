@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 
 
 def test_tts_voice_selection_picks_thai_or_english(core):
@@ -114,3 +116,66 @@ def test_a_test_run_never_plays_audio(core, monkeypatch):
 
     monkeypatch.setenv("HARK_TTS_LIVE", "1")
     assert tts._muted() is False
+
+
+def _slow_speaker(core, monkeypatch):
+    """LocalSpeaker whose edge synthesis blocks on an event; play is recorded."""
+    tts = core._tts()
+    speaker = tts.LocalSpeaker()
+    monkeypatch.setattr(tts, "_detect_engine", lambda: "edge-tts")
+    monkeypatch.setattr(tts, "_sapi_supports", lambda text: False)
+    monkeypatch.setattr(tts.shutil, "which",
+                        lambda name: "ffplay" if name == "ffplay" else None)
+    started = threading.Event()
+    release = threading.Event()
+    played: list[list[str]] = []
+
+    def slow_synth(voice, txt_file, mp3, *, attempts=None, timeout=None):
+        started.set()
+        release.wait(timeout=10)
+        return True, ""
+
+    def fake_play(cmd):
+        played.append(cmd)
+        return tts._MutedProc()
+
+    monkeypatch.setattr(tts, "_edge_tts_to_file", slow_synth)
+    monkeypatch.setattr(tts, "_play", fake_play)
+    return tts, speaker, started, release, played
+
+
+def test_stop_returns_while_synthesis_is_running(core, monkeypatch):
+    """stop() must not wait for edge-tts synthesis (up to 3x45s) to finish."""
+    tts, speaker, started, release, played = _slow_speaker(core, monkeypatch)
+    result: list[dict] = []
+    thread = threading.Thread(
+        target=lambda: result.append(speaker.speak("hello there")), daemon=True)
+    thread.start()
+    try:
+        assert started.wait(timeout=5), "synthesis never started"
+        t0 = time.monotonic()
+        stopped = speaker.stop()
+        assert time.monotonic() - t0 < 1.0, "stop() blocked on synthesis"
+        assert stopped["status"] in ("stopped", "idle")
+    finally:
+        release.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive(), "speak() never returned after synthesis ended"
+
+
+def test_synthesis_stopped_midway_never_starts_playback(core, monkeypatch):
+    """A synthesis finished after stop() must be discarded, not played."""
+    tts, speaker, started, release, played = _slow_speaker(core, monkeypatch)
+    result: list[dict] = []
+    thread = threading.Thread(
+        target=lambda: result.append(speaker.speak("hello there")), daemon=True)
+    thread.start()
+    try:
+        assert started.wait(timeout=5), "synthesis never started"
+        speaker.stop()
+    finally:
+        release.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive(), "speak() never returned after synthesis ended"
+    assert played == [], f"stopped synthesis started playback: {played}"
+    assert speaker.status()["speaking"] is False
