@@ -13,16 +13,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# Task 5 transition: tests that mount hark_api.router on a bare FastAPI()
-# app (app.include_router(module.router, prefix=...)) keep working until
-# Task 6 replaces the client. The stdlib Router is not a FastAPI APIRouter,
-# so importing the compat module here installs the include_router patch
-# that bridges the shape. Guarded: a bare checkout without fastapi must
-# still collect (the patch is a no-op without it).
-try:
-    import hark_fastapi_compat  # noqa: F401
-except ImportError:
-    pass
+# Task 6 complete: every former TestClient/create_app user now talks to a
+# real loopback stdlib server (serve_router / serve_app fixtures below), so
+# the Task 5 include_router compat patch is gone -- it would otherwise mask
+# regressions. hark_fastapi_compat itself stays until the Task 7 flip
+# (production still mounts it via hark_serve.create_app).
 
 
 @pytest.fixture
@@ -431,7 +426,12 @@ def serve_app():
     under ``/api/plugins/hark``, gated by
     ``serve.make_stdlib_handler`` (the shared
     ``enforce_write_boundary``). ``client_host`` stamps the request
-    client IP (TestClient ``client=`` analogue).
+    client IP (TestClient ``client=`` analogue). The gate is composed
+    directly (``validate_bind`` + ``make_handler`` with
+    ``enforce_write_boundary``) rather than via
+    ``serve.make_stdlib_handler`` so the fixture can pass the
+    ``client_host`` test seam without changing hark_serve (Task 7
+    territory); the composition is otherwise identical.
     """
     clients = []
 
@@ -442,11 +442,15 @@ def serve_app():
         core.COMMAND_BUS = serve_mod.COMMAND_BUS
         static_router = serve_mod.create_static_router(core, commands=serve_mod.COMMAND_BUS)
         from hark.http import Router
+        from hark.http.server import make_handler
 
         api_router = Router(prefix="/api/plugins/hark")
         api_router.include_router(api_mod.router)
-        handler_cls = serve_mod.make_stdlib_handler(
-            [static_router, api_router], host=host, auth_token=auth_token, core=core, client_host=client_host,
+        bind_host, host_loopback, bearer_token = serve_mod.validate_bind(host, auth_token)
+        handler_cls = make_handler(
+            [static_router, api_router], host=bind_host, auth_token=bearer_token, core=core,
+            enforce_fn=serve_mod.enforce_write_boundary, host_loopback=host_loopback,
+            client_host=client_host,
         )
         server, thread = _start_live_server(handler_cls)
         client = LiveServerClient(server, thread, client_host=client_host)
