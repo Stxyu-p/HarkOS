@@ -10,12 +10,13 @@ import time
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
 from hark.core.approvals import ApprovalQueue, ApprovalScopeStore
 from hark.agent.runner import MissionRecord, MissionRunner, MissionState
 
 ROOT = Path(__file__).resolve().parent.parent
+
+_STANDALONE_API_CACHE: dict = {}
 
 
 def _load_mod(name: str, rel: str):
@@ -27,7 +28,15 @@ def _load_mod(name: str, rel: str):
     return mod
 
 
-def _standalone_app(tmp_path: Path, monkeypatch, *, host: str = "127.0.0.1", auth_token: str | None = None):
+def _standalone_app(tmp_path: Path, monkeypatch, serve_full_app, client_host=None, *, host: str = "127.0.0.1", auth_token: str | None = None):
+    if "tmp_path" in _STANDALONE_API_CACHE:
+        # Later clients in the same scenario reuse the FIRST call's
+        # tmp_path entirely (env, keys, home): edit-pending state is keyed
+        # by a scope derived from HARK_HOME, so a fresh subdir would park
+        # edits under a scope the answer handler never looks up
+        # ('nothing pending'). The old tests shared one app/env by
+        # construction; keep that. Must precede the env writes below.
+        tmp_path = _STANDALONE_API_CACHE["tmp_path"]
     tmp_path.mkdir(parents=True, exist_ok=True)
     keys_file = tmp_path / "keys.json"
     keys_file.write_text(json.dumps({"keys": ["p0-test-key-1"]}), encoding="utf-8")
@@ -39,16 +48,33 @@ def _standalone_app(tmp_path: Path, monkeypatch, *, host: str = "127.0.0.1", aut
     if auth_token is None:
         monkeypatch.delenv("HARK_AUTH_TOKEN", raising=False)
     serve = _load_mod("hark_serve_p0_test", "hark_serve.py")
-    app = serve.create_app(host=host, auth_token=auth_token)
-    api = _load_mod("hark_api_p0_ref", "hark_api.py")
+    # Cache the loaded api module across this file's calls: several tests
+    # build multiple clients (per TestClient tuple) against one scenario,
+    # and each must share the SAME proposals/core the test drives -- the
+    # old single-app tests shared one app by construction. Reloading
+    # hark_api per call would hand each client a fresh empty
+    # APPROVAL_QUEUE (404 'Unknown approval id'), which tests nothing.
+    cached = _STANDALONE_API_CACHE.get("api")
+    if cached is None:
+        cached = _load_mod("hark_api_p0_ref", "hark_api.py")
+        _STANDALONE_API_CACHE["api"] = cached
+    api = cached
     core = api._core()
-    core.APPROVAL_QUEUE.clear()
-    core.APPROVAL_SCOPES.clear()
-    core.PROGRESS_BUS.clear()
+    if "initialized" not in _STANDALONE_API_CACHE:
+        _STANDALONE_API_CACHE["initialized"] = True
+        _STANDALONE_API_CACHE["tmp_path"] = tmp_path
+        core.APPROVAL_QUEUE.clear()
+        core.APPROVAL_SCOPES.clear()
+        core.PROGRESS_BUS.clear()
+    # One real loopback server per TestClient(app, client=(...)) tuple the
+    # old tests built: own ephemeral port + own cookie jar (session
+    # isolation is load-bearing for the cross-session proof tests), with
+    # the client= IP stamped by the make_handler test seam.
+    app = serve_full_app(serve, api, host=host, auth_token=auth_token, client_host=client_host)
     return app, core, serve
 
 
-def _bootstrap_ui_session(client: TestClient) -> dict[str, str]:
+def _bootstrap_ui_session(client) -> dict[str, str]:
     """Load GET / like a real browser to establish the HttpOnly UI session cookie + meta CSRF token."""
     r = client.get("/")
     assert r.status_code == 200
@@ -61,7 +87,7 @@ def _bootstrap_ui_session(client: TestClient) -> dict[str, str]:
     }
 
 
-def _mint_ui_proof(client: TestClient, ui_headers: dict[str, str], approval_id: str) -> str:
+def _mint_ui_proof(client, ui_headers: dict[str, str], approval_id: str) -> str:
     res = client.post(
         f"/api/plugins/hark/approvals/{approval_id}/proof",
         headers={**ui_headers, "X-Hark-UI-Action": "click"},
@@ -142,15 +168,15 @@ def test_approval_proof_rejects_replay_expired_cross_action_and_cross_session():
     assert rejected.status == "rejected"
 
 
-def test_api_tier4_forged_ui_click_rejected_and_genuine_ui_flow_succeeds(tmp_path, monkeypatch):
-    app, core, _ = _standalone_app(tmp_path, monkeypatch)
+def test_api_tier4_forged_ui_click_rejected_and_genuine_ui_flow_succeeds(tmp_path, monkeypatch, serve_full_app):
+    app, core, _ = _standalone_app(tmp_path, monkeypatch, serve_full_app)
     applied: list[bool] = []
     t4 = core.APPROVAL_QUEUE.propose(
         "shell", "Delete temp", tier=4, payload={"command": "rm -rf /tmp/x"},
         callback=lambda item, ok: applied.append(ok),
     )
 
-    api_client = TestClient(app, client=("127.0.0.1", 50001))
+    api_client, _, _ = _standalone_app(tmp_path / "api", monkeypatch, serve_full_app)
     # Forged source="ui_click" from raw API caller MUST be 403
     r_forged = api_client.post(
         "/api/plugins/hark/approvals/answer",
@@ -167,12 +193,12 @@ def test_api_tier4_forged_ui_click_rejected_and_genuine_ui_flow_succeeds(tmp_pat
     assert r_mint_forged.status_code == 403
 
     # Genuine browser UI session A
-    ui_a = TestClient(app, client=("127.0.0.1", 50002))
+    ui_a, _, _ = _standalone_app(tmp_path / "ui_a", monkeypatch, serve_full_app)
     headers_a = _bootstrap_ui_session(ui_a)
     proof_a = _mint_ui_proof(ui_a, headers_a, t4.id)
 
     # Cross-session use of proof_a from UI session B MUST be 403
-    ui_b = TestClient(app, client=("127.0.0.1", 50003))
+    ui_b, _, _ = _standalone_app(tmp_path / "ui_b", monkeypatch, serve_full_app)
     headers_b = _bootstrap_ui_session(ui_b)
     r_cross = ui_b.post(
         "/api/plugins/hark/approvals/answer",
@@ -201,8 +227,8 @@ def test_api_tier4_forged_ui_click_rejected_and_genuine_ui_flow_succeeds(tmp_pat
     assert r_replay.status_code == 403
 
 
-def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, monkeypatch):
-    app, core, _ = _standalone_app(tmp_path, monkeypatch)
+def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, monkeypatch, serve_full_app):
+    app, core, _ = _standalone_app(tmp_path, monkeypatch, serve_full_app)
     t2_voice = core.APPROVAL_QUEUE.propose(
         "files", "Write a.py", tier=2,
         payload={"tool": "files", "args": {"action": "write", "path": "src/a.py"}, "scope_key": "files:write:src"},
@@ -216,7 +242,7 @@ def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, mo
         payload={"tool": "shell", "args": {"command": "rm -rf"}, "scope_key": "shell:workspace"},
     )
 
-    ui = TestClient(app, client=("127.0.0.1", 50004))
+    ui, _, _ = _standalone_app(tmp_path / "ui", monkeypatch, serve_full_app)
     headers = _bootstrap_ui_session(ui)
 
     t2_bad_scope = core.APPROVAL_QUEUE.propose(
@@ -272,8 +298,8 @@ def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, mo
     assert core.APPROVAL_QUEUE.get(t4_scope.id).status == "pending"
 
 
-def test_api_edit_answer_rejects_forged_ui_click_and_allows_genuine_ui_proof(tmp_path, monkeypatch):
-    app, core, _ = _standalone_app(tmp_path, monkeypatch)
+def test_api_edit_answer_rejects_forged_ui_click_and_allows_genuine_ui_proof(tmp_path, monkeypatch, serve_full_app):
+    app, core, _ = _standalone_app(tmp_path, monkeypatch, serve_full_app)
     proj = tmp_path / "proj"
     proj.mkdir()
     doc = proj / "notes.md"
@@ -286,7 +312,8 @@ def test_api_edit_answer_rejects_forged_ui_click_and_allows_genuine_ui_proof(tmp
     eid = parked["id"]
 
     # Tier 2 file edits preserve the existing voice-approval path.
-    ui = TestClient(app, client=("127.0.0.1", 50006))
+    ui, derived_core, _ = _standalone_app(tmp_path / "ui", monkeypatch, serve_full_app)
+    assert derived_core is core
     headers = _bootstrap_ui_session(ui)
     r_voice = ui.post(
         "/api/plugins/hark/edit/answer",
@@ -299,7 +326,7 @@ def test_api_edit_answer_rejects_forged_ui_click_and_allows_genuine_ui_proof(tmp
     # A UI click is still session-bound and uses a single-use proof.
     parked = core.edit_project_file({"path": "notes.md", "old": "voice", "new": "hark"})
     eid = parked["id"]
-    api_client = TestClient(app, client=("127.0.0.1", 50005))
+    api_client, _, _ = _standalone_app(tmp_path / "api", monkeypatch, serve_full_app)
     r_forged = api_client.post(
         "/api/plugins/hark/edit/answer",
         json={"id": eid, "approve": True, "source": "ui_click"},
@@ -418,16 +445,21 @@ def test_mission_tier4_approval_rejects_forged_resume_and_succeeds_with_proof(tm
     assert seen_calls == [(False, None), (True, "ui_click")]
 
 
-def test_non_loopback_host_exposure_requires_explicit_auth_boundary(tmp_path, monkeypatch):
+def test_non_loopback_host_exposure_requires_explicit_auth_boundary(tmp_path, monkeypatch, serve_full_app):
     # Fail closed on non-loopback bind without explicit auth token
     with pytest.raises(RuntimeError, match="non-loopback|auth"):
-        _standalone_app(tmp_path, monkeypatch, host="0.0.0.0", auth_token="")
+        _standalone_app(tmp_path, monkeypatch, serve_full_app, host="0.0.0.0", auth_token="")
     with pytest.raises(RuntimeError, match="non-loopback|auth"):
-        _standalone_app(tmp_path, monkeypatch, host="0.0.0.0", auth_token="too-short")
+        _standalone_app(tmp_path, monkeypatch, serve_full_app, host="0.0.0.0", auth_token="too-short")
 
-    # Loopback-bound app rejects non-loopback clients on ALL mutating routes (HTTP 403)
-    app_local, _, _ = _standalone_app(tmp_path / "local", monkeypatch, host="127.0.0.1", auth_token=None)
-    remote_to_local = TestClient(app_local, client=("192.168.1.50", 51000))
+    # Loopback-bound app rejects non-loopback clients on ALL mutating routes (HTTP 403).
+    # client_host="192.168.1.50" is the make_handler test seam (the stdlib
+    # analogue of TestClient client=): the socket is loopback, the request
+    # facts say remote -- exactly what the old TestClient tuple simulated.
+    # The server-stamping calls below each build their own instance; the
+    # evil_origin/remote clients are separate servers sharing the loaded
+    # core, which matches TestClient's per-client cookie isolation.
+    remote_to_local, _, _ = _standalone_app(tmp_path / "local_remote", monkeypatch, serve_full_app, client_host="192.168.1.50", host="127.0.0.1", auth_token=None)
     assert remote_to_local.get("/api/plugins/hark/privacy/export").status_code == 403
     assert remote_to_local.get("/").status_code == 403
     assert remote_to_local.post("/api/plugins/hark/settings", json={"voice": "Puck"}).status_code == 403
@@ -435,7 +467,7 @@ def test_non_loopback_host_exposure_requires_explicit_auth_boundary(tmp_path, mo
     assert remote_to_local.post("/api/plugins/hark/approvals/answer", json={"id": "x", "approve": True}).status_code == 403
 
     # Loopback client with non-localhost Origin is rejected (CSRF protection)
-    evil_origin = TestClient(app_local, client=("127.0.0.1", 51001))
+    evil_origin, _, _ = _standalone_app(tmp_path / "local_evil", monkeypatch, serve_full_app, host="127.0.0.1", auth_token=None)
     assert evil_origin.post(
         "/api/plugins/hark/settings",
         json={"voice": "Puck"},
@@ -444,8 +476,7 @@ def test_non_loopback_host_exposure_requires_explicit_auth_boundary(tmp_path, mo
 
     # Non-loopback app WITH strong auth token requires Bearer auth on non-loopback mutating routes
     token = "hark-remote-boundary-token-2026"
-    app_remote, _, _ = _standalone_app(tmp_path / "remote", monkeypatch, host="0.0.0.0", auth_token=token)
-    remote = TestClient(app_remote, client=("192.168.1.50", 51002))
+    remote, _, _ = _standalone_app(tmp_path / "remote_client", monkeypatch, serve_full_app, client_host="192.168.1.50", host="0.0.0.0", auth_token=token)
     assert remote.get("/api/plugins/hark/privacy/export").status_code == 401
     assert remote.get("/").status_code == 401
     assert remote.post("/api/plugins/hark/settings", json={"voice": "Puck"}).status_code == 401
@@ -464,10 +495,10 @@ def test_non_loopback_host_exposure_requires_explicit_auth_boundary(tmp_path, mo
     assert ok_res.status_code == 200, ok_res.text
 
 
-def test_forge_mutation_endpoints_enforce_ui_session_boundary(tmp_path, monkeypatch):
+def test_forge_mutation_endpoints_enforce_ui_session_boundary(tmp_path, monkeypatch, serve_full_app):
     from hark.forge.store import ForgeStore
 
-    app, _, _ = _standalone_app(tmp_path, monkeypatch, host="127.0.0.1")
+    app, _, _ = _standalone_app(tmp_path, monkeypatch, serve_full_app, host="127.0.0.1")
     store = ForgeStore(base_dir=tmp_path / "forge")
     store.upsert_item(
         {
@@ -492,12 +523,12 @@ def test_forge_mutation_endpoints_enforce_ui_session_boundary(tmp_path, monkeypa
     monkeypatch.setattr("hark.forge.store.FORGE_STORE", store)
 
     # Raw API caller without UI session cookie + token MUST be 403 on Forge rollback & delete
-    raw = TestClient(app, client=("127.0.0.1", 52001))
+    raw, _, _ = _standalone_app(tmp_path / "raw", monkeypatch, serve_full_app)
     assert raw.post("/api/plugins/hark/forge/custom_note/rollback", json={}).status_code == 403
     assert raw.delete("/api/plugins/hark/forge/custom_note").status_code == 403
 
     # Genuine UI session succeeds on Forge rollback & delete
-    ui = TestClient(app, client=("127.0.0.1", 52002))
+    ui, _, _ = _standalone_app(tmp_path / "ui", monkeypatch, serve_full_app)
     headers = _bootstrap_ui_session(ui)
     r_rb = ui.post("/api/plugins/hark/forge/custom_note/rollback", json={}, headers=headers)
     assert r_rb.status_code == 200, r_rb.text
