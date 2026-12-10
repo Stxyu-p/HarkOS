@@ -135,9 +135,10 @@ def oauth_access_token(name: str, home_dir: Optional[Path] = None) -> str:
 class _McpHttpSession:
     """Streamable-HTTP MCP session: one POST per request, JSON or SSE body, session id echoed back."""
 
-    def __init__(self, cfg: dict[str, Any], name: str = "") -> None:
+    def __init__(self, cfg: dict[str, Any], name: str = "", home_dir: Optional[Path] = None) -> None:
         self.cfg = cfg
         self.name = str(name or "")
+        self.home_dir = home_dir
         self._lock = threading.RLock()
         self._session_id = ""
         self._next_id = 2
@@ -154,7 +155,7 @@ class _McpHttpSession:
         headers.update({str(k): str(v) for k, v in (self.cfg.get("headers") or {}).items()})
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
-        token = oauth_access_token(self.name)
+        token = oauth_access_token(self.name, home_dir=self.home_dir)
         if token:
             headers["Authorization"] = f"Bearer {token}"
         return headers
@@ -427,13 +428,22 @@ class _McpStdioSession:
                 try:
                     proc.wait(timeout=0.5)
                 except subprocess.TimeoutExpired:
-                    try:
-                        if os.name != "nt":
+                    if os.name == "nt":
+                        try:
+                            subprocess.run(
+                                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                                capture_output=True, timeout=3.0, stdin=subprocess.DEVNULL,
+                            )
+                        except (OSError, subprocess.SubprocessError):
+                            try:
+                                proc.terminate()
+                            except OSError:
+                                pass
+                    else:
+                        try:
                             os.killpg(proc.pid, signal.SIGTERM)
-                        else:
-                            proc.terminate()
-                    except (OSError, ProcessLookupError):
-                        pass
+                        except (OSError, ProcessLookupError):
+                            pass
                     try:
                         proc.wait(timeout=0.5)
                     except subprocess.TimeoutExpired:
@@ -488,15 +498,17 @@ def shutdown_mcp_servers() -> None:
         session.close()
 
 
-def _session_for(server: str, cfg: dict[str, Any]) -> Any:
+def _session_for(server: str, cfg: dict[str, Any], home_dir: Optional[Path] = None) -> Any:
     key, signature = str(server), _config_signature(cfg)
     with _SESSIONS_LOCK:
         entry = _SESSIONS.get(key)
         if entry is not None and entry[0] == signature and entry[1].is_alive:
+            if home_dir is not None and hasattr(entry[1], "home_dir"):
+                entry[1].home_dir = home_dir
             return entry[1]
         if entry is not None:
             entry[1].close()
-        session = (_McpHttpSession(cfg, key) if str(cfg.get("url") or "").strip()
+        session = (_McpHttpSession(cfg, key, home_dir=home_dir) if str(cfg.get("url") or "").strip()
                    else _McpStdioSession(cfg))
         _SESSIONS[key] = (signature, session)
         return session
@@ -508,16 +520,20 @@ def _rpc_exchange(
     params: Optional[dict[str, Any]] = None,
     timeout: float = 15.0,
     server: str = "__default__",
+    home_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Reuse one initialized process per server; auto-restart once on broken pipe/EOF (never on timeout)."""
+    def _open_session():
+        return _session_for(server, cfg, home_dir=home_dir) if home_dir is not None else _session_for(server, cfg)
+
     try:
-        return _session_for(server, cfg).request(method, params, timeout=timeout)
+        return _open_session().request(method, params, timeout=timeout)
     except RuntimeError as exc:
         msg = str(exc).lower()
         if "connection was lost" not in msg and "exited before replying" not in msg:
             raise
         _close_session(server)
-        return _session_for(server, cfg).request(method, params, timeout=timeout)
+        return _open_session().request(method, params, timeout=timeout)
 
 
 def add_mcp_server(name: str, command: str = "", args: Optional[list[str]] = None,
@@ -578,7 +594,7 @@ def list_server_tools(server: str, home_dir: Optional[Path] = None, timeout: flo
     if not cfg.get("enabled", True):
         return {"error": f"MCP server '{server}' is turned off. Turn it on first."}
     try:
-        res = _rpc_exchange(cfg, "tools/list", {}, timeout=timeout, server=server)
+        res = _rpc_exchange(cfg, "tools/list", {}, timeout=timeout, server=server, home_dir=home_dir)
     except Exception as exc:
         return {"error": f"Could not list tools on '{server}': {exc}"}
     tools = []
@@ -607,7 +623,7 @@ def call_server_tool(
     if not tool:
         return {"error": "tool name is required."}
     try:
-        res = _rpc_exchange(cfg, "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, server=server)
+        res = _rpc_exchange(cfg, "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, server=server, home_dir=home_dir)
     except Exception as exc:
         err_out: dict[str, Any] = {"error": f"MCP tool '{server}/{tool}' failed: {exc}"}
         if (server, tool) in _SCHEMA_CACHE:

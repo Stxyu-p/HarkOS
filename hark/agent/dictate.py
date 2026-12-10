@@ -307,8 +307,8 @@ class DictateEngine:
             return str(self._transcribe_fn(wav_path, ladder) or "").strip()
         audio_b64 = base64.b64encode(Path(wav_path).read_bytes()).decode("ascii")
         try:
-            import hark_pool
-            keys = hark_pool.load_pool_keys()
+            from ..llm import pool as _pool
+            keys = _pool.load_pool_keys()
         except Exception:
             keys = [k for k in (os.environ.get("GEMINI_API_KEY", "").strip(),) if k]
         if not keys:

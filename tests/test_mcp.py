@@ -305,3 +305,19 @@ def test_an_expired_token_is_refreshed(tmp_path, monkeypatch):
     monkeypatch.setattr(hark_mcp_oauth, "_post_form",
                         lambda url, fields, timeout=20: {"access_token": "new", "expires_in": 3600})
     assert hark_mcp_oauth.access_token("s", home_dir=tmp_path) == "new"
+
+
+def test_http_session_passes_home_dir_to_oauth_token(tmp_path, monkeypatch):
+    import hark_mcp
+
+    seen = []
+    monkeypatch.setattr(
+        hark_mcp,
+        "oauth_access_token",
+        lambda name, home_dir=None: (seen.append((name, home_dir)), "tok-xyz")[1],
+    )
+    sess = hark_mcp._McpHttpSession({"url": "https://example.com/mcp", "auth": "oauth"}, name="notion", home_dir=tmp_path)
+    hdrs = sess._headers()
+    assert hdrs["Authorization"] == "Bearer tok-xyz"
+    assert seen == [("notion", tmp_path)]
+

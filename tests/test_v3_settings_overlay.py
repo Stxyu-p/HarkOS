@@ -491,3 +491,45 @@ def test_overlay_route_toggle_and_cli_flag(tmp_path, monkeypatch, serve_full_app
 
     r_off = client.post("/api/plugins/hark/orb/overlay/toggle", json={"enabled": False})
     assert r_off.status_code == 200 and r_off.json() == {"ok": True, "running": False}
+
+
+def test_create_session_uses_effective_agent_name_for_persona(tmp_path, monkeypatch):
+    import hark_core
+
+    hark_home = tmp_path / "hark_home"
+    hark_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HARK_HOME", str(hark_home))
+    monkeypatch.setattr(hark_core, "resolve_api_key", lambda: ("test-api-key", "env"))
+    monkeypatch.setattr(hark_core, "_google_request", lambda url, key, body: {"name": "tok-mika"})
+
+    out = hark_core.create_session({"persona": "mika"})
+    expected = hark_core.effective_agent_name(hark_core.load_settings(), "mika")
+    assert out["agent_name"] == expected
+    assert out["agent_name"] != hark_core.agent_name()
+
+
+def test_write_settings_patch_concurrent_threads_preserve_keys(tmp_path, monkeypatch):
+    import hark_host
+
+    settings_file = tmp_path / "config.json"
+    monkeypatch.setattr(hark_host, "_standalone_config_path", lambda: settings_file)
+
+    errors: list[BaseException] = []
+
+    def _worker(idx: int):
+        try:
+            hark_host.write_settings_patch("hark", {f"k_{idx}": idx})
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not errors
+    saved = json.loads(settings_file.read_text(encoding="utf-8"))
+    for i in range(12):
+        assert saved[f"k_{i}"] == i
+

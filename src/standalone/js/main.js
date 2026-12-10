@@ -95,12 +95,21 @@ export function bootApp(deps = {}) {
     studio.renderProgressPill()
     try {
       const res = await api.orbPointAsk()
+      if (!res || res.ok === false) {
+        throw new Error((res && res.error) || 'Point & Ask failed')
+      }
       const win = (res && res.window) || 'cursor region'
       const detail = `Captured ${win}${res && res.bytes ? ` (${Math.round(res.bytes / 1024)} KB)` : ''}`
       state.latestProgress = { kind: 'point_ask', step: 'Point & Ask captured', detail, pct: 100, status: 'done', ts: Date.now() }
       state.progressLog.push(state.latestProgress)
       pulseGesture('pass', 1000)
       studio.renderProgressPill()
+      if (res.image && engine.snapshot().phase === 'live' && typeof engine.sendImage === 'function') {
+        engine.sendImage(res.image, res.mime || 'image/jpeg')
+        if (typeof engine.injectNotice === 'function') {
+          engine.injectNotice(`[System] Point & Ask cursor screenshot attached (${win}). Answer what the user points at.`)
+        }
+      }
       state.localNotes.push({ role: 'system', text: `Point & Ask: ${detail}` })
       if (state.localNotes.length > 20) state.localNotes.shift()
       studio.render(engine.snapshot())
@@ -118,8 +127,7 @@ export function bootApp(deps = {}) {
   }
 
   async function activateMika() {
-    engine.switchPersona('mika')
-    engine.switchVoice('Callirrhoe')
+    engine.switchPersona('mika', 'Callirrhoe')
     await saveSettings(MIKA_PRESET, 'Loaded Mika (มิกะ) · Callirrhoe')
   }
 
@@ -530,8 +538,17 @@ export function bootApp(deps = {}) {
         if (cmd && cmd.source === 'hotkey') dictate.refresh()
         else dictate.toggleRecord('translate_en')
       }
-      else if (action === 'toggle_orb') toggleFloatingOrb()
-      else if (action === 'point_ask') runPointAsk()
+      else if (action === 'toggle_orb') {
+        if (cmd && cmd.source === 'hotkey') loadStatus()
+        else toggleFloatingOrb()
+      }
+      else if (action === 'point_ask') {
+        if (cmd && cmd.source === 'hotkey') {
+          if (snap.phase === 'live') runPointAsk()
+        } else {
+          runPointAsk()
+        }
+      }
     }
   })
 

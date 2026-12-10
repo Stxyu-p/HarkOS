@@ -616,14 +616,15 @@ function createGeminiLiveEngine(env) {
     set({ muted: next })
   }
 
-  function switchPersona(persona) {
+  function switchPersona(persona, voice) {
+    const nextVoice = voice || state.voice
     if (state.phase !== 'live') {
-      set({ persona })
+      set(voice ? { persona, voice: nextVoice } : { persona })
 
       return
     }
 
-    void reconnect('swap', { persona, voice: state.voice })
+    void reconnect('swap', { persona, voice: nextVoice })
   }
 
   function switchVoice(voice) {
@@ -673,6 +674,13 @@ function createGeminiLiveEngine(env) {
     return true
   }
 
+  function sendImage(base64Data, mimeType = 'image/jpeg') {
+    if (!base64Data || state.phase !== 'live') {
+      return false
+    }
+    return send({ realtimeInput: { video: { data: String(base64Data), mimeType: String(mimeType || 'image/jpeg') } } })
+  }
+
   return {
     start,
     stop,
@@ -682,6 +690,7 @@ function createGeminiLiveEngine(env) {
     switchVoice,
     switchModel,
     sendText,
+    sendImage,
     injectNotice,
     subscribe,
     snapshot,

@@ -35,7 +35,7 @@ def _tokens_dir(home_dir: Optional[Path] = None) -> Path:
     if home_dir is not None:
         base = Path(home_dir).expanduser()
     else:
-        from hark_paths import resolve_user_paths
+        from hark.core.paths import resolve_user_paths
         base = resolve_user_paths().root
     return base / "mcp-tokens"
 

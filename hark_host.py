@@ -11,9 +11,12 @@ import json
 import logging
 import os
 from pathlib import Path
+import threading
 from typing import Any, Optional, Sequence
+import uuid
 
 logger = logging.getLogger(__name__)
+_SETTINGS_LOCK = threading.Lock()
 
 
 def is_standalone() -> bool:
@@ -48,12 +51,19 @@ def read_raw_settings(_plugin_id: str = "hark") -> dict[str, Any]:
 
 def write_settings_patch(_plugin_id: str, clean: dict[str, Any]) -> None:
     path = _standalone_config_path()
-    current = read_raw_settings(_plugin_id)
-    current.update(clean)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    with _SETTINGS_LOCK:
+        current = read_raw_settings(_plugin_id)
+        current.update(clean)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(path)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def resolve_api_key(env_names: Sequence[str], pool_module: Any = None) -> tuple[Optional[str], Optional[str]]:

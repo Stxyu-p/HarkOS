@@ -1238,3 +1238,40 @@ def test_main_unknown_backend_exits_2(tmp_path):
     with pytest.raises(OSError):
         with _socket.create_connection(("127.0.0.1", port), timeout=2):
             pass
+
+
+@pytest.mark.parametrize(
+    "header_val,expected_prefix",
+    [
+        ("-1", "HTTP/1.1 400"),
+        ("abc", "HTTP/1.1 400"),
+        (str(64 * 1024 * 1024), "HTTP/1.1 413"),
+    ],
+)
+def test_content_length_validation_returns_400_and_413(live, header_val, expected_prefix):
+    import socket
+
+    port, _core, _commands, _serve = live
+    _sid, ui_token, cookie = _get_session(port)
+    cookie_pair = cookie.split(";", 1)[0]
+    raw_req = (
+        f"POST /api/plugins/hark/commands HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{port}\r\n"
+        f"Origin: http://127.0.0.1:{port}\r\n"
+        f"Cookie: {cookie_pair}\r\n"
+        f"X-Hark-UI-Token: {ui_token}\r\n"
+        f"Content-Type: application/json\r\n"
+        f"Content-Length: {header_val}\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("ascii")
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(raw_req)
+        raw = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            raw += chunk
+    text = raw.decode("utf-8", "replace")
+    assert text.startswith(expected_prefix), text[:200]
+

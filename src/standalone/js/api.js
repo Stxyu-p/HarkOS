@@ -61,6 +61,7 @@ export const api = {
   testBrain: cfg => rest('/brain/test', { method: 'POST', body: cfg }),
   trinity: () => rest('/trinity'),
   mcpList: () => rest('/mcp'),
+  mcpInspect: name => rest('/mcp?inspect=' + encodeURIComponent(name)),
   mcpAdd: payload => rest('/mcp', { method: 'POST', body: payload }),
   mcpEnable: (name, enabled) => rest(`/mcp/${encodeURIComponent(name)}/enable`, { method: 'POST', body: { enabled: Boolean(enabled) } }),
   mcpAuthorize: name => rest(`/mcp/${encodeURIComponent(name)}/authorize`, { method: 'POST' }),

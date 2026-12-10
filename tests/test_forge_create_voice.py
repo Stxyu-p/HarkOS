@@ -112,3 +112,18 @@ def test_forge_create_with_explicit_spec_never_calls_brain(tmp_path):
     assert out.get("ok") is True, out
     assert store.get_item("manual_routine") is not None
     assert brain.calls == []
+
+
+def test_forge_create_reads_instruction_from_params_json(tmp_path):
+    import hark_tools
+
+    store = _store(tmp_path)
+    brain = _FakeBrain(_valid_routine_json(id="voice_from_params"))
+    out = hark_tools.v3_forge(
+        {"action": "create", "kind": "routine", "params": json.dumps({"instruction": "สร้าง routine เปิด notepad"})},
+        {"forge_store": store, "forge_brain": brain},
+    )
+    assert out.get("ok") is True, out
+    assert store.get_item("voice_from_params") is not None
+    assert brain.calls
+

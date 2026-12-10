@@ -396,6 +396,7 @@
 
       function handleProgressEvent(ev) {
         if (!ev || typeof ev !== 'object') return
+        const kind = String(ev.kind || '').toLowerCase()
         const step = String(ev.step || '')
         const detail = String(ev.detail || '')
         const status = String(ev.status || 'working').toLowerCase()
@@ -405,10 +406,28 @@
           state.missionTotal = Number(meta.mission_total)
           state.missionStep = Number(meta.mission_step || 0)
         }
-        state.working = status === 'working'
-        state.mood = status === 'error' ? 'error' : (status === 'working' ? 'thinking' : 'speaking')
-        state.gesture = String(meta.gesture || inferGesture(step, status))
-        state.output = status === 'working' ? 0.25 : 0.45
+        if (kind === 'dictate') {
+          if (status === 'error' || step === 'error') {
+            state.working = false
+            state.mood = 'error'
+            state.gesture = String(meta.gesture || inferGesture(step, status))
+          } else if (step === 'done' || status === 'ok') {
+            state.working = false
+            state.mood = 'idle'
+            state.gesture = String(meta.gesture || 'pass')
+          } else {
+            state.working = true
+            state.mood = 'dictate'
+            state.gesture = String(meta.gesture || 'typing')
+          }
+          state.output = state.working ? 0.25 : 0.0
+          touchActivity()
+        } else {
+          state.working = status === 'working'
+          state.mood = status === 'error' ? 'error' : (status === 'working' ? 'thinking' : 'speaking')
+          state.gesture = String(meta.gesture || inferGesture(step, status))
+          state.output = status === 'working' ? 0.25 : 0.45
+        }
 
         if (detail || step) {
           pushCard({ id: ev.kind + ':' + step, title: step || ev.kind || 'Progress', detail, status, pct: ev.pct })
@@ -454,7 +473,10 @@
           if (data.agent_name) {
             state.agentName = String(data.agent_name)
           }
-          if (Number(data.approvals_pending || 0) > 0) {
+          const pendingCount = Array.isArray(data.approvals_pending)
+            ? data.approvals_pending.length
+            : Number(data.approvals_pending || 0)
+          if (pendingCount > 0) {
             state.mood = 'tier4'
             state.gesture = 'waiting'
           }
@@ -493,7 +515,7 @@
           sse.addEventListener('ambient', e => {
             try {
               const amb = JSON.parse(e.data)
-              if (amb && amb.dictate_active) {
+              if (amb && (amb.dictate_active || amb.dictate_recording)) {
                 state.mood = 'dictate'
                 state.gesture = 'typing'
                 touchActivity()

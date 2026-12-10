@@ -121,3 +121,24 @@ def test_read_aloud_docx_path_guards_still_hold(home, core, monkeypatch):
     assert "outside the project" in blocked or "Blocked by" in blocked, blocked
     hidden = core.run_server_tool("read_aloud", {"source": ".hidden.docx"})["error"]
     assert "Hidden" in hidden or "Blocked by" in hidden, hidden
+
+
+def test_read_aloud_bookmark_reload_preserves_6000_char_local_limit(home, core, monkeypatch):
+    tools = core._tools()
+    root = home.path / "docs"
+    root.mkdir(parents=True, exist_ok=True)
+    # 12000 chars: 5000 chars/chunk => 3 chunks; 3000 chars/chunk => 4 chunks
+    (root / "long.txt").write_text(("alpha beta gamma delta. " * 500), encoding="utf-8")
+    monkeypatch.setattr(core, "load_settings", lambda: {**_settings(core, root), "tts_voice": "auto"})
+    monkeypatch.setattr(core._tts().SPEAKER, "speak", lambda text, voice="": {"status": "speaking", "engine": "fake"})
+    _reset_reader(tools)
+
+    start_out = core.run_server_tool("read_aloud", {"source": "long.txt", "speak": "local", "chars": 5000})
+    assert start_out["status"] == "speaking_local", start_out
+    expected_total = start_out["total_chunks"]
+    assert expected_total <= 3
+
+    _reset_reader(tools)
+    resumed_status = core.run_server_tool("read_aloud", {"action": "status", "speak": "local"})
+    assert resumed_status["total_chunks"] == expected_total
+

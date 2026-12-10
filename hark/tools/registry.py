@@ -9,22 +9,20 @@ Execution order in ToolPipeline.execute():
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 import re
+import threading
 import time
 import uuid
 from typing import Any, Callable, Optional, Union
+
+from hark.core.policy import secret_block_reason as _policy_secret_reason
 
 TierResolver = Union[int, Callable[[dict[str, Any], dict[str, Any]], int]]
 ToolHandler = Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
 VerifyHook = Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], Optional[dict[str, Any]]]
 IncidentHook = Callable[[str, str, dict[str, Any], dict[str, Any]], None]
 
-_FALLBACK_SECRET_RE = re.compile(
-    r"(^|[\\/])(\.env(\.[^\\/]*)?|\.ssh|\.gnupg|\.aws|keys\.json|login\s+data|"
-    r"cookies(\.sqlite)?|.*\.(pem|key|pfx|p12)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|"
-    r".*(secret|credential).*)($|[\\/])",
-    re.IGNORECASE,
-)
 _PATH_KEYS = frozenset({"path", "root", "file", "target", "source", "dest", "dst", "src", "cwd", "command", "cmd"})
 
 
@@ -32,20 +30,8 @@ def _policy_secret_check(value: str) -> Optional[str]:
     text = str(value or "").strip()
     if not text:
         return None
-    try:
-        from hark.core import policy as _policy  # type: ignore[import-not-found]
-        reason_fn = getattr(_policy, "secret_block_reason", None)
-        if callable(reason_fn):
-            res = reason_fn(text)
-            if res:
-                return str(res)
-        elif callable(getattr(_policy, "is_secret_path", None)) and _policy.is_secret_path(text):
-            return f"Blocked by secret guard: {text}"
-    except Exception:
-        pass
-    if _FALLBACK_SECRET_RE.search(text):
-        return f"Blocked by hard secret guard: {text}"
-    return None
+    reason = _policy_secret_reason(text)
+    return str(reason) if reason else None
 
 
 @dataclass(frozen=True)
@@ -60,6 +46,8 @@ class ToolSpec:
     progress_label: str = ""
     setting: Optional[str] = None
     default_enabled: bool = True
+    posix_only: bool = False
+    delegate_gate: bool = False
     async_reply: bool = False
     where: str = "server"
     verify: Optional[VerifyHook] = None
@@ -77,6 +65,8 @@ class ToolSpec:
         return decl
 
     def is_enabled(self, settings: dict[str, Any]) -> bool:
+        if self.posix_only and os.name != "posix":
+            return False
         return True if self.setting is None else bool(settings.get(self.setting, self.default_enabled))
 
     def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
@@ -350,7 +340,7 @@ class ToolPipeline:
             return {"error": err, "code": "unknown_tool"}
 
         # 1. Enabled Check
-        if not spec.is_enabled(self._load_settings(call_ctx)):
+        if not spec.delegate_gate and not spec.is_enabled(self._load_settings(call_ctx)):
             return {"error": f"Tool '{spec.name}' is disabled ({spec.setting}).", "code": "disabled", "tool": spec.name}
 
         # 2. Secret Guard

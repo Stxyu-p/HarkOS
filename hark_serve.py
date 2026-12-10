@@ -714,6 +714,9 @@ def main(argv: list[str] | None = None) -> int:
             if bound:
                 desc = ", ".join(f"{k}={v}" for k, v in bound.items())
                 print(f"hark global hotkeys active: {desc}")
+            if getattr(listener, "failed", None):
+                conflicts = ", ".join(f"{k}={v}" for k, v in listener.failed.items())
+                print(f"hark global hotkey conflicts: {conflicts}", file=sys.stderr)
 
     overlay_started = False
     if args.overlay:
@@ -750,10 +753,18 @@ def main(argv: list[str] | None = None) -> int:
                 auth_token=os.environ.get("HARK_AUTH_TOKEN"), core=core,
             )
     finally:
-        if overlay_started:
+        overlay_mod = sys.modules.get("hark.overlay")
+        ctrl = getattr(overlay_mod, "OVERLAY", None) if overlay_mod is not None else None
+        if overlay_started or (ctrl is not None and ctrl.is_running()):
             api_mod._toggle_overlay_sync(core, False)
         if listener is not None:
             listener.stop()
+        mcp_mod = sys.modules.get("hark_mcp")
+        if mcp_mod is not None and callable(getattr(mcp_mod, "shutdown_mcp_servers", None)):
+            try:
+                mcp_mod.shutdown_mcp_servers()
+            except Exception:
+                pass
     return 0
 
 

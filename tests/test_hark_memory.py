@@ -135,3 +135,33 @@ def test_memcore_search_uses_explicit_store_binding(monkeypatch):
 
     call = next(call for call in core.calls if call and "search" in call)
     assert call[:3] == ("--db", str(Path("~/isolated/memory.db").expanduser().resolve()), "search")
+
+
+def test_active_memory_provider_autodetects_memcore_binary(monkeypatch):
+    monkeypatch.setattr(hark_memory.shutil, "which", lambda name: "/usr/local/bin/memcore" if name == "memcore" else None)
+    assert hark_memory.active_memory_provider_name() == "memcore"
+    monkeypatch.setattr(hark_memory.shutil, "which", lambda _name: None)
+    assert hark_memory.active_memory_provider_name() == ""
+
+
+def test_remember_falls_back_to_native_memory_file(tmp_path, monkeypatch):
+    home = tmp_path / "profile"
+    home.mkdir(parents=True)
+
+    class NativeCore(FakeCore):
+        def _home(self):
+            return home
+
+        def effective_memory_provider(self, _settings=None):
+            return "native"
+
+    core = NativeCore()
+    monkeypatch.setattr(hark_memory, "_core", lambda: core)
+    monkeypatch.setattr(hark_memory, "_CORE_REF", core)
+
+    out = hark_memory.remember("ชอบกาแฟดำไม่ใส่น้ำตาล", "preference")
+    assert out["status"] == "saved"
+    assert out["provider"] == "native"
+    hits = hark_memory.builtin_memory("กาแฟดำ")
+    assert any("ชอบกาแฟดำไม่ใส่น้ำตาล" in h for h in hits)
+

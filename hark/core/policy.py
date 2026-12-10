@@ -244,7 +244,19 @@ _TIER1_SAFE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _REDIRECT_RE = re.compile(r"(?:^|[^0-9])>>?(?!=)")
 
 
+_SECRET_ENV_RE = re.compile(
+    r"(?:^env:|\$env:|get-childitem\s+env:|get-item\s+env:|"
+    r"(?:gemini_(?:live_)?api_key|google_api_key|hark_auth_token|openai_api_key|"
+    r"github_personal_access_token|[a-z0-9_]*(?:secret|token|password|api_key)[a-z0-9_]*))",
+    re.IGNORECASE,
+)
+
+
 def _command_touches_secret(segment: str) -> Optional[str]:
+    if re.search(r"^\s*(?:printenv|env|set)(?:\s|$)", segment, re.IGNORECASE):
+        return "Blocked by Hard Secret Blocklist (environment variable dump)"
+    if re.search(r"\b(?:gci|get-childitem|dir|ls|get-item|gi|cat|type|get-content)\s+(?:-[a-z]+\s+)*env:", segment, re.IGNORECASE):
+        return "Blocked by Hard Secret Blocklist (PowerShell env: drive access)"
     try:
         tokens = shlex.split(segment, posix=False)
     except ValueError:
@@ -253,6 +265,8 @@ def _command_touches_secret(segment: str) -> Optional[str]:
         cleaned = token.strip().strip('"').strip("'")
         if not cleaned or cleaned.startswith("-"):
             continue
+        if _SECRET_ENV_RE.search(cleaned):
+            return f"Blocked by Hard Secret Blocklist (sensitive env reference): {cleaned}"
         reason = secret_block_reason(cleaned)
         if reason:
             return reason

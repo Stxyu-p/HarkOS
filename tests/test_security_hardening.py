@@ -58,3 +58,43 @@ def test_file_scans_do_not_follow_symlink_directories_or_files(tmp_path):
 
     grep = fs_grep("outside-scope-secret", root="", ctx=ctx)
     assert grep["count"] == 0
+
+
+@pytest.mark.parametrize("command", [
+    "printenv",
+    "env",
+    "set",
+    "gci env:",
+    "Get-ChildItem env:",
+    "echo $env:GEMINI_API_KEY",
+])
+def test_shell_classifier_flags_env_secret_probes_tier4(command):
+    result = classify_shell_command(command)
+    assert result["tier"] == AutonomyTier.TIER_4_CLICK_ONLY
+    assert result["click_only"] is True
+
+
+def test_shell_classifier_allows_powershell_set_cmdlets():
+    result = classify_shell_command("Set-Location src")
+    assert result["tier"] < AutonomyTier.TIER_4_CLICK_ONLY
+    assert result["click_only"] is False
+
+
+def test_legacy_edit_line_and_undo_edit_require_non_zero_tier(tmp_path, monkeypatch):
+    import hark_core
+    import hark_tools
+
+    hark_tools.register_core_tools(hark_core)
+    assert hark_tools.REGISTRY.get("edit_line").tier == 2
+    assert hark_tools.REGISTRY.get("undo_edit").tier == 4
+
+    monkeypatch.setattr(
+        hark_core,
+        "load_settings",
+        lambda: {**hark_core.DEFAULT_SETTINGS, "project_root": str(tmp_path), "file_tools": True, "file_edits": True},
+    )
+    hark_core.APPROVAL_QUEUE.clear()
+    res = hark_core.run_server_tool("undo_edit", {"path": "a.py"}, context={})
+    assert res["status"] == "needs_approval"
+    assert res["tier"] == 4
+

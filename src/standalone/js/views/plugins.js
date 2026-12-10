@@ -428,9 +428,23 @@ export function createPluginsView(ctx) {
     const insp = e.target.closest('[data-mcp-inspect]')
     if (insp) {
       const name = insp.dataset.mcpInspect
-      if (expandedMcp.has(name)) expandedMcp.delete(name)
-      else expandedMcp.add(name)
+      if (expandedMcp.has(name)) {
+        expandedMcp.delete(name)
+        renderMcp()
+        return
+      }
+      expandedMcp.add(name)
       renderMcp()
+      const srv = (state.mcpServers || []).find(s => (s.name || s.id) === name)
+      if (srv && srv.enabled !== false && (!Array.isArray(srv.tools) || !srv.tools.length)) {
+        try {
+          const info = await api.mcpInspect(name)
+          if (info && Array.isArray(info.tools)) {
+            srv.tools = info.tools
+            renderMcp()
+          }
+        } catch (err) { toast(err.message || `Inspect "${name}" failed`) }
+      }
       return
     }
     const del = e.target.closest('[data-mcp-del]')

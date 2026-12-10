@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from hark_paths import resolve_user_paths
+from hark.core.paths import resolve_user_paths
 
 
 def _core_from_resolver(core_resolver=None):

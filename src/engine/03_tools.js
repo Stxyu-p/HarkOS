@@ -156,6 +156,9 @@ function harkTools(env, store, link, wire) {
   }
 
   function formatAsyncNotice(name, result) {
+    if (result && result.status === 'needs_approval') {
+      return `[System] ${name} needs approval (Tier ${result.tier || 2}): ${harkClip(result.summary || result.action || '', 240)}. Wait for approval.`
+    }
     if (result && result.error) {
       return `[System] ${name} failed: ${harkClip(String(result.error), 260)}. Tell the user briefly.`
     }
@@ -226,6 +229,9 @@ function harkTools(env, store, link, wire) {
               })
             }
             void work.then(finalResult => {
+              if (finalResult && finalResult.edit_approval) {
+                set({ editApproval: finalResult.edit_approval })
+              }
               const outcome = harkToolOutcome(finalResult)
               finishActivity(item, outcome.status === 'ok' ? 'done' : 'error',
                              outcome.status === 'ok' ? item.detail : outcome.detail)

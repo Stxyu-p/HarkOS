@@ -876,7 +876,8 @@ def create_session(body: dict[str, Any]) -> dict[str, Any]:
     if not name:
         raise GeminiApiError(502, "Gemini did not return a session token.")
     return {"token": name, "ws_url": WS_URL, "model": model, "voice": voice, "persona": persona,
-            "persona_label": _persona_label(persona, settings), "agent_name": agent_name(),
+            "persona_label": _persona_label(persona, settings),
+            "agent_name": effective_agent_name(settings, persona),
             "voice_approval": bool(settings.get("voice_approval")), "tools": routes,
             "project_root": str(settings.get("project_root") or ""),
             "tool_earcon": bool(settings.get("tool_earcon", True)),
@@ -1177,9 +1178,23 @@ def capture_evolution_incident(
         return None
 
 
+def _dictate_llm_fn(system_prompt: str, user_text: str) -> str:
+    """Run brain post-processing for translate_en / rewrite dictate modes when configured."""
+    if str(system_prompt or "").startswith("Clean dictation"):
+        return user_text
+    try:
+        brain = get_brain_client()
+        if not (brain.config.api_key or brain.config.base_url):
+            return user_text
+        res = brain.chat([{"role": "user", "content": user_text}], system=system_prompt, max_tokens=1024)
+        return str((res or {}).get("text") or "").strip() or user_text
+    except Exception:
+        return user_text
+
+
 MISSION_RUNNER = MissionRunner(restore_on_init=False, incident_callback=capture_evolution_incident)
 EVOLUTION_ENGINE = EvolutionEngine()
-DICTATE_ENGINE = DictateEngine()
+DICTATE_ENGINE = DictateEngine(llm_fn=_dictate_llm_fn)
 TRINITY: dict[str, Any] = {
     "memcore": MemCoreBridge(enabled=True),
     "skill_proof": SkillProofBridge(enabled=True),
@@ -1252,7 +1267,7 @@ def get_dictate_engine() -> DictateEngine:
             return DICTATE_ENGINE
         eng = _DICTATE_CACHE.get(key)
         if eng is None:
-            eng = DictateEngine(base_dir=base)
+            eng = DictateEngine(base_dir=base, llm_fn=_dictate_llm_fn)
             _DICTATE_CACHE[key] = eng
         return eng
 

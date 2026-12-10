@@ -19,6 +19,7 @@ same objects), so per-profile reading state stays one dict per process.
 
 from __future__ import annotations
 
+import sys
 import urllib.error
 from pathlib import Path
 from typing import Any, Optional
@@ -31,49 +32,77 @@ _READER_DEFAULT_CHARS = _reader_mod._READER_DEFAULT_CHARS
 _split_chunks = _reader_mod._split_chunks
 
 
+def _facade_fn(attr: str):
+    mod = sys.modules.get("hark_tools")
+    return getattr(mod, attr, None) if mod is not None else None
+
+
 def _core_fallback():
-    import hark_tools
-    return hark_tools._core()
+    fn = _facade_fn("_core")
+    if callable(fn):
+        return fn()
+    return sys.modules.get("hark_core")
 
 
 def _local_tts_voice_fallback() -> str:
-    import hark_tools
-    return hark_tools._local_tts_voice()
+    fn = _facade_fn("_local_tts_voice")
+    if callable(fn):
+        return fn()
+    core = _core_fallback()
+    if core is None:
+        return ""
+    voice = str(core.load_settings().get("tts_voice") or "auto").strip()
+    return "" if voice in ("", "auto") else voice
 
 
 def _read_clipboard_fallback(args: dict[str, Any]) -> dict[str, Any]:
-    import hark_tools
-    return hark_tools.read_clipboard(args)
+    fn = _facade_fn("read_clipboard")
+    if callable(fn):
+        return fn(args)
+    from hark.tools.desktop_local import read_clipboard as _pkg_read_clipboard
+    return _pkg_read_clipboard(args, core_resolver=_core_fallback)
 
 
 def _load_story_source_fallback(source: str, project_root: Optional[Path]) -> tuple[str, str]:
-    import hark_tools
-    return hark_tools._load_story_source(source, project_root)
+    fn = _facade_fn("_load_story_source")
+    if callable(fn):
+        return fn(source, project_root)
+    return _reader_mod.load_story_source(source, project_root)
 
 
 def _load_bookmarks_fallback() -> dict[str, Any]:
-    import hark_tools
-    return hark_tools._load_bookmarks()
+    fn = _facade_fn("_load_bookmarks")
+    if callable(fn):
+        return fn()
+    return _reader_mod.load_bookmarks()
 
 
 def _save_bookmark_fallback(source: str, title: str, index: int, total: int, chars: int) -> None:
-    import hark_tools
-    return hark_tools._save_bookmark(source, title, index, total, chars)
+    fn = _facade_fn("_save_bookmark")
+    if callable(fn):
+        return fn(source, title, index, total, chars)
+    return _reader_mod.save_bookmark(source, title, index, total, chars)
 
 
 def _bookmark_match_fallback(name: str) -> str:
-    import hark_tools
-    return hark_tools._bookmark_match(name)
+    fn = _facade_fn("_bookmark_match")
+    if callable(fn):
+        return fn(name)
+    return _reader_mod.bookmark_match(name)
 
 
 def _list_readable_files_fallback(project_root: Optional[Path]) -> list[str]:
-    import hark_tools
-    return hark_tools._list_readable_files(project_root)
+    fn = _facade_fn("_list_readable_files")
+    if callable(fn):
+        return fn(project_root)
+    return _reader_mod.list_readable_files(project_root)
 
 
 def _summarise_for_reading_fallback(text: str, title: str) -> Optional[str]:
-    import hark_tools
-    return hark_tools._summarise_for_reading(text, title)
+    fn = _facade_fn("_summarise_for_reading")
+    if callable(fn):
+        return fn(text, title)
+    return None
 
 
 def read_aloud(
@@ -212,7 +241,7 @@ def read_aloud(
         last_src = bm.get("last") or ""
         if last_src:
             saved = (bm.get("books") or {}).get(last_src) or {}
-            saved_chars = max(300, min(int(saved.get("chars") or _READER_DEFAULT_CHARS), 3000))
+            saved_chars = max(300, min(int(saved.get("chars") or _READER_DEFAULT_CHARS), max_chunk))
             try:
                 title, full_text = load_story_source(last_src, project_root)
                 chunks = _split_chunks(full_text, saved_chars)

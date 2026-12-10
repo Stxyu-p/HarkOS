@@ -18,7 +18,7 @@ def test_pcm16_rms_silence_and_loud_signal():
 def test_frontend_dictate_uses_real_rms_and_unmutes_on_done_or_error():
     main_js = (ROOT / "src/standalone/js/main.js").read_text(encoding="utf-8")
     dict_js = (ROOT / "src/standalone/js/views/dictate.js").read_text(encoding="utf-8")
-    api_py = (ROOT / "hark_api.py").read_text(encoding="utf-8")
+    api_py = (ROOT / "hark_api.py").read_text(encoding="utf-8") + (ROOT / "hark/api/dictate.py").read_text(encoding="utf-8")
     assert "liveAutoDuckedByDictate" in main_js
     # Review Focus #5: must restore live mic on BOTH done and error, plus non-SSE recorder failure / browser fallback
     assert "ev.step === 'done' || ev.step === 'error'" in main_js

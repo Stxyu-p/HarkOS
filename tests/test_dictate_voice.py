@@ -243,3 +243,29 @@ def test_live_http_dictate_history_via_session(home, core, serve_app):
     assert any(
         "ประชุม" in (item.get("final_text") or item.get("raw_text") or "")
         for item in body.get("items", [])), body
+
+
+def test_get_dictate_engine_translate_and_rewrite_use_brain(home, core, monkeypatch):
+    calls = []
+
+    class FakeBrain:
+        def __init__(self):
+            self.config = type("Cfg", (), {"api_key": "fake-key", "base_url": ""})()
+
+        def chat(self, messages, system="", max_tokens=0):
+            calls.append({"messages": messages, "system": system})
+            return {"text": "Hello from fake brain"}
+
+    monkeypatch.setattr(core, "get_brain_client", lambda *a, **k: FakeBrain())
+    eng = core.get_dictate_engine()
+
+    # Smart mode stays fast and deterministic (does not invoke LLM)
+    r_smart = eng.process_text("เอ่อ ทดสอบ", mode="smart")
+    assert r_smart["final_text"] == "ทดสอบ"
+    assert calls == []
+
+    # translate_en mode delegates through wired _llm_fn -> get_brain_client()
+    r_en = eng.process_text("สวัสดี", mode="translate_en")
+    assert r_en["final_text"] == "Hello from fake brain"
+    assert len(calls) == 1
+

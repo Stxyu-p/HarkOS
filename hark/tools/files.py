@@ -18,26 +18,15 @@ from typing import Any, Optional
 import xml.etree.ElementTree as ET
 import zipfile
 
+from hark.core.policy import is_secret_path as _policy_is_secret_path
+
 _FILE_MAX_BYTES, _FILE_MAX_LINES = 512_000, 400
 _SKIP_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".mypy_cache", ".pytest_cache"})
-_SECRET_NAME_RE = re.compile(
-    r"^(\.env(\..+)?|keys\.json|login\s+data|cookies(\.sqlite)?|"
-    r"id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|pfx|p12)|.*(secret|credential).*)$",
-    re.IGNORECASE,
-)
-_SECRET_DIRS = frozenset({".ssh", ".gnupg", ".aws", ".azure", ".kube"})
 
 
 def is_secret_path(path: Path | str) -> bool:
     """Hard secret blocklist enforced unconditionally across all modes."""
-    raw = str(path)
-    try:
-        from hark.core import policy as _policy  # type: ignore[import-not-found]
-        if callable(getattr(_policy, "is_secret_path", None)) and _policy.is_secret_path(raw):
-            return True
-    except Exception:
-        pass
-    return any(p and (p.lower() in _SECRET_DIRS or _SECRET_NAME_RE.match(p)) for p in re.split(r"[\\/]+", raw))
+    return _policy_is_secret_path(path)
 
 
 def _within(target: Path, root: Path) -> bool:

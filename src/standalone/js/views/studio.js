@@ -64,7 +64,7 @@ export function createStudioView(ctx) {
     el.ambientWindow.textContent = win ? (win.length > 42 ? win.slice(0, 41) + '…' : win) : 'Desktop idle'
     const chars = Number(a.clipboard_chars || 0)
     el.ambientClip.textContent = chars > 0 ? `Clip ${chars}c` : 'Clip empty'
-    const mCount = Number(a.active_missions || 0)
+    const mCount = Array.isArray(a.active_missions) ? a.active_missions.length : Number(a.active_missions || 0)
     el.ambientMissions.textContent = mCount > 0 ? `${mCount} mission${mCount > 1 ? 's' : ''}` : 'No missions'
     el.ambientMissions.classList.toggle('ambient-pill__active', mCount > 0)
     el.mouseBanner.classList.toggle('hidden', !a.mouse_yielded)

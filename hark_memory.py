@@ -28,7 +28,7 @@ def _core() -> Any:
 
 
 def active_memory_provider_name() -> str:
-    return ""
+    return "memcore" if shutil.which("memcore") else ""
 
 
 def builtin_memory(query: str) -> list[str]:
@@ -144,7 +144,7 @@ def memory_state() -> dict[str, Any]:
         "choice": settings.get("memory_provider") or "auto",
         "options": list(core.MEMORY_PROVIDERS),
         "project": settings.get("memory_project") or "default",
-        "writable": core.effective_memory_provider() == "memcore",
+        "writable": core.effective_memory_provider() in ("memcore", "native"),
     }
 
 
@@ -186,6 +186,7 @@ def memory_inventory() -> dict[str, Any]:
         _inventory_artifact(home / "memories" / "USER.md", "memories/USER.md"),
     ]
     native_present = any(item["present"] for item in native_artifacts)
+    native_writable = not any(item.get("blocked_symlink") or item.get("unreadable") for item in native_artifacts)
     stores: list[dict[str, Any]] = [{
         "id": "native-files",
         "name": "Native Memory Files",
@@ -198,12 +199,12 @@ def memory_inventory() -> dict[str, Any]:
         "provider_capabilities": ["add", "patch", "remove"],
         "hark_capabilities": {
             "read": native_present,
-            "write": False,
+            "write": native_writable,
             "remove": False,
             "export": False,
             "delete": False,
         },
-        "notes": "Native memory files are read for recall only. HARK does not expose add/patch/remove controls yet.",
+        "notes": "Native memory files support reading and appending new facts; patch/remove controls are not exposed yet.",
     }]
 
     continuity_path = _continuity_store_path()
@@ -424,19 +425,38 @@ def memcore_search(query: str, limit: int = 5, project: str = "") -> Optional[li
     return found
 
 
+def _remember_native(core: Any, text: str, kind: str) -> dict[str, Any]:
+    mem_dir = Path(core._home()) / "memories"
+    if mem_dir.is_symlink():
+        return {"error": "Native memory directory is a symlink and cannot be written safely."}
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    mem_path = mem_dir / "MEMORY.md"
+    if mem_path.is_symlink():
+        return {"error": "Native MEMORY.md is a symlink and cannot be written safely."}
+    tag = f"[{kind}] " if kind in ("fact", "decision", "preference", "note", "lesson") else ""
+    entry = f"{tag}{text}"
+    existing = mem_path.read_text(encoding="utf-8", errors="replace") if mem_path.is_file() else ""
+    sep = "\n§\n" if existing.strip() else ""
+    with mem_path.open("a", encoding="utf-8") as fh:
+        fh.write(f"{sep}{entry}\n")
+    return {"status": "saved", "provider": "native", "path": str(mem_path)}
+
+
 def remember(text: str, kind: str = "") -> dict[str, Any]:
-    """Save one durable fact through the profile's own memory provider (MemCore here)."""
+    """Save one durable fact through MemCore or native MEMORY.md fallback."""
     core = _core()
     text = re.sub(r"\s+", " ", str(text or "")).strip()[:2000]
     if not text:
         return {"error": "text is required"}
     name = core.effective_memory_provider()
+    kind = str(kind or "").strip().lower()
+    if name == "native":
+        return _remember_native(core, text, kind)
     if name != "memcore":
-        return {"error": f"Memory is set to {name}; switch it to memcore to save memories."}
+        return {"error": f"Memory is set to {name}; switch it to memcore or native to save memories."}
     project = str(core.load_settings().get("memory_project") or "default")
     agent = memcore_agent_name()
     args = ["remember", text, "--project", project, "--agent", agent]
-    kind = str(kind or "").strip().lower()
     if kind in ("fact", "decision", "preference", "note", "lesson"):
         args += ["--type", kind]
     if not ensure_project(project):

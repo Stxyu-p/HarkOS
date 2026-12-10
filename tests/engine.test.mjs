@@ -1292,6 +1292,67 @@ test('Wave 2: switchModel reconnects live call with new model and carried-over c
   await t.engine.stop()
 })
 
+test('Step 1: switchPersona carries voice override and sendImage emits realtimeInput.video', async () => {
+  installBrowserFakes()
+  const t = makeEngine()
+  await t.engine.start({})
+  const s1 = t.sockets()[0]
+  assert.equal(t.engine.sendImage('aGVsbG8=', 'image/png'), true)
+  const videoFrame = s1.sent.find(m => m.realtimeInput && m.realtimeInput.video)
+  assert.deepEqual(videoFrame, { realtimeInput: { video: { mimeType: 'image/png', data: 'aGVsbG8=' } } })
+
+  t.engine.switchPersona('mika', 'Callirrhoe')
+  await tick(40)
+  const sessions = t.restCalls.filter(c => c.path === '/session')
+  const last = sessions[sessions.length - 1]
+  assert.equal(last.body.persona, 'mika')
+  assert.equal(last.body.voice, 'Callirrhoe')
+  await t.engine.stop()
+})
+
+test('Step 2: async slow tool sets editApproval and emits needs_approval notice', async () => {
+  installBrowserFakes()
+  const { createGeminiLiveEngine } = loadEngine()
+  const BaseWS = globalThis.WebSocket
+  const sockets = []
+  globalThis.WebSocket = class extends BaseWS {
+    constructor(url) { super(url); sockets.push(this) }
+  }
+  const engine = createGeminiLiveEngine({
+    rest: async (path) => {
+      if (path === '/session') {
+        return {
+          token: 'tok', ws_url: 'wss://x', model: 'gemini-4-live', voice: 'Aoede', persona: 'mika',
+          tools: [{ name: 'act', where: 'server', async: true }]
+        }
+      }
+      if (path === '/tool') {
+        await tick(760)
+        return {
+          ok: true,
+          result: {
+            status: 'needs_approval',
+            tier: 2,
+            summary: 'Write protected config',
+            edit_approval: { id: 'ed_async', path: 'cfg.json', op: 'edit', tier: 2 }
+          }
+        }
+      }
+      return {}
+    },
+    onState: () => {}
+  })
+  await engine.start({})
+  const s = sockets[0]
+  const reply = await call(s, 'act', { action: 'open', target: 'notepad' })
+  assert.equal(reply.status, 'working')
+  await tick(820)
+  assert.deepEqual(engine.snapshot().editApproval, { id: 'ed_async', path: 'cfg.json', op: 'edit', tier: 2 })
+  const noticeSent = s.sent.some(m => m.realtimeInput && typeof m.realtimeInput.text === 'string' && m.realtimeInput.text.includes('needs approval'))
+  assert.equal(noticeSent, true)
+  await engine.stop()
+})
+
 let failed = 0
 for (const t of tests) {
   try {

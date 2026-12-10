@@ -35,50 +35,15 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
+_HARK_ROOT = str(Path(__file__).resolve().parent)
+if _HARK_ROOT not in sys.path:
+    sys.path.insert(0, _HARK_ROOT)
+
+from hark.tools.registry import ToolPipeline, ToolRegistry as _BaseToolRegistry, ToolSpec  # noqa: E402,F401
 from hark_paths import resolve_user_paths
 
 
 _S = {"type": "STRING"}
-
-
-@dataclass(frozen=True)
-class ToolSpec:
-    name: str
-    description: str
-    handler: Callable[[dict[str, Any], Optional[dict[str, Any]]], dict[str, Any]]
-    label: str
-    properties: dict[str, Any] = field(default_factory=dict)
-    required: tuple[str, ...] = ()
-    setting: Optional[str] = None
-    default_enabled: bool = True
-    posix_only: bool = False
-    delegate_gate: bool = False
-    async_reply: bool = False
-    where: str = "server"
-    tier: Any = 0
-    verify: Any = None
-    routing_hint: str = ""
-    group: str = "general"
-    catalog_visible: bool = True
-
-    def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
-        raw = self.tier(args, ctx) if callable(self.tier) else self.tier
-        return max(0, min(4, int(raw)))
-
-    def declaration(self) -> dict[str, Any]:
-        decl: dict[str, Any] = {"name": self.name, "description": self.description}
-        if self.properties:
-            decl["parameters"] = {"type": "OBJECT", "properties": self.properties}
-            if self.required:
-                decl["parameters"]["required"] = list(self.required)
-        return decl
-
-    def is_enabled(self, settings: dict[str, Any]) -> bool:
-        if self.posix_only and os.name != "posix":
-            return False
-        if self.setting is None:
-            return True
-        return bool(settings.get(self.setting, self.default_enabled))
 
 
 _CORE_REF: Any = None
@@ -306,6 +271,7 @@ def register_core_tools(core: Any) -> None:
             "new": {**_S},
         },
         required=("path", "new"),
+        tier=2,
         handler=lambda a, _ctx: _core().edit_project_file(a),
     ))
     REGISTRY.register(ToolSpec(
@@ -317,6 +283,7 @@ def register_core_tools(core: Any) -> None:
         description="Legacy alias for files(action='undo').",
         properties={"path": {**_S}},
         required=("path",),
+        tier=4,
         handler=lambda a, _ctx: _core().undo_project_file(a),
     ))
 
@@ -352,61 +319,34 @@ def _capture_evolution_incident(
         callback(tool, error, safe_args, ctx)
 
 
-class _SpecView:
-    """A hark_tools ToolSpec seen through what hark.tools.registry.ToolPipeline expects."""
-
-    def __init__(self, spec: "ToolSpec") -> None:
-        self._spec = spec
-        self.name = spec.name
-        self.label = spec.label
-        self.progress_label = spec.label
-        self.setting = spec.setting
-        self.default_enabled = spec.default_enabled
-        self.handler = spec.handler
-        self.verify = spec.verify
-        self.trimtok_kind = None
-
-    def is_enabled(self, settings: dict[str, Any]) -> bool:
-        return True if self._spec.delegate_gate else self._spec.is_enabled(settings)
-
-    def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
-        return self._spec.resolve_tier(args, ctx)
-
-
-class _RegistryView:
-    def __init__(self, registry: "ToolRegistry") -> None:
-        self._registry = registry
-
-    def get(self, name: str) -> Optional["_SpecView"]:
-        spec = self._registry.get(name)
-        return _SpecView(spec) if spec is not None else None
-
-
-class ToolRegistry:
-    """Thread-safe registry for server tools."""
+class ToolRegistry(_BaseToolRegistry):
+    """Thread-safe catalog + ToolPipeline registry sharing canonical ToolSpec."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._lock = threading.Lock()
         self._pipeline_lock = threading.Lock()
         self._pipeline: Any = None
-        self._tools: dict[str, ToolSpec] = {}
+
+    @property
+    def _tools(self) -> dict[str, ToolSpec]:
+        return self._specs
 
     def register(self, spec: ToolSpec) -> ToolSpec:
         with self._lock:
-            self._tools[spec.name] = spec
-        return spec
+            return super().register(spec)
 
     def get(self, name: str) -> Optional[ToolSpec]:
         with self._lock:
-            return self._tools.get(name)
+            return super().get(name)
 
     def names(self) -> set[str]:
         with self._lock:
-            return set(self._tools.keys())
+            return set(self._specs.keys())
 
     def catalog(self, settings: dict[str, Any], *, include_hidden: bool = False) -> list[dict[str, Any]]:
         with self._lock:
-            specs = list(self._tools.values())
+            specs = list(self._specs.values())
         out: list[dict[str, Any]] = []
         for spec in specs:
             if (include_hidden or spec.catalog_visible) and spec.is_enabled(settings):
@@ -424,7 +364,7 @@ class ToolRegistry:
 
     def disabled_tools(self, settings: dict[str, Any]) -> list[tuple[str, str]]:
         with self._lock:
-            specs = list(self._tools.values())
+            specs = list(self._specs.values())
         return [
             (spec.name, spec.setting)
             for spec in specs
@@ -450,14 +390,12 @@ class ToolRegistry:
         ctx.setdefault("settings", settings)
         return self.pipeline().execute(name, args, ctx)
 
-    def pipeline(self) -> Any:
+    def pipeline(self) -> ToolPipeline:
         """One ToolPipeline over this registry: enabled check, secret guard, tier, progress."""
         with self._pipeline_lock:
             if self._pipeline is None:
-                from hark.tools.registry import ToolPipeline
-
                 self._pipeline = ToolPipeline(
-                    _RegistryView(self),
+                    self,
                     settings_provider=lambda: {},
                     approval_queue=_core_attr("APPROVAL_QUEUE"),
                     scope_store=_core_attr("APPROVAL_SCOPES"),
@@ -1255,11 +1193,19 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
         elif action == "click":
             if args.get("ref") is None:
                 return {"error": "ref is required: the number the last snapshot returned."}
-            res = bsk.click(args["ref"]) if bsk is not None else web.SESSION.click(int(args["ref"]))
+            try:
+                ref_int = int(args["ref"])
+            except (TypeError, ValueError):
+                return {"error": "ref must be the integer ref number from the latest snapshot."}
+            res = bsk.click(ref_int) if bsk is not None else web.SESSION.click(ref_int)
         elif action == "fill":
             if args.get("ref") is None:
                 return {"error": "ref is required: the number the last snapshot returned."}
-            res = bsk.fill(args["ref"], str(args.get("text") or "")) if bsk is not None else web.SESSION.fill(int(args["ref"]), str(args.get("text") or ""))
+            try:
+                ref_int = int(args["ref"])
+            except (TypeError, ValueError):
+                return {"error": "ref must be the integer ref number from the latest snapshot."}
+            res = bsk.fill(ref_int, str(args.get("text") or "")) if bsk is not None else web.SESSION.fill(ref_int, str(args.get("text") or ""))
         else:
             return {"error": "browser action must be open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, or close."}
     except Exception as exc:
@@ -1337,7 +1283,7 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
         query = str(args.get("target") or args.get("title") or args.get("name") or "").strip()
         if not query:
             return {"error": "focus needs target=<part of the window title>. "
-                             "Call screen(action='windows') to list open windows, then pass the title."}
+                             "Call screen(action='list_windows') to list open windows, then pass the title."}
         res = desk_mod.focus_window(query)
     elif action in ("click", "double_click", "right_click"):
         x, y = args.get("x"), args.get("y")
@@ -1389,7 +1335,7 @@ def v3_screen(args: dict[str, Any], context: Optional[dict[str, Any]] = None) ->
     if action == "window":
         info = vis_mod.get_active_window_info()
         return {"status": "ok", "window": info.get("title") or "(none)", **info}
-    if action == "list_windows":
+    if action in ("list_windows", "windows"):
         return {"status": "ok", **desk_mod.list_windows(include_empty=bool(args.get("include_empty", False)))}
     if action == "ui":
         return desktop_context({"what": "ui", "limit": args.get("limit", 40)}, context)
@@ -1653,7 +1599,8 @@ def v3_forge(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             candidate["id"] = item_id
         if kind:
             candidate["kind"] = kind
-        if args.get("instruction") and not candidate.get("spec"):
+        instr = str(args.get("instruction") or candidate.get("instruction") or "").strip()
+        if instr and not candidate.get("spec"):
             # Voice create (A1): no structured spec, just a spoken instruction.
             # Draft through the brain, then let create_or_update run the same
             # verify-before-activate gate as a hand-written spec. Brain comes
@@ -1666,7 +1613,7 @@ def v3_forge(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
             if brain is None:
                 return {"ok": False, "error": "No brain available for Forge synthesis (set a brain model/key or pass one via context)."}
             return evolver.synthesize_with_brain(
-                str(args.get("instruction") or ""),
+                instr,
                 kind=kind or "routine",
                 brain=brain,
             )
@@ -1767,7 +1714,7 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         group="reader",
         routing_hint="Read file/URL/clipboard aloud with bookmarks (speak='local' for long text).",
-        description="Read aloud with bookmarks; speak='local' = local TTS.",
+        description="Read file/URL/clip aloud; speak='local' for local TTS.",
         properties={
             "source": {**_S, "description": "File path, URL, or 'clipboard'."},
             "action": {**_S, "enum": ["start", "resume", "next", "previous", "status", "list", "stop"]},
@@ -1798,7 +1745,7 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         group="mcp",
         routing_hint="List, call, add, enable/disable MCP servers.",
-        description="Manage MCP servers (stdio/remote): list, call, add, remove, on/off each.",
+        description="MCP servers: list, call, add, remove, on/off.",
         properties={
             "action": {**_S, "enum": ["list", "call", "add", "remove", "enable", "disable"]},
             "server": {**_S},
@@ -1809,7 +1756,7 @@ def _register_builtin_desktop_tools() -> None:
             "args": {**_S},
             "env": {**_S},
             "tool": {**_S},
-            "arguments": {**_S, "description": "JSON object string."},
+            "arguments": {**_S},
         },
         required=("action",),
         tier=_local_mcp_tier,
@@ -1822,7 +1769,7 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         group="desktop",
         routing_hint="Set, list, or cancel local countdown reminders.",
-        description="Set, list, or cancel a local countdown timer.",
+        description="Set/list/cancel local timer.",
         properties={
             "action": {**_S, "enum": ["set", "list", "cancel"]},
             "minutes": {"type": "INTEGER"},
@@ -1840,7 +1787,7 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         group="files",
         routing_hint="List/find/read/grep/write/undo workspace files.",
-        description="Workspace files: list/find/read/grep/write/undo.",
+        description="Files: list/find/read/grep/write/undo.",
         properties={
             "action": {**_S, "enum": ["list", "find", "read", "grep", "write", "undo"]},
             "path": {**_S},
@@ -1848,8 +1795,8 @@ def _register_builtin_desktop_tools() -> None:
             "mode": {**_S, "enum": ["edit", "create", "append"]},
             "old": {**_S},
             "new": {**_S},
-            "edits": {"type": "ARRAY", "items": {**_S}, "description": "Multi-hunk [{old,new}]."},
-            "glob": {**_S, "description": "grep: *.py filter."},
+            "edits": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"old": {**_S}, "new": {**_S}, "replace_all": {"type": "BOOLEAN"}}}},
+            "glob": {**_S},
             "offset": {"type": "INTEGER"},
             "limit": {"type": "INTEGER"},
             "depth": {"type": "INTEGER"},
@@ -1867,7 +1814,7 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         group="system",
         routing_hint="Run read-only checks/tests immediately or mutating shell commands with approval.",
-        description="Run a shell command (Tier 0/1 reads/tests auto-run; Tier 2/4 park for approval).",
+        description="Run shell command (Tier 0-1 auto; 2+ needs approval).",
         properties={
             "command": {**_S},
             "cwd": {**_S},
@@ -1886,13 +1833,15 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         group="desktop",
         routing_hint="Open apps/URLs, click/type/scroll/hotkey, volume/media (browser media_tab for YouTube/Spotify).",
-        description="Desktop: open/focus/click/drag/scroll/type/hotkey/media/volume.",
+        description="Desktop: open/focus/click/drag/scroll/type/hotkey/media.",
         properties={
             "action": {**_S, "enum": ["open", "focus", "click", "double_click", "right_click",
                                       "drag", "scroll", "type", "hotkey", "media"]},
             "target": {**_S},
             "kind": {**_S, "enum": ["auto", "app", "music", "url", "search"]},
             "site": {**_S, "enum": ["youtube", "spotify", "google", "web"]},
+            "media_action": {**_S, "enum": sorted(_WIN_MEDIA_KEYS)},
+            "steps": {"type": "INTEGER"},
             "name": {**_S},
             "id": {**_S},
             "text": {**_S},
@@ -1915,8 +1864,7 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         group="web",
         routing_hint="Read logged-in pages, switch tabs, click/fill refs, or control in-tab media.",
-        description="Live browser & same-tab media. Only effect_confirmed proves the click/fill worked; " \
-                    "after unknown/unverified, fresh snapshot, never blindly retry.",
+        description="Live browser & tab media; snapshot before retry if unverified.",
         properties={
             "action": {**_S, "enum": ["open", "read", "scroll", "tabs", "switch_tab", "snapshot", "click", "fill", "media_tab", "close"]},
             "url": {**_S},
@@ -1924,6 +1872,7 @@ def _register_builtin_desktop_tools() -> None:
             "ref": {"type": "INTEGER"},
             "text": {**_S},
             "direction": {**_S, "enum": ["up", "down", "top", "bottom"]},
+            "amount": {"type": "INTEGER"},
             "media_action": {**_S, "enum": ["play", "pause", "toggle", "seek", "next", "previous", "status", "list_tracks", "pick_track", "search_in_tab"]},
             "seek": {**_S},
             "query": {**_S},
@@ -1942,7 +1891,7 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         group="desktop",
         routing_hint="Check active window, window list, UI tree, clipboard, or time before taking a screenshot.",
-        description="Desktop sensing: active window, list_windows, UI tree, clipboard, time, or capture.",
+        description="Screen: window, list_windows, ui, clipboard, time, capture.",
         properties={
             "action": {**_S, "enum": ["window", "list_windows", "ui", "clipboard", "time", "capture"]},
             "mode": {**_S, "enum": ["window", "cursor", "desktop"]},
@@ -1977,11 +1926,11 @@ def _register_builtin_desktop_tools() -> None:
         label="Checked hark status",
         group="system",
         routing_hint="Inspect hark's live tools, workspace projects, quota, Brain, incidents, latency, or update allowlisted settings (turn_detection, primary_language, screen_look, voice, deep_think_voice, visual_widgets_mode).",
-        description="Inspect hark live status/quota/workspace/incidents or configure one allowlisted setting.",
+        description="Check status/quota/incidents or configure safe setting.",
         properties={
             "action": {**_S, "enum": ["status", "configure"]},
-            "key": {**_S, "description": "Setting key to update."},
-            "value": {**_S, "description": "New value for configure."},
+            "key": {**_S},
+            "value": {**_S},
         },
         required=("action",),
         tier=self_inspect_tier,
@@ -1992,13 +1941,13 @@ def _register_builtin_desktop_tools() -> None:
         label="Used Unified Forge",
         group="forge",
         routing_hint="Run or manage routines, widgets, adapters, sandbox scripts, or Watch & Learn.",
-        description="Forge: run/manage routines, widgets, adapters, scripts, or Watch & Learn.",
+        description="Forge: routines, widgets, adapters, scripts, watch.",
         properties={
             "action": {**_S, "enum": ["run", "list", "show", "create", "update", "merge", "prune", "rollback", "health", "watch_start", "watch_stop"]},
             "id": {**_S},
             "query": {**_S},
             "kind": {**_S, "enum": ["routine", "script", "adapter", "widget"]},
-            "params": {**_S, "description": "JSON object string."},
+            "params": {**_S},
             "instruction": {**_S},
             "target_ids": {**_S},
         },

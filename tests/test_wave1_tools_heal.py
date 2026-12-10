@@ -68,3 +68,21 @@ def test_mcp_call_attaches_expected_schema_on_validation_error(monkeypatch):
     res = hark_mcp.call_server_tool("github", "search_repositories", {"q": "hark"})
     assert res["status"] == "error"
     assert res["expected_schema"] == schema
+
+
+def test_step2_tool_schemas_and_screen_windows_alias():
+    import hark_tools
+
+    settings = {**hark_core.load_settings(), "browser_tools": True, "screen_look": True, "desktop_tools": True}
+    decls = {t["declaration"]["name"]: t["declaration"] for t in hark_core.tool_catalog(settings)}
+    edits_items = decls["files"]["parameters"]["properties"]["edits"]["items"]
+    assert edits_items["type"] == "OBJECT"
+    assert {"old", "new", "replace_all"} <= set(edits_items["properties"])
+    assert {"media_action", "steps"} <= set(decls["act"]["parameters"]["properties"])
+    assert "amount" in decls["browser"]["parameters"]["properties"]
+
+    focus_err = hark_tools.v3_act({"action": "focus"})
+    assert "list_windows" in focus_err["error"]
+    win_alias = hark_tools.v3_screen({"action": "windows"})
+    assert win_alias["status"] == "ok" and "windows" in win_alias
+

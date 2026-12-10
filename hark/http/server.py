@@ -79,6 +79,8 @@ from .stream import StreamResponse, iter_chunks
 logger = logging.getLogger(__name__)
 
 _GZIP_MIN_SIZE = 1024
+_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
+_HANDLER_SOCKET_TIMEOUT_S = 30.0
 
 # The shared auth gate signature (defined in ``hark_serve`` — the
 # composition root). ``make_handler`` accepts the gate as a callable so
@@ -150,9 +152,11 @@ def make_handler(
     class _Handler(BaseHTTPRequestHandler):
         # HTTP/1.1 keep-alive is safe: every response carries an exact
         # Content-Length (0 for 304/HEAD-error bodies), so framing is
-        # unambiguous. Browsers open many parallel connections anyway.
+        # unambiguous. A bounded socket timeout keeps idle keep-alive sockets
+        # from pinning worker threads indefinitely.
         protocol_version = "HTTP/1.1"
         server_version = "hark-stdlib/1.0"
+        timeout = _HANDLER_SOCKET_TIMEOUT_S
 
         # -- verb funnel ---------------------------------------------------
         def do_GET(self):
@@ -190,12 +194,30 @@ def make_handler(
                     head_only=False,
                 )
                 return None
-            raw_length = self.headers.get("Content-Length", "")
+            raw_length = str(self.headers.get("Content-Length", "") or "").strip()
+            if not raw_length:
+                return b""
             try:
-                length = int(raw_length) if raw_length else 0
+                length = int(raw_length)
             except ValueError:
-                length = 0
-            if length <= 0:
+                self._write_response(
+                    json_response({"detail": "Invalid Content-Length header"}, status=400),
+                    head_only=False,
+                )
+                return None
+            if length < 0:
+                self._write_response(
+                    json_response({"detail": "Invalid negative Content-Length header"}, status=400),
+                    head_only=False,
+                )
+                return None
+            if length > _MAX_REQUEST_BODY_BYTES:
+                self._write_response(
+                    json_response({"detail": "Request body too large"}, status=413),
+                    head_only=False,
+                )
+                return None
+            if length == 0:
                 return b""
             return self.rfile.read(length)
 
@@ -330,17 +352,33 @@ def make_handler(
             out: queue.Queue = queue.Queue()
             stop = threading.Event()
             done = threading.Event()
+            loop_ref: list[Optional[asyncio.AbstractEventLoop]] = [None]
+            async_stop_ref: list[Optional[asyncio.Event]] = [None]
+
+            def _signal_stop() -> None:
+                stop.set()
+                lp, ev = loop_ref[0], async_stop_ref[0]
+                if lp is not None and ev is not None:
+                    try:
+                        lp.call_soon_threadsafe(ev.set)
+                    except RuntimeError:
+                        pass
 
             async def produce() -> None:
                 current = None
+                async_stop = asyncio.Event()
+                if stop.is_set():
+                    async_stop.set()
+                async_stop_ref[0] = async_stop
+                loop_ref[0] = asyncio.get_running_loop()
                 try:
                     current = agen.__aiter__().__anext__()
                     while not stop.is_set():
                         try:
-                            # Wait for either the next chunk or a stop
-                            # signal from the writer thread.
+                            # Wait for either the next chunk or an event-driven
+                            # stop signal from the writer thread (0% idle CPU).
                             task = asyncio.ensure_future(current)
-                            stop_task = asyncio.ensure_future(_wait_event(stop))
+                            stop_task = asyncio.ensure_future(async_stop.wait())
                             try:
                                 finished, _pending = await asyncio.wait(
                                     {task, stop_task}, return_when=asyncio.FIRST_COMPLETED
@@ -371,10 +409,6 @@ def make_handler(
                         pass
                     done.set()
                     out.put(("done", None))
-
-            async def _wait_event(event: threading.Event):
-                while not event.is_set():
-                    await asyncio.sleep(0.02)
 
             def runner() -> None:
                 try:
@@ -410,7 +444,7 @@ def make_handler(
                         )
                     except Exception:
                         pass
-                stop.set()
+                _signal_stop()
                 done.wait(timeout=5)
                 thread.join(timeout=5)
                 return
@@ -427,7 +461,7 @@ def make_handler(
                 if pending is not None:
                     data = self._encode_chunk(pending)
                     if data and not self._write_frame(wsock, data):
-                        stop.set()
+                        _signal_stop()
                         done.wait(timeout=5)
                         thread.join(timeout=5)
                         return
