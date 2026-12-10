@@ -2,11 +2,46 @@
 
 export const API_BASE = '/api/plugins/hark'
 
-export async function rest(path, init) {
+let _refreshUiSessionPromise = null
+
+async function refreshUiSessionToken() {
+  if (typeof fetch !== 'function') return ''
+  if (_refreshUiSessionPromise) return _refreshUiSessionPromise
+  _refreshUiSessionPromise = (async () => {
+    try {
+      const res = await fetch('/', { cache: 'no-store' })
+      if (!res.ok) return ''
+      const html = await res.text()
+      const match = /<meta\s+name="hark-ui-token"\s+content="([^"]+)"/i.exec(html)
+      const token = (match && match[1]) || ''
+      if (token && typeof document !== 'undefined') {
+        let meta = document.querySelector('meta[name="hark-ui-token"]')
+        if (!meta && document.head && document.createElement) {
+          meta = document.createElement('meta')
+          meta.setAttribute('name', 'hark-ui-token')
+          document.head.appendChild(meta)
+        }
+        if (meta) {
+          if (typeof meta.setAttribute === 'function') meta.setAttribute('content', token)
+          meta.content = token
+        }
+      }
+      return token
+    } catch {
+      return ''
+    } finally {
+      _refreshUiSessionPromise = null
+    }
+  })()
+  return _refreshUiSessionPromise
+}
+
+export async function rest(path, init, _retried = false) {
   const opts = Object.assign({ method: 'GET', headers: {} }, init || {})
   opts.headers = Object.assign({}, opts.headers || {})
   const method = String(opts.method || 'GET').toUpperCase()
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+  const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(method)
+  if (isWrite && typeof document !== 'undefined') {
     const meta = document.querySelector('meta[name="hark-ui-token"]')
     if (meta && meta.content) opts.headers['X-Hark-UI-Token'] = meta.content
   }
@@ -23,7 +58,17 @@ export async function rest(path, init) {
     data = { detail: text }
   }
   if (!res.ok) {
-    const err = new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`)
+    const detail = String((data && (data.detail || data.error)) || '')
+    if (
+      res.status === 403
+      && !_retried
+      && isWrite
+      && detail.includes('A verified HARK UI session is required')
+    ) {
+      const refreshed = await refreshUiSessionToken()
+      if (refreshed) return rest(path, init, true)
+    }
+    const err = new Error(detail || `HTTP ${res.status}`)
     err.status = res.status
     err.data = data
     throw err
