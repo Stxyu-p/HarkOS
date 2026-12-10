@@ -8,9 +8,6 @@ import json
 from pathlib import Path
 import time
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -23,7 +20,7 @@ def _load_mod(name: str, rel: str):
     return mod
 
 
-def _standalone_client(tmp_path: Path, monkeypatch):
+def _standalone_client(tmp_path: Path, monkeypatch, serve_full_app):
     keys_file = tmp_path / "keys.json"
     keys_file.write_text(json.dumps({"keys": ["v3-test-key-1", "v3-test-key-2"]}), encoding="utf-8")
     hark_home = tmp_path / "hark_home"
@@ -32,12 +29,11 @@ def _standalone_client(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("HARK_HOME", str(hark_home))
     monkeypatch.setenv("HARK_KEYS_PATH", str(keys_file))
     serve = _load_mod("hark_serve_v3_test", "hark_serve.py")
-    app = serve.create_app()
     api = _load_mod("hark_plugin_api_v3_ref", "hark_api.py")
     core = api._core()
     core.APPROVAL_QUEUE.clear()
     core.PROGRESS_BUS.clear()
-    client = TestClient(app, client=("127.0.0.1", 50000))
+    client = serve_full_app(serve, api)
     index = client.get("/")
     import re
     token = re.search(r'<meta\s+name="hark-ui-token"\s+content="([^"]+)"', index.text)
@@ -46,8 +42,8 @@ def _standalone_client(tmp_path: Path, monkeypatch):
     return client, core, serve
 
 
-def test_v3_status_settings_thinking_guard_and_thai_memory(tmp_path, monkeypatch):
-    client, core, _ = _standalone_client(tmp_path, monkeypatch)
+def test_v3_status_settings_thinking_guard_and_thai_memory(tmp_path, monkeypatch, serve_full_app):
+    client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     st = client.get("/api/plugins/hark/status").json()
     assert st["ok"] is True
@@ -95,8 +91,8 @@ def test_v3_status_settings_thinking_guard_and_thai_memory(tmp_path, monkeypatch
     assert len(hits) == 1 and "Sarabun" in hits[0]
 
 
-def test_progress_and_sse_stream(tmp_path, monkeypatch):
-    client, core, _ = _standalone_client(tmp_path, monkeypatch)
+def test_progress_and_sse_stream(tmp_path, monkeypatch, serve_full_app):
+    client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     start_seq = core.PROGRESS_BUS.latest_seq
     ev1 = core.PROGRESS_BUS.emit("web", "🔍 กำลังค้นหา...", "ราคาทองคำ", pct=20)
@@ -120,8 +116,8 @@ def test_progress_and_sse_stream(tmp_path, monkeypatch):
     assert f"id: {ev1.seq}" in body
 
 
-def test_ambient_and_look_mode(tmp_path, monkeypatch):
-    client, core, _ = _standalone_client(tmp_path, monkeypatch)
+def test_ambient_and_look_mode(tmp_path, monkeypatch, serve_full_app):
+    client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
     tools = core._tools()
     monkeypatch.setattr(tools, "active_window", lambda a: {"status": "ok", "title": "VS Code — hark"})
     monkeypatch.setattr(tools, "read_clipboard", lambda a: {"status": "ok", "chars": 42, "text": "x" * 42})
@@ -145,8 +141,8 @@ def test_ambient_and_look_mode(tmp_path, monkeypatch):
     assert seen == [(1280, "cursor")]
 
 
-def test_tier4_approval_rejects_voice_with_http_403_and_allows_ui_click(tmp_path, monkeypatch):
-    client, core, _ = _standalone_client(tmp_path, monkeypatch)
+def test_tier4_approval_rejects_voice_with_http_403_and_allows_ui_click(tmp_path, monkeypatch, serve_full_app):
+    client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     applied: list[bool] = []
     t4 = core.APPROVAL_QUEUE.propose(
@@ -197,8 +193,8 @@ def test_tier4_approval_rejects_voice_with_http_403_and_allows_ui_click(tmp_path
     assert applied == [True]
 
 
-def test_missions_lifecycle_steer_cancel_and_rollback(tmp_path, monkeypatch):
-    client, core, _ = _standalone_client(tmp_path, monkeypatch)
+def test_missions_lifecycle_steer_cancel_and_rollback(tmp_path, monkeypatch, serve_full_app):
+    client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
     target = tmp_path / "note.txt"
     target.write_text("original", encoding="utf-8")
 
@@ -246,8 +242,8 @@ def test_missions_lifecycle_steer_cancel_and_rollback(tmp_path, monkeypatch):
     assert client.post("/api/plugins/hark/missions/mission-missing/steer", json={"instruction": "pivot"}).status_code == 404
 
 
-def test_brain_test_trinity_mcp_crud_and_evolution(tmp_path, monkeypatch):
-    client, core, _ = _standalone_client(tmp_path, monkeypatch)
+def test_brain_test_trinity_mcp_crud_and_evolution(tmp_path, monkeypatch, serve_full_app):
+    client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     # Brain test: unknown modes degrade to gemini; BrainConfig itself rejects hermes.
     r_brain = client.post("/api/plugins/hark/brain/test", json={"mode": "gemini"})
@@ -322,8 +318,8 @@ def test_brain_test_trinity_mcp_crud_and_evolution(tmp_path, monkeypatch):
     assert client.post("/api/plugins/hark/evolution/rollback/evo-nope").status_code == 404
 
 
-def test_dictate_endpoints_and_dictionary_crud(tmp_path, monkeypatch):
-    client, core, _ = _standalone_client(tmp_path, monkeypatch)
+def test_dictate_endpoints_and_dictionary_crud(tmp_path, monkeypatch, serve_full_app):
+    client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
     eng = core.get_dictate_engine()
     eng._transcribe_fn = lambda wav, ladder: "เอ่อ พี่โชค เช็ก เมมคอร์ หน่อย"
 
@@ -355,11 +351,11 @@ def test_dictate_endpoints_and_dictionary_crud(tmp_path, monkeypatch):
     assert client.delete("/api/plugins/hark/dictate/dictionary/เมมคอร์").status_code == 404
 
 
-def test_serve_js_route_traversal_guard_and_app_launcher(tmp_path, monkeypatch):
+def test_serve_js_route_traversal_guard_and_app_launcher(tmp_path, monkeypatch, serve_full_app):
     import pytest
     from fastapi import HTTPException
 
-    client, core, serve = _standalone_client(tmp_path, monkeypatch)
+    client, core, serve = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     # Path traversal must be rejected (404) both over URL-encoded HTTP and directly
     assert client.get("/js/%2e%2e/app.js").status_code == 404
@@ -437,8 +433,8 @@ def test_serve_js_route_traversal_guard_and_app_launcher(tmp_path, monkeypatch):
     assert opened_urls == ["http://127.0.0.1:7865"]
 
 
-def test_canonical_v3_tools_and_ask_web_progress_events(tmp_path, monkeypatch):
-    client, core, _ = _standalone_client(tmp_path, monkeypatch)
+def test_canonical_v3_tools_and_ask_web_progress_events(tmp_path, monkeypatch, serve_full_app):
+    client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "hello.txt").write_text("line1\nhello world\n", encoding="utf-8")

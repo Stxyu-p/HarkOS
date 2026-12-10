@@ -138,12 +138,44 @@ def _parse_set_cookie(header_value):
 
 
 class ClientResponse:
-    """httpx-shaped response surface the migrated tests actually use."""
+    """httpx-shaped response surface the migrated tests actually use.
 
-    def __init__(self, status_code, headers, content):
+    Buffered mode (regular requests): ``content`` is already read.
+    Stream mode (``client.stream(...)``): ``live`` is the open
+    ``http.client.HTTPResponse``; iterators read from it incrementally
+    (incremental UTF-8 decoding, so a multi-byte character split across
+    chunks never corrupts), accumulating into the same buffer so
+    ``.content``/``.text`` reflect everything consumed plus whatever a
+    later ``__exit__`` drains.
+    """
+
+    def __init__(self, status_code, headers, content=b"", live=None):
         self.status_code = status_code
         self.headers = CaseInsensitiveDict(headers)
-        self.content = content
+        self._buffer = bytearray(content)
+        self._live = live
+        self._decoder = None
+
+    def _drain(self):
+        if self._live is None:
+            return
+        while True:
+            chunk = self._live.read(65536)
+            if not chunk:
+                break
+            self._buffer.extend(chunk)
+        self._live = None
+
+    @property
+    def content(self):
+        self._drain()
+        return bytes(self._buffer)
+
+    @content.setter
+    def content(self, value):
+        if isinstance(value, str):
+            value = value.encode("utf-8")
+        self._buffer = bytearray(value or b"")
 
     @property
     def text(self):
@@ -152,16 +184,59 @@ class ClientResponse:
     def json(self):
         return json.loads(self.text)
 
+    def _live_chunks(self, chunk_size):
+        while self._live is not None:
+            chunk = self._live.read(chunk_size)
+            if not chunk:
+                self._live = None
+                break
+            self._buffer.extend(chunk)
+            yield chunk
+
     def iter_text(self, chunk_size=8192):
-        for i in range(0, len(self.content), chunk_size):
-            yield self.content[i:i + chunk_size].decode("utf-8", errors="replace")
+        if self._live is None:
+            data = bytes(self._buffer)
+            for i in range(0, len(data), chunk_size):
+                yield data[i:i + chunk_size].decode("utf-8", errors="replace")
+            return
+        import codecs
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        for chunk in self._live_chunks(chunk_size):
+            yield decoder.decode(chunk)
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            yield tail
 
     def iter_lines(self):
-        yield from self.text.splitlines()
+        pending = ""
+        for piece in self.iter_text():
+            pending += piece
+            while "\n" in pending:
+                line, pending = pending.split("\n", 1)
+                yield line.rstrip("\r")
+        if pending:
+            yield pending.rstrip("\r")
 
     def iter_bytes(self, chunk_size=8192):
-        for i in range(0, len(self.content), chunk_size):
-            yield self.content[i:i + chunk_size]
+        if self._live is None:
+            data = bytes(self._buffer)
+            for i in range(0, len(data), chunk_size):
+                yield data[i:i + chunk_size]
+            return
+        yield from self._live_chunks(chunk_size)
+
+    def read(self):
+        """httpx-style: drain remaining body and return it (stream mode)."""
+        self._drain()
+        return bytes(self._buffer)
+
+    def close(self):
+        if self._live is not None:
+            try:
+                self._live.close()
+            except Exception:
+                pass
+            self._live = None
 
     def __repr__(self):
         return f"ClientResponse({self.status_code})"
@@ -227,7 +302,7 @@ class LiveServerClient:
             conn.close()
 
     def stream(self, method, path, json=None, headers=None, cookies=None, data=None, **_kw):
-        """Context manager yielding a response with live iterators."""
+        """Context manager yielding a live-streaming response (SSE)."""
         client = self
 
         class _Stream:
@@ -238,15 +313,16 @@ class LiveServerClient:
                 hdrs = {}
                 for k, v in self._resp.getheaders():
                     hdrs[k] = v
-                self.response = ClientResponse(self._resp.status, hdrs, b"")
+                self.response = ClientResponse(self._resp.status, hdrs, live=self._resp)
                 return self.response
 
             def __exit__(self, *exc):
                 try:
-                    self.response.content = self._resp.read()
+                    self.response.read()
                 except Exception:
                     pass
                 finally:
+                    self.response.close()
                     self._conn.close()
                 return False
 
