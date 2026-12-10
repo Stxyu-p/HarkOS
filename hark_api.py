@@ -33,6 +33,8 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
+from hark.http import stream_response  # noqa: E402
+
 from hark_credentials import (
     CredentialStoreUnavailable,
     credential_store_status,
@@ -314,7 +316,7 @@ async def get_privacy_data() -> dict[str, Any]:
     return {"ok": True, "files": manifest, "notice": "MemCore journal copies are managed separately."}
 
 @router.get("/privacy/export")
-async def get_privacy_export() -> StreamingResponse:
+async def get_privacy_export():
     from hark_privacy import export_activity, sanitize_event_log
     files = _privacy_activity_files(_core())
     try:
@@ -325,7 +327,7 @@ async def get_privacy_export() -> StreamingResponse:
         payload = await asyncio.to_thread(export_activity, files)
     except ValueError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from None
-    return StreamingResponse(io.BytesIO(payload), media_type="application/zip", headers={"Content-Disposition": "attachment; filename=hark-activity-export.zip"})
+    return stream_response(io.BytesIO(payload), media_type="application/zip", headers={"Content-Disposition": "attachment; filename=hark-activity-export.zip"})
 
 @router.delete("/privacy/activity")
 async def delete_privacy_activity() -> dict[str, Any]:
@@ -505,7 +507,7 @@ async def get_ambient() -> dict[str, Any]:
 
 
 @router.get("/stream")
-async def stream_events(request: Request, since: int = 0, max_events: int = 0) -> StreamingResponse:
+async def stream_events(request: Request, since: int = 0, max_events: int = 0):
     """Server-Sent Events pushing progress, approval, command, and ambient updates."""
     core = _core()
     bus = core.PROGRESS_BUS
@@ -560,7 +562,7 @@ async def stream_events(request: Request, since: int = 0, max_events: int = 0) -
         finally:
             sub.close()
 
-    return StreamingResponse(
+    return stream_response(
         _gen(),
         media_type="text/event-stream",
         headers={

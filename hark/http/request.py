@@ -221,9 +221,10 @@ class Request:
     # -- disconnect ------------------------------------------------------------
 
     async def is_disconnected(self) -> bool:
-        """Always ``False`` until Task 4 wires real disconnect detection
-        into the stdlib server adapter. Async to match the FastAPI
-        handler call shape (``await request.is_disconnected()``)."""
+        """Always ``False`` on the stdlib path (Task 4): the server
+        adapter detects disconnects via write errors instead. Async to
+        match the FastAPI handler call shape
+        (``await request.is_disconnected()``)."""
         return False
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid

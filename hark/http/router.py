@@ -84,10 +84,14 @@ so no event loop is ever shared across threads; ``dispatch`` must be
 called from a thread without a running loop). A plain synchronous
 handler is called directly; if a synchronous callable returns a
 coroutine it is awaited the same way. Async-generator handlers are not
-supported — streaming handlers return a ``Response`` (Task 4).
+supported — streaming handlers return a ``StreamResponse`` marker via
+``stream_response(...)`` (Task 4), which dispatch passes through
+untouched; the server adapter drives the chunk source.
 
-Result handling: a ``Response`` passes through untouched; ``dict`` /
-``list`` become JSON 200; ``None`` becomes an empty 200; ``HttpError``
+``Response`` passes through untouched; ``StreamResponse`` (Task 4's
+streaming marker) passes through untouched too — the server adapter owns
+the wire for it. ``dict`` / ``list`` become JSON 200; ``None`` becomes an
+empty 200; ``HttpError``
 becomes ``{"detail": detail}`` with its status (headers preserved); any
 other exception is logged with a traceback server-side and answered
 ``500 {"detail": "Internal Server Error"}`` — tracebacks never reach the
@@ -107,6 +111,7 @@ from urllib.parse import unquote
 
 from .request import Request
 from .response import HttpError, Response, json_response
+from .stream import StreamResponse
 
 logger = logging.getLogger(__name__)
 
@@ -486,7 +491,9 @@ class Router:
 
     @staticmethod
     def _render_result(result) -> Response:
-        if isinstance(result, Response):
+        if isinstance(result, (Response, StreamResponse)):
+            # StreamResponse is the backend-agnostic marker; the server
+            # adapter (or the Task 5 compat adapter) owns its wire.
             return result
         if isinstance(result, (dict, list)):
             return json_response(result, status=200)

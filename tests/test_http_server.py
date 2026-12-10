@@ -800,3 +800,225 @@ def test_request_explicit_scheme_wins_on_mutable_url_object():
 
     req = Request(path="/x", url=FakeURL(), scheme="http")
     assert req.url.scheme == "http"
+
+
+# --------------------------------------------------------------------------
+# (k) Task 4: stdlib streaming — SSE async gen + ZIP bytes over the wire
+# --------------------------------------------------------------------------
+
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
+def _streaming_router():
+    """Router whose handlers return ``stream_response(...)`` markers."""
+    from hark.http import HttpError, stream_response
+
+    router = Router()
+
+    @router.get("/stream-test")
+    async def stream_test():
+        async def gen():
+            for i in range(3):
+                yield f"event: progress\ndata: frame-{i}\n\n"
+
+        return stream_response(gen(), "text/event-stream", dict(SSE_HEADERS))
+
+    @router.get("/sync-stream-test")
+    async def sync_stream_test():
+        def gen():
+            yield "event: progress\ndata: sync-0\n\n"
+            yield b"event: progress\ndata: sync-1\n\n"
+
+        return stream_response(gen(), "text/event-stream", dict(SSE_HEADERS))
+
+    @router.get("/zip-test")
+    async def zip_test():
+        import io
+
+        return stream_response(
+            io.BytesIO(b"PK-fake-zip-payload"),
+            "application/zip",
+            {"Content-Disposition": "attachment; filename=hark-activity-export.zip"},
+        )
+
+    @router.get("/bytes-test")
+    async def bytes_test():
+        return stream_response(b"raw-bytes-body", "application/octet-stream")
+
+    @router.get("/pre-yield-error")
+    async def pre_yield_error():
+        async def gen():
+            raise HttpError(503, "stream unavailable")
+            yield ""  # pragma: no cover - unreachable, makes this an async gen
+
+        return stream_response(gen(), "text/event-stream", dict(SSE_HEADERS))
+
+    @router.get("/post-yield-error")
+    async def post_yield_error():
+        async def gen():
+            yield "event: progress\ndata: before-error\n\n"
+            raise HttpError(503, "boom after yield")
+
+        return stream_response(gen(), "text/event-stream", dict(SSE_HEADERS))
+
+    return router
+
+
+@pytest.fixture()
+def live_stream(serve_and_core):
+    serve, core, commands = serve_and_core
+    router = _streaming_router()
+    handler_cls = serve.make_stdlib_handler([router], host="127.0.0.1", auth_token="", core=core)
+    server, thread = _start_server(handler_cls)
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_async_gen_stream_three_frames_and_headers(live_stream):
+    port = live_stream
+    status, hdrs, _cookies, body = _request(port, "GET", "/stream-test")
+    assert status == 200
+    assert hdrs.get("content-type") == "text/event-stream"
+    assert hdrs.get("cache-control") == "no-cache"
+    assert hdrs.get("connection") == "keep-alive"
+    assert hdrs.get("x-accel-buffering") == "no"
+    # Chunked framing, never a buffered Content-Length.
+    assert "content-length" not in hdrs
+    assert "chunked" in hdrs.get("transfer-encoding", "")
+    text = body.decode("utf-8")
+    for i in range(3):
+        assert f"data: frame-{i}" in text
+
+
+def test_sync_iterator_stream_mixed_str_bytes(live_stream):
+    port = live_stream
+    status, hdrs, _cookies, body = _request(port, "GET", "/sync-stream-test")
+    assert status == 200
+    assert hdrs.get("content-type") == "text/event-stream"
+    text = body.decode("utf-8")
+    assert "data: sync-0" in text
+    assert "data: sync-1" in text
+
+
+def test_zip_bytes_stream_complete_with_content_disposition(live_stream):
+    port = live_stream
+    status, hdrs, _cookies, body = _request(port, "GET", "/zip-test")
+    assert status == 200
+    assert hdrs.get("content-type") == "application/zip"
+    assert hdrs.get("content-disposition") == "attachment; filename=hark-activity-export.zip"
+    assert body == b"PK-fake-zip-payload"
+
+
+def test_plain_bytes_stream_body(live_stream):
+    port = live_stream
+    status, hdrs, _cookies, body = _request(port, "GET", "/bytes-test")
+    assert status == 200
+    assert hdrs.get("content-type") == "application/octet-stream"
+    assert body == b"raw-bytes-body"
+
+
+def test_pre_yield_http_error_returns_its_status_not_200(live_stream):
+    port = live_stream
+    status, _hdrs, _cookies, body = _request(port, "GET", "/pre-yield-error")
+    assert status == 503
+    assert json.loads(body) == {"detail": "stream unavailable"}
+
+
+def test_post_yield_http_error_ends_stream_silently(live_stream, caplog):
+    import logging
+
+    port = live_stream
+    with caplog.at_level(logging.WARNING):
+        status, _hdrs, _cookies, body = _request(port, "GET", "/post-yield-error")
+    # Status already committed (200); the first frame arrived intact and
+    # the stream then ended — no second status, no 500.
+    assert status == 200
+    assert b"data: before-error" in body
+    assert "stream unavailable" not in body.decode("utf-8", "replace")
+    warning_text = "\n".join(
+        record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING
+    )
+    assert "post-yield" in warning_text or "boom after yield" in warning_text
+
+
+def test_disconnect_mid_stream_ends_handler_without_traceback(serve_and_core, caplog):
+    import asyncio
+    import logging
+    import socket
+
+    serve, core, _commands = serve_and_core
+    started = threading.Event()
+    finished = threading.Event()
+
+    router = Router()
+    from hark.http import stream_response
+
+    @router.get("/never-ending")
+    async def never_ending():
+        async def gen():
+            started.set()
+            try:
+                while True:
+                    yield "event: progress\ndata: tick\n\n"
+                    await asyncio.sleep(0.05)
+            finally:
+                finished.set()
+
+        return stream_response(gen(), "text/event-stream", dict(SSE_HEADERS))
+
+    handler_cls = serve.make_stdlib_handler([router], host="127.0.0.1", auth_token="", core=core)
+    server, thread = _start_server(handler_cls)
+    try:
+        port = server.server_address[1]
+        with caplog.at_level(logging.DEBUG):
+            sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+            sock.sendall(b"GET /never-ending HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            assert started.wait(timeout=5)
+            # Read until the first tick frame arrives (headers arrive in
+            # their own segment first), then slam the socket shut.
+            data = b""
+            while b"data: tick" not in data:
+                chunk = sock.recv(65536)
+                assert chunk, "server closed the stream early"
+                data += chunk
+            sock.close()
+            assert finished.wait(timeout=5), "handler thread kept streaming after disconnect"
+        error_records = [
+            record
+            for record in caplog.records
+            if record.levelno >= logging.ERROR and record.exc_info is not None
+        ]
+        assert error_records == [], [r.getMessage() for r in error_records]
+        assert "Traceback" not in caplog.text
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_stream_response_marker_carries_gen_media_type_headers():
+    from hark.http import StreamResponse, stream_response
+
+    def gen():
+        yield b"x"
+
+    marker = stream_response(gen(), "application/zip", {"Content-Disposition": "attachment"})
+    assert isinstance(marker, StreamResponse)
+    assert marker.media_type == "application/zip"
+    assert marker.headers.get("content-disposition") == "attachment"
+
+
+def test_is_disconnected_is_async_and_false_on_stdlib_request():
+    import asyncio
+    import inspect
+
+    assert inspect.iscoroutinefunction(Request.is_disconnected)
+    assert asyncio.run(Request().is_disconnected()) is False

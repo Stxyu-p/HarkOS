@@ -15,12 +15,24 @@ verb (GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS) funnels into one ``_handle()``:
 3. dispatch through the routers in order — the first router whose
    ``router.match(method, path)`` peek hits wins; when no router matches,
    the FIRST router's ``dispatch`` produces the canonical 404/405;
-4. write the ``Response``: status line, headers (``Content-Length`` always
-   set from the wire body), gzip when the client sent the ``gzip``
-   ``Accept-Encoding`` token and the body is >= 1024 bytes (mirrors the
-   ``GZipMiddleware(minimum_size=1024)`` the FastAPI app used), then the
-   body bytes. ``HEAD`` advertises the GET ``Content-Length`` but sends
-   no body, per RFC 9110.
+4. write the result: a ``StreamResponse`` marker (Task 4) is streamed
+   chunk-by-chunk with ``Transfer-Encoding: chunked`` framing — async
+   generators are driven on a private event loop owned by this handler
+   thread (``asyncio.run`` per stream; the handler thread never has a
+   running loop), sync iterators/file-likes/bytes are written directly;
+   an ``HttpError`` raised *before* the first chunk becomes that status
+   (headers not yet sent), after the first chunk the stream simply ends
+   (status already committed) with a warning log; a client disconnect
+   mid-stream (``BrokenPipeError``/``ConnectionResetError``) ends the
+   stream silently at debug level — streaming frames are flushed per
+   chunk so a disconnect surfaces on the very next write. A buffered
+   ``Response`` keeps the Task 3 behavior: status line, headers
+   (``Content-Length`` always set from the wire body), gzip when the
+   client sent the ``gzip`` ``Accept-Encoding`` token and the body is
+   >= 1024 bytes (mirrors the ``GZipMiddleware(minimum_size=1024)`` the
+   FastAPI app used), then the body bytes. ``HEAD`` advertises the GET
+   ``Content-Length`` but sends no body, per RFC 9110 (for streams it
+   commits the headers and closes the source without writing chunks).
 
 ``serve(host, port, handler_factory)`` opens a ``ThreadingHTTPServer`` and
 blocks in ``serve_forever()``; call ``shutdown()`` from another thread to
@@ -39,21 +51,30 @@ Logging: routine request logging is silenced (``log_message`` is a no-op —
 the old uvicorn ran at ``log_level="warning"``). Real handler exceptions
 are **not** silenced: the router already logs them with a traceback, and
 the adapter logs anything that escapes dispatch, then answers a plain 500
-so the socket never hangs half-open.
+so the socket never hangs half-open. The one deliberate exception is a
+client disconnect mid-stream: it is normal client behavior, logged at
+debug level only, never a traceback and never a 500 (ruling 5) —
+streaming frames are flushed per chunk so the disconnect surfaces on
+the very next write instead of being buffered into a late failure.
 """
 
 from __future__ import annotations
 
+import asyncio
 import gzip
+import inspect
 import logging
+import queue
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Iterable, Optional
 
+from .headers import Headers
 from .request import Request
-from .response import Response, json_response
+from .response import HttpError, Response, json_response
 from .router import Router
+from .stream import StreamResponse, iter_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +235,297 @@ def make_handler(
                     response = json_response({"detail": "Internal Server Error"}, status=500)
                 except Exception:
                     return
-            self._write_response(response, head_only=self.command == "HEAD")
+            self._write_result(response, head_only=self.command == "HEAD")
+
+        # -- streaming (Task 4) ----------------------------------------------
+
+        _STREAM_DONE = object()
+
+        def _stream_headers(self, marker: StreamResponse, *, head_only: bool) -> Headers:
+            headers = Headers(marker.headers)
+            if marker.media_type and "content-type" not in headers:
+                headers.set("Content-Type", marker.media_type)
+            if not head_only:
+                headers.set("Transfer-Encoding", "chunked")
+            return headers
+
+        def _close_source(self, source) -> None:
+            """Best-effort close of a stream source after a disconnect/error.
+
+            Sync generators/file-likes close inline; an async generator
+            must be closed on the loop that owns it, so it is handed back
+            via ``_close_asyncgen`` (called from inside ``asyncio.run``).
+            """
+            aclose = getattr(source, "aclose", None)
+            if callable(aclose) and inspect.isasyncgen(source):
+                return  # closed by the async producer; see _drive_async_stream
+            close = getattr(source, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+        async def _close_asyncgen(self, agen) -> None:
+            # Runs inside the stream's own event loop (handler thread).
+            try:
+                await agen.aclose()
+            except Exception:
+                pass
+
+        def _encode_chunk(self, chunk) -> bytes:
+            if isinstance(chunk, str):
+                return chunk.encode("utf-8")
+            if isinstance(chunk, (bytearray, memoryview)):
+                return bytes(chunk)
+            return chunk
+
+        def _write_frame(self, wsock, data: bytes) -> bool:
+            """Write one chunked frame; False on disconnect (already logged)."""
+            try:
+                wsock.write(b"%x\r\n" % len(data))
+                wsock.write(data)
+                wsock.write(b"\r\n")
+                wsock.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                logger.debug("Client disconnected mid-stream; ending stream")
+                return False
+            except OSError:
+                logger.debug("Socket error mid-stream; ending stream")
+                return False
+            return True
+
+        def _end_stream(self, wsock) -> None:
+            try:
+                wsock.write(b"0\r\n\r\n")
+                wsock.flush()
+            except Exception:
+                pass
+
+        def _drive_async_stream(self, marker: StreamResponse, wsock) -> None:
+            """Drive an async-generator source on a private loop thread.
+
+            The handler thread never runs a loop itself: a daemon thread
+            owns ``asyncio.run`` and its producer coroutine, relaying
+            chunks through a queue; this thread peeks the first item
+            (so a pre-yield ``HttpError`` becomes its status before any
+            header is committed), commits the chunked headers, then
+            writes frames with a flush each. On disconnect it sets a
+            stop event and *joins* the producer thread — the producer
+            cancels its current ``__anext__``, awaits ``aclose()``
+            (running the generator's ``finally``) on its own loop, and
+            signals completion, so the handler thread finishes promptly
+            instead of leaking a live generator. A post-yield
+            ``HttpError`` ends the stream silently (status committed).
+            """
+            agen = marker.gen
+            out: queue.Queue = queue.Queue()
+            stop = threading.Event()
+            done = threading.Event()
+
+            async def produce() -> None:
+                current = None
+                try:
+                    current = agen.__aiter__().__anext__()
+                    while not stop.is_set():
+                        try:
+                            # Wait for either the next chunk or a stop
+                            # signal from the writer thread.
+                            task = asyncio.ensure_future(current)
+                            stop_task = asyncio.ensure_future(_wait_event(stop))
+                            try:
+                                finished, _pending = await asyncio.wait(
+                                    {task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+                                )
+                            except asyncio.CancelledError:
+                                task.cancel()
+                                raise
+                            if stop_task in finished and task not in finished:
+                                task.cancel()
+                                try:
+                                    await task
+                                except BaseException:
+                                    pass
+                                break
+                            stop_task.cancel()
+                            chunk = task.result()  # raises the gen's error, if any
+                            out.put(("chunk", chunk))
+                            current = agen.__aiter__().__anext__()
+                        except StopAsyncIteration:
+                            break
+                except BaseException as exc:  # noqa: BLE001 - relayed to the writer
+                    if not stop.is_set():
+                        out.put(("error", exc))
+                finally:
+                    try:
+                        await agen.aclose()
+                    except Exception:
+                        pass
+                    done.set()
+                    out.put(("done", None))
+
+            async def _wait_event(event: threading.Event):
+                while not event.is_set():
+                    await asyncio.sleep(0.02)
+
+            def runner() -> None:
+                try:
+                    asyncio.run(produce())
+                except BaseException:  # noqa: BLE001 - produce() already relayed
+                    pass
+                finally:
+                    done.set()
+                    out.put(("done", None))
+
+            thread = threading.Thread(target=runner, daemon=True)
+            thread.start()
+
+            # Peek the first item WITHOUT committing headers: a pre-yield
+            # HttpError must become its status, not a committed 200.
+            kind, payload = out.get()
+            if kind == "error":
+                if isinstance(payload, HttpError):
+                    self._write_response(
+                        json_response(
+                            {"detail": payload.detail},
+                            status=payload.status_code,
+                            headers=payload.headers,
+                        ),
+                        head_only=False,
+                    )
+                else:
+                    logger.exception("Unhandled error in stream source")
+                    try:
+                        self._write_response(
+                            json_response({"detail": "Internal Server Error"}, status=500),
+                            head_only=False,
+                        )
+                    except Exception:
+                        pass
+                stop.set()
+                done.wait(timeout=5)
+                thread.join(timeout=5)
+                return
+            if kind == "done":  # empty stream: commit headers + terminator
+                self._send_stream_headers(marker)
+                self._end_stream(wsock)
+                thread.join(timeout=5)
+                return
+
+            # First chunk in hand: commit headers, write it, then relay.
+            self._send_stream_headers(marker)
+            pending = payload
+            while True:
+                if pending is not None:
+                    data = self._encode_chunk(pending)
+                    if data and not self._write_frame(wsock, data):
+                        stop.set()
+                        done.wait(timeout=5)
+                        thread.join(timeout=5)
+                        return
+                kind, payload = out.get()
+                if kind == "chunk":
+                    pending = payload
+                    continue
+                if kind == "error":
+                    if isinstance(payload, HttpError):
+                        logger.warning(
+                            "Stream raised HttpError after first chunk (post-yield); "
+                            "ending stream silently: %s",
+                            payload,
+                        )
+                    else:
+                        logger.exception("Unhandled error in stream source")
+                    self._end_stream(wsock)
+                    thread.join(timeout=5)
+                    return
+                # done
+                self._end_stream(wsock)
+                thread.join(timeout=5)
+                return
+
+        def _send_stream_headers(self, marker: StreamResponse) -> None:
+            headers = self._stream_headers(marker, head_only=False)
+            self.send_response(marker.status, _reason_phrase(marker.status) or None)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+
+        def _write_stream(self, marker: StreamResponse, *, head_only: bool) -> None:
+            """Stream a marker's chunks to ``wfile`` (chunked, flushed)."""
+            wsock = self.wfile
+            source = marker.gen
+            is_async = inspect.isasyncgen(source)
+            try:
+                if head_only:
+                    # HEAD: commit headers, never write chunks (RFC 9110).
+                    # The source is closed without being driven.
+                    if is_async:
+                        asyncio.run(self._close_asyncgen(source))
+                    else:
+                        self._close_source(source)
+                    headers = self._stream_headers(marker, head_only=True)
+                    self.send_response(marker.status, _reason_phrase(marker.status) or None)
+                    for name, value in headers.items():
+                        self.send_header(name, value)
+                    self.end_headers()
+                    return
+
+                if is_async:
+                    self._drive_async_stream(marker, wsock)
+                    return
+
+                # Sync sources: peek the first chunk so an HttpError raised
+                # before the first yield becomes its status, not a 200.
+                chunks = iter_chunks(source)
+                try:
+                    first = next(chunks, None)
+                except HttpError as err:
+                    self._write_response(
+                        json_response(
+                            {"detail": err.detail}, status=err.status_code, headers=err.headers
+                        ),
+                        head_only=False,
+                    )
+                    return
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    logger.debug("Client disconnected before first stream chunk")
+                    return
+
+                self._send_stream_headers(marker)
+
+                pending = first
+                while True:
+                    if pending is not None:
+                        if not self._write_frame(wsock, pending):
+                            self._close_source(source)
+                            return
+                    try:
+                        pending = next(chunks, None)
+                    except HttpError as err:
+                        logger.warning(
+                            "Stream raised HttpError after first chunk (post-yield); "
+                            "ending stream silently: %s",
+                            err,
+                        )
+                        break
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        logger.debug("Client disconnected mid-stream; ending stream")
+                        return
+                    if pending is None:
+                        break
+                self._end_stream(wsock)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                logger.debug("Client disconnected mid-stream; ending stream")
+            except Exception:
+                logger.exception("Unhandled error serving stream")
+
+        def _write_result(self, response, *, head_only: bool) -> None:
+            """Route a dispatch result to its writer (Task 4 seam)."""
+            if isinstance(response, StreamResponse):
+                self._write_stream(response, head_only=head_only)
+                return
+            self._write_response(response, head_only=head_only)
 
         def _write_response(self, response: Response, *, head_only: bool) -> None:
             body = response.body or b""
