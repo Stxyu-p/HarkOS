@@ -175,6 +175,124 @@ def launch_desktop_app(
     return "browser"
 
 
+# ---------------------------------------------------------------------------
+# Shared write-boundary auth (stdlib adapter + FastAPI middleware)
+#
+# ONE rule, one copy (Task 3): ``enforce_write_boundary`` is pure — it takes
+# the request facts plus the bind configuration and returns ``None`` to allow
+# or ``(status, detail)`` to reject. Both the FastAPI middleware below and
+# the stdlib ``ThreadingHTTPServer`` adapter call it pre-dispatch for every
+# method and path, so no dispatch route (404/405/static/SSE) can skip it.
+# ---------------------------------------------------------------------------
+
+
+def is_loopback_host(host: str) -> bool:
+    """True when ``host`` names a loopback address (incl. IPv4-mapped IPv6)."""
+    bind_host = str(host or "127.0.0.1").strip()
+    try:
+        address = ipaddress.ip_address(bind_host)
+        mapped = getattr(address, "ipv4_mapped", None)
+        return address.is_loopback or bool(mapped and mapped.is_loopback)
+    except ValueError:
+        return bind_host.lower() == "localhost"
+
+
+def validate_bind(host: str, auth_token: Optional[str] = None) -> tuple[str, bool, str]:
+    """Resolve ``(bind_host, host_loopback, bearer_token)``; reject insecure binds.
+
+    A non-loopback bind requires a bearer token of at least 24 characters
+    (``HARK_AUTH_TOKEN`` when ``auth_token`` is not given) — the exact rule
+    ``create_app`` enforced inline before Task 3. Raises ``RuntimeError``.
+    """
+    bind_host = str(host or "127.0.0.1").strip()
+    bearer_token = str(auth_token if auth_token is not None else os.environ.get("HARK_AUTH_TOKEN") or "").strip()
+    host_loopback = is_loopback_host(bind_host)
+    if not host_loopback and len(bearer_token) < 24:
+        raise RuntimeError("non-loopback HARK binding requires HARK_AUTH_TOKEN with at least 24 characters.")
+    return bind_host, host_loopback, bearer_token
+
+
+def _header_get(headers: Any, name: str, default: str = "") -> str:
+    """Case-insensitive header read over dicts and our ``Headers`` alike.
+
+    Iterates items rather than trusting ``.get(name)``: plain dicts are
+    case-sensitive, and ``Authorization`` must match ``authorization``.
+    """
+    if headers is None:
+        return default
+    items = getattr(headers, "items", None)
+    if callable(items):
+        wanted = name.lower()
+        for key, value in items():
+            if str(key).lower() == wanted:
+                return "" if value is None else str(value)
+        return default
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        value = getter(name, default)
+        return "" if value is None else str(value)
+    return default
+
+
+def enforce_write_boundary(
+    method: str,
+    client_host: str,
+    headers: Any,
+    cookies: Any,
+    *,
+    host_loopback: bool,
+    bearer_token: str,
+    verify_fn: Callable[[Optional[str], Optional[str]], bool],
+) -> Optional[tuple[int, str]]:
+    """The single loopback/bearer/origin/UI-session rule.
+
+    Returns ``None`` when the request may proceed, else ``(status, detail)``
+    with the byte-identical legacy detail strings. Semantics are exactly the
+    pre-Task-3 ``enforce_standalone_write_boundary`` middleware body:
+
+    - non-loopback client + loopback-bound server -> 403 device-only
+      (every method, reads included);
+    - non-loopback client + remote-bound server -> OPTIONS passes, anything
+      else needs ``Authorization: Bearer <token>`` (constant-time compare),
+      else 401;
+    - loopback client: GET/HEAD/OPTIONS pass; writes need a loopback
+      ``Origin`` (when present) and a verified UI session
+      (``hark_ui_session`` cookie + ``X-Hark-UI-Token`` header).
+    """
+    verb = str(method or "").upper()
+    try:
+        client_address = ipaddress.ip_address(str(client_host or ""))
+        mapped_client = getattr(client_address, "ipv4_mapped", None)
+        client_loopback = client_address.is_loopback or bool(mapped_client and mapped_client.is_loopback)
+    except ValueError:
+        client_loopback = False
+    if not client_loopback:
+        if host_loopback:
+            return 403, "This HARK server accepts requests from this device only."
+        if verb == "OPTIONS":
+            return None
+        supplied = _header_get(headers, "authorization")
+        expected = f"Bearer {bearer_token}"
+        if not hmac.compare_digest(supplied, expected):
+            return 401, "A valid bearer token is required for remote access."
+        return None
+    if verb in {"GET", "HEAD", "OPTIONS"}:
+        return None
+    origin = _header_get(headers, "origin")
+    if origin:
+        from urllib.parse import urlsplit
+
+        origin_host = (urlsplit(origin).hostname or "").lower()
+        if origin_host not in {"localhost", "127.0.0.1", "::1"}:
+            return 403, "Cross-origin writes are forbidden."
+    cookie_map = cookies or {}
+    session_id = cookie_map.get("hark_ui_session") if hasattr(cookie_map, "get") else None
+    ui_token = _header_get(headers, "X-Hark-UI-Token", None)  # type: ignore[arg-type]
+    if not verify_fn(session_id, ui_token):
+        return 403, "A verified HARK UI session is required."
+    return None
+
+
 def create_app(
     api_mod: Any = None, *, host: str = "127.0.0.1", auth_token: Optional[str] = None
 ) -> FastAPI:
@@ -184,51 +302,26 @@ def create_app(
     core = api._core()
     core.COMMAND_BUS = COMMAND_BUS
 
-    bind_host = str(host or "127.0.0.1").strip()
-    bearer_token = str(auth_token if auth_token is not None else os.environ.get("HARK_AUTH_TOKEN") or "").strip()
-    try:
-        bind_address = ipaddress.ip_address(bind_host)
-        mapped_bind = getattr(bind_address, "ipv4_mapped", None)
-        host_loopback = bind_address.is_loopback or bool(mapped_bind and mapped_bind.is_loopback)
-    except ValueError:
-        host_loopback = bind_host.lower() == "localhost"
-    if not host_loopback and len(bearer_token) < 24:
-        raise RuntimeError("non-loopback HARK binding requires HARK_AUTH_TOKEN with at least 24 characters.")
+    # Shared bind/token validation (also used by the stdlib adapter path).
+    bind_host, host_loopback, bearer_token = validate_bind(host, auth_token)
 
     app = FastAPI(title="hark standalone", docs_url=None, redoc_url=None)
 
     @app.middleware("http")
     async def enforce_standalone_write_boundary(request, call_next):
-        method = request.method.upper()
-        client_host = request.client.host if request.client else ""
-        try:
-            client_address = ipaddress.ip_address(client_host)
-            mapped_client = getattr(client_address, "ipv4_mapped", None)
-            client_loopback = client_address.is_loopback or bool(mapped_client and mapped_client.is_loopback)
-        except ValueError:
-            client_loopback = False
-        if not client_loopback:
-            if host_loopback:
-                return JSONResponse({"detail": "This HARK server accepts requests from this device only."}, status_code=403)
-            if method == "OPTIONS":
-                return await call_next(request)
-            supplied = request.headers.get("authorization", "")
-            expected = f"Bearer {bearer_token}"
-            if not hmac.compare_digest(supplied, expected):
-                return JSONResponse({"detail": "A valid bearer token is required for remote access."}, status_code=401)
-            return await call_next(request)
-        if method in {"GET", "HEAD", "OPTIONS"}:
-            return await call_next(request)
-        origin = request.headers.get("origin", "")
-        if origin:
-            from urllib.parse import urlsplit
-            origin_host = (urlsplit(origin).hostname or "").lower()
-            if origin_host not in {"localhost", "127.0.0.1", "::1"}:
-                return JSONResponse({"detail": "Cross-origin writes are forbidden."}, status_code=403)
-        session_id = request.cookies.get("hark_ui_session")
-        ui_token = request.headers.get("X-Hark-UI-Token")
-        if not core.UI_SESSIONS.verify(session_id, ui_token):
-            return JSONResponse({"detail": "A verified HARK UI session is required."}, status_code=403)
+        # Delegates to the single shared rule (stdlib adapter uses it too).
+        rejection = enforce_write_boundary(
+            request.method,
+            request.client.host if request.client else "",
+            request.headers,
+            request.cookies,
+            host_loopback=host_loopback,
+            bearer_token=bearer_token,
+            verify_fn=core.UI_SESSIONS.verify,
+        )
+        if rejection is not None:
+            status, detail = rejection
+            return JSONResponse({"detail": detail}, status_code=status)
         return await call_next(request)
 
     app.include_router(api.router, prefix="/api/plugins/hark")
@@ -317,6 +410,150 @@ def create_app(
         return {"ok": True, "command": item}
 
     return app
+
+
+# ---------------------------------------------------------------------------
+# Stdlib static routes + handler wiring (Task 3)
+#
+# ``create_static_router`` mirrors the FastAPI handlers in ``create_app``
+# above handler-for-handler (same asset helpers, same cookie semantics,
+# same commands logic) on the zero-dependency ``hark.http.Router``.
+# ``make_stdlib_handler`` validates the bind with the shared rule and
+# returns a ``BaseHTTPRequestHandler`` subclass for ``ThreadingHTTPServer``.
+# ``main()`` still selects FastAPI; the flip lands in Task 7.
+# ---------------------------------------------------------------------------
+
+
+def _stdlib_static_response(request: Any, text: str, media_type: str):
+    """ETag/no-cache static response, mirroring ``_static_response``."""
+    import hashlib
+
+    from hark.http import Response
+
+    etag = '"' + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16] + '"'
+    inm = _header_get(getattr(request, "headers", None), "if-none-match")
+    if inm.strip() == etag:
+        return Response(
+            "", status=304, media_type=media_type,
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+    return Response(
+        text, status=200, media_type=media_type,
+        headers={"Cache-Control": "no-cache", "ETag": etag},
+    )
+
+
+def create_static_router(core: Any, *, commands: Any = None):
+    """Build the standalone static/commands Router (stdlib twin of create_app's)."""
+    from hark.http import HttpError, Response, Router
+
+    bus = commands if commands is not None else COMMAND_BUS
+    router = Router()
+
+    @router.get("/")
+    async def index(request):
+        session_id, ui_token, _ = core.UI_SESSIONS.ensure_session(request.cookies.get("hark_ui_session"))
+        html = _standalone_asset("index.html")
+        html = html.replace("</head>", f'<meta name="hark-ui-token" content="{ui_token}"></head>', 1)
+        response = Response(html, status=200, media_type="text/html; charset=utf-8")
+        secure = "; Secure" if getattr(getattr(request, "url", None), "scheme", "http") == "https" else ""
+        response.headers.append(
+            "Set-Cookie",
+            f"hark_ui_session={session_id}; HttpOnly; Path=/; Max-Age={60 * 60 * 24 * 30}; SameSite=strict{secure}",
+        )
+        response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private")
+        response.headers.set("Pragma", "no-cache")
+        return response
+
+    @router.get("/overlay")
+    async def overlay_page(request):
+        try:
+            text = _standalone_asset("overlay.html")
+        except FileNotFoundError:
+            raise HttpError(status_code=404, detail="Overlay page not found") from None
+        return _stdlib_static_response(request, text, "text/html; charset=utf-8")
+
+    @router.get("/app.css")
+    async def app_css(request):
+        return _stdlib_static_response(
+            request, _cached_asset("app.css", [ROOT / "src" / "standalone" / "app.css"]), "text/css; charset=utf-8"
+        )
+
+    @router.get("/app.js")
+    async def app_js(request):
+        return _stdlib_static_response(
+            request, _cached_asset("app.js", [ROOT / "src" / "standalone" / "app.js"]), "application/javascript; charset=utf-8"
+        )
+
+    @router.get("/js/{file_path:path}")
+    async def standalone_js(file_path: str, request):
+        try:
+            target = _resolve_standalone_js(file_path)
+        except HTTPException as exc:
+            # Shared guard raises FastAPI's exception; render it identically.
+            raise HttpError(status_code=exc.status_code, detail=str(exc.detail)) from None
+        return _stdlib_static_response(
+            request, _cached_asset(f"js:{file_path}", [target]), "application/javascript; charset=utf-8"
+        )
+
+    @router.get("/engine.js")
+    async def engine_js(request):
+        parts = sorted((ROOT / "src" / "engine").glob("*.js"))
+        return _stdlib_static_response(
+            request, _cached_asset("engine", parts), "application/javascript; charset=utf-8"
+        )
+
+    @router.get("/style.css")
+    async def style_css(request):
+        return _stdlib_static_response(
+            request, _cached_asset("style.css", [ROOT / "src" / "ui.css"]), "text/css; charset=utf-8"
+        )
+
+    @router.get("/favicon.svg")
+    async def favicon_svg(request):
+        return _stdlib_static_response(request, _FAVICON_SVG, "image/svg+xml; charset=utf-8")
+
+    @router.get("/api/plugins/hark/commands")
+    async def get_commands(since: int = 0) -> dict:
+        seq, items = bus.poll(since)
+        return {"ok": True, "seq": seq, "commands": items}
+
+    @router.post("/api/plugins/hark/commands")
+    async def post_command(body: dict) -> dict:
+        try:
+            item = bus.push(str((body or {}).get("action") or ""), source="api")
+        except ValueError as exc:
+            raise HttpError(status_code=400, detail=str(exc)) from None
+        core.PROGRESS_BUS.emit("command", item["action"], "api", meta=item)
+        return {"ok": True, "command": item}
+
+    return router
+
+
+def make_stdlib_handler(routers: Any, *, host: str = "127.0.0.1", auth_token: Optional[str] = None, core: Any):
+    """Validate the bind (shared rule) and build the stdlib handler class.
+
+    The shared gate is injected — ``hark.http.server`` never imports this
+    module (zero-dependency rule); the adapter calls it pre-dispatch for
+    every method and path, so there is exactly one copy of the auth rule.
+    """
+    from hark.http.server import make_handler
+
+    bind_host, _host_loopback, bearer_token = validate_bind(host, auth_token)
+    return make_handler(
+        list(routers), host=bind_host, auth_token=bearer_token, core=core,
+        enforce_fn=enforce_write_boundary,
+    )
+
+
+def serve_stdlib(routers: Any, *, host: str = "127.0.0.1", port: int = 7865, auth_token: Optional[str] = None, core: Any) -> None:
+    """Serve ``routers`` via ThreadingHTTPServer until Ctrl+C / shutdown()."""
+    from functools import partial
+
+    from hark.http.server import serve
+
+    factory = partial(make_stdlib_handler, routers, host=host, auth_token=auth_token, core=core)
+    serve(host, port, factory)
 
 
 def _hotkey_bindings_from_settings(

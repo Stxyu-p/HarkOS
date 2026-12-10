@@ -47,6 +47,40 @@ class Headers:
     def get(self, name: str, default=None):
         return self._index.get(str(name).lower(), default)
 
+    def set(self, name: str, value) -> None:
+        """Replace every existing entry for ``name`` with one ``(name, value)``.
+
+        The entry keeps the position of the first previous occurrence (or
+        appends at the end when the header was absent). The server adapter
+        uses this to add ``Content-Length`` etc. after construction.
+        """
+        key = str(name).lower()
+        text = str(value)
+        pairs: list[tuple[str, str]] = []
+        placed = False
+        for existing_name, existing_value in self._pairs:
+            if existing_name.lower() == key:
+                if not placed:
+                    pairs.append((str(name), text))
+                    placed = True
+                continue  # drop duplicates being replaced
+            pairs.append((existing_name, existing_value))
+        if not placed:
+            pairs.append((str(name), text))
+        self._pairs = pairs
+        self._index[key] = text
+
+    def append(self, name: str, value) -> None:
+        """Add another ``(name, value)`` pair without removing existing ones.
+
+        Reads still return the first occurrence; ``items()`` exposes every
+        pair, which is what the socket writer needs for multi-value headers
+        such as ``Set-Cookie``.
+        """
+        pair = (str(name), str(value))
+        self._pairs.append(pair)
+        self._index.setdefault(pair[0].lower(), pair[1])
+
     def __getitem__(self, name: str) -> str:
         return self._index[str(name).lower()]
 

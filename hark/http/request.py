@@ -177,13 +177,22 @@ class Request:
     @staticmethod
     def _build_url(url, scheme: str | None) -> _URL:
         if url is not None and not isinstance(url, str):
-            # Caller-supplied URL object (e.g. urllib ParseResult): keep it.
-            if scheme is not None:
+            # Caller-supplied URL object (e.g. urllib ParseResult): keep it,
+            # unless an explicit scheme override must win — ParseResult and
+            # friends are immutable, so assignment would fail silently and
+            # drop the override (Task 3 minor). Wrap in _URL instead and
+            # keep the original reachable via .raw.
+            current = str(getattr(url, "scheme", "") or "")
+            if scheme is not None and scheme.lower() != current.lower():
+                raw = ""
                 try:
-                    url.scheme = scheme
+                    from urllib.parse import urlunsplit
+
+                    raw = urlunsplit(url)  # type: ignore[arg-type]
                 except Exception:
-                    pass
-            return url
+                    raw = str(url)
+                return _URL(scheme=str(scheme).lower(), raw=raw)
+            return url  # type: ignore[return-value]
         parsed_scheme = ""
         raw = ""
         if isinstance(url, str) and url:
