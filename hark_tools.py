@@ -1329,7 +1329,11 @@ def v3_mission(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
         if not goal:
             return {"error": "goal is required to start a mission."}
         max_steps = max(1, min(int(args.get("max_steps") or 20), 50))
-        new_id = core.start_mission(goal, max_steps=max_steps)
+        agent_id = str(args.get("agent_id") or "").strip() or None
+        try:
+            new_id = core.start_mission(goal, max_steps=max_steps, agent_id=agent_id)
+        except ValueError as exc:
+            return {"error": str(exc)}
         rec = core.MISSION_RUNNER.get_mission(new_id)
         return {"status": "started", "mission_id": new_id, "mission": rec.to_dict() if rec else {"id": new_id}}
     if action == "status":
@@ -1808,9 +1812,9 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         group="web",
         routing_hint="Read logged-in web pages (Tier 0), switch tabs, click/fill refs, or control YouTube/Spotify in the same tab (media_tab).",
-        description="Live browser & same-tab media control: open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, close. "
-                    "Click/fill results distinguish rejected, unknown, command-completed-unverified, and effect-confirmed outcomes. "
-                    "Only effect_confirmed proves the page-level effect; inspect with a fresh snapshot after unknown/unverified results and never blindly retry.",
+        description="Live browser & same-tab media control: open, read, scroll, tabs, switch_tab, " \
+                    "snapshot, click, fill, media_tab, close. Only effect_confirmed proves the page effect; " \
+                    "after unknown/unverified results, inspect with a fresh snapshot and never blindly retry.",
         properties={
             "action": {**_S, "enum": ["open", "read", "scroll", "tabs", "switch_tab", "snapshot", "click", "fill", "media_tab", "close"]},
             "url": {**_S},
@@ -1852,11 +1856,12 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         group="missions",
-        routing_hint="Delegate multi-step coding, testing, or research work to background MissionRunner so voice stays free.",
+        routing_hint="Delegate multi-step coding, testing, or research work to background MissionRunner so voice stays free. Pass agent_id to pin a specialist when the user names one; omit it to auto-route.",
         description="Background multi-step MissionRunner: start, status, steer, cancel, or rollback.",
         properties={
             "action": {**_S, "enum": ["start", "status", "steer", "cancel", "rollback"]},
             "goal": {**_S},
+            "agent_id": {**_S, "enum": ["generalist", "researcher", "architect", "implementer", "tester", "security", "reviewer", "verifier"]},
             "mission_id": {**_S},
             "instruction": {**_S},
             "max_steps": {"type": "INTEGER"},

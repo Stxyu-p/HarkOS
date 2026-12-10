@@ -190,3 +190,104 @@ def test_mission_runner_blocks_disallowed_action_on_an_allowed_tool(tmp_path: Pa
     assert dispatched == []
     assert record.steps[0]["output"]["code"] == "agent_tool_not_allowed"
     assert "files.undo" in record.steps[0]["output"]["error"]
+
+
+# ── A2: voice specialist pin (Task 9) ──────────────────────────────────────────
+# The live voice model must be able to pin a specialist by stable ID.
+# Backend `route_agent(..., requested_id=...)` already supports this; the
+# gap is the voice surface: the `mission` ToolSpec must advertise `agent_id`,
+# `v3_mission` must forward it, and the system policy must tell the model to
+# use it when the user names a specialist. Unknown IDs must fail as a tool
+# error the model can report, not crash the dispatcher.
+
+def _mission_declaration(core):
+    tools = {t["declaration"]["name"]: t["declaration"] for t in core.tool_catalog(core.load_settings())}
+    return tools["mission"]
+
+
+def test_mission_tool_advertises_agent_id_enum(home, core):
+    decl = _mission_declaration(core)
+    props = decl["parameters"]["properties"]
+    assert "agent_id" in props
+    enum = props["agent_id"].get("enum") or []
+    assert {"generalist", "researcher", "architect", "implementer",
+            "tester", "security", "reviewer", "verifier"} <= set(enum)
+
+
+def test_voice_mission_start_pins_named_specialist(home, core, monkeypatch):
+    from hark.agent.specialists import route_agent
+
+    seen = {}
+
+    class _Rec:
+        agent_id = "architect"
+
+        def to_dict(self):
+            return {"id": "m-pin", "agent_id": self.agent_id}
+
+    class _Runner:
+        def get_mission(self, mid):
+            return _Rec()
+
+    def fake_start_mission(goal, *, max_steps=None, agent_id=None, **_kw):
+        seen["goal"] = goal
+        seen["agent_id"] = agent_id
+        # Prove the requested ID actually routes through the real router.
+        seen["routed"] = route_agent(goal, requested_id=agent_id).id
+        return "m-pin"
+
+    monkeypatch.setattr(core, "start_mission", fake_start_mission)
+    monkeypatch.setattr(core.MISSION_RUNNER, "get_mission", _Runner().get_mission)
+
+    out = core.run_server_tool(
+        "mission",
+        {"action": "start", "goal": "Research the topic", "agent_id": "architect"},
+        {},
+    )
+    assert out.get("status") == "started", out
+    assert seen["agent_id"] == "architect"
+    assert seen["routed"] == "architect"
+    assert out["mission"]["agent_id"] == "architect"
+
+
+def test_voice_mission_start_unknown_specialist_is_tool_error(home, core, monkeypatch):
+    def fake_start_mission(goal, *, max_steps=None, agent_id=None, **_kw):
+        from hark.agent.specialists import route_agent
+        route_agent(goal, requested_id=agent_id)  # raises ValueError like core.start_mission
+        return "m-never"
+
+    monkeypatch.setattr(core, "start_mission", fake_start_mission)
+    out = core.run_server_tool(
+        "mission",
+        {"action": "start", "goal": "Build something", "agent_id": "does-not-exist"},
+        {},
+    )
+    assert "error" in out
+    assert "does-not-exist" in str(out["error"]) or "Unknown specialist" in str(out["error"])
+
+
+def test_voice_mission_start_without_agent_id_still_auto_routes(home, core, monkeypatch):
+    seen = {}
+
+    class _Rec:
+        def to_dict(self):
+            return {"id": "m-auto"}
+
+    def fake_start_mission(goal, *, max_steps=None, agent_id=None, **_kw):
+        seen["agent_id"] = agent_id
+        return "m-auto"
+
+    monkeypatch.setattr(core, "start_mission", fake_start_mission)
+    monkeypatch.setattr(core.MISSION_RUNNER, "get_mission", lambda mid: _Rec())
+
+    out = core.run_server_tool(
+        "mission", {"action": "start", "goal": "Research the topic"}, {}
+    )
+    assert out.get("status") == "started", out
+    assert seen["agent_id"] is None
+
+
+def test_system_policy_tells_voice_model_how_to_pin_specialist(home, core):
+    text = core.build_system_instruction(core.load_settings(), persona="concise", context={})
+    assert "agent_id" in text
+    assert "researcher" in text and "architect" in text and "tester" in text
