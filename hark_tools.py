@@ -1654,7 +1654,22 @@ def v3_forge(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
         if kind:
             candidate["kind"] = kind
         if args.get("instruction") and not candidate.get("spec"):
-            return {"error": "Provide structured spec in params (or call via Forge Workshop / Brain synthesis)."}
+            # Voice create (A1): no structured spec, just a spoken instruction.
+            # Draft through the brain, then let create_or_update run the same
+            # verify-before-activate gate as a hand-written spec. Brain comes
+            # from the tool context first (tests/hosts inject it), falling back
+            # to the configured client; if neither exists, say so loudly.
+            brain = ctx.get("forge_brain")
+            if brain is None:
+                core = _core()
+                brain = core.get_brain_client() if core is not None else None
+            if brain is None:
+                return {"ok": False, "error": "No brain available for Forge synthesis (set a brain model/key or pass one via context)."}
+            return evolver.synthesize_with_brain(
+                str(args.get("instruction") or ""),
+                kind=kind or "routine",
+                brain=brain,
+            )
         return evolver.create_or_update(
             candidate,
             force_new=bool(params.get("force_new")),
