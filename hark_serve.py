@@ -539,10 +539,10 @@ def make_stdlib_handler(routers: Any, *, host: str = "127.0.0.1", auth_token: Op
     """
     from hark.http.server import make_handler
 
-    bind_host, _host_loopback, bearer_token = validate_bind(host, auth_token)
+    bind_host, host_loopback, bearer_token = validate_bind(host, auth_token)
     return make_handler(
         list(routers), host=bind_host, auth_token=bearer_token, core=core,
-        enforce_fn=enforce_write_boundary,
+        enforce_fn=enforce_write_boundary, host_loopback=host_loopback,
     )
 
 

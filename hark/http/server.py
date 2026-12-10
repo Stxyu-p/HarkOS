@@ -1,8 +1,8 @@
 """Stdlib ``ThreadingHTTPServer`` adapter — the zero-dependency server.
 
-``make_handler(routers, *, host, auth_token, core)`` builds a
-``BaseHTTPRequestHandler`` subclass. Every HTTP verb (GET/HEAD/POST/PUT/
-PATCH/DELETE/OPTIONS) funnels into one ``_handle()``:
+``make_handler(routers, *, host, auth_token, core, enforce_fn,
+host_loopback)`` builds a ``BaseHTTPRequestHandler`` subclass. Every HTTP
+verb (GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS) funnels into one ``_handle()``:
 
 1. build a ``Request`` from the socket state (``self.path`` carries the
    query string; ``self.headers`` is ``email.message``-shaped, which our
@@ -12,9 +12,9 @@ PATCH/DELETE/OPTIONS) funnels into one ``_handle()``:
    ``hark_serve`` — the single shared rule, also used by the FastAPI
    middleware) — it runs for *every* method and path, so 404/405/static
    fallthrough can never bypass it (plan Review Focus #4);
-3. dispatch through the routers in order — a router that has no match for
-   the method+path (``router.match(...) is None``) defers to the next;
-   the last router's 404/405 answer is what the client sees;
+3. dispatch through the routers in order — the first router whose
+   ``router.match(method, path)`` peek hits wins; when no router matches,
+   the FIRST router's ``dispatch`` produces the canonical 404/405;
 4. write the ``Response``: status line, headers (``Content-Length`` always
    set from the wire body), gzip when the client sent the ``gzip``
    ``Accept-Encoding`` token and the body is >= 1024 bytes (mirrors the
@@ -46,14 +46,13 @@ from __future__ import annotations
 
 import gzip
 import logging
-import re
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Iterable, Optional
 
 from .request import Request
-from .response import HttpError, Response, json_response
+from .response import Response, json_response
 from .router import Router
 
 logger = logging.getLogger(__name__)
@@ -84,89 +83,37 @@ def _reason_phrase(status: int) -> str:
         return ""
 
 
-def _is_loopback(host: str) -> bool:
-    """Bind-side loopback test (mirrors ``hark_serve.is_loopback_host``)."""
-    import ipaddress
-
-    bind_host = str(host or "127.0.0.1").strip()
-    try:
-        address = ipaddress.ip_address(bind_host)
-        mapped = getattr(address, "ipv4_mapped", None)
-        return address.is_loopback or bool(mapped and mapped.is_loopback)
-    except ValueError:
-        return bind_host.lower() == "localhost"
-
-
-def _local_default_enforce(core: Any):
-    """Gate fallback for isolated unit tests (production injects the shared rule)."""
-
-    def _enforce_default(request: Request):
-        import ipaddress
-
-        try:
-            client = ipaddress.ip_address(str(request.client.host or ""))
-            mapped = getattr(client, "ipv4_mapped", None)
-            client_loopback = client.is_loopback or bool(mapped and mapped.is_loopback)
-        except ValueError:
-            client_loopback = False
-        verb = str(request.method or "").upper()
-        if verb in {"GET", "HEAD", "OPTIONS"}:
-            return None
-        if not client_loopback:
-            return 403, "This HARK server accepts requests from this device only."
-        origin = str(request.headers.get("origin") or "")
-        if origin:
-            from urllib.parse import urlsplit
-
-            if (urlsplit(origin).hostname or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
-                return 403, "Cross-origin writes are forbidden."
-        session_id = request.cookies.get("hark_ui_session")
-        ui_token = request.headers.get("x-hark-ui-token")
-        if not core.UI_SESSIONS.verify(session_id, ui_token):
-            return 403, "A verified HARK UI session is required."
-        return None
-
-    _enforce_default._is_local_default = True  # type: ignore[attr-defined]
-    return _enforce_default
-
-
 def make_handler(
     routers: Iterable[Router],
     *,
     host: str,
     auth_token: str,
     core: Any,
-    enforce_fn: Optional[EnforceFn] = None,
+    enforce_fn: EnforceFn,
+    host_loopback: bool,
 ) -> type[BaseHTTPRequestHandler]:
     """Build a request-handler class bound to ``routers`` + the auth gate.
 
     ``host``/``auth_token`` are the *bind* values (validated by the caller —
-    ``hark_serve.make_stdlib_handler``). ``core`` supplies
-    ``UI_SESSIONS.verify``. ``enforce_fn`` is the shared gate, injected by
-    the composition root (``hark_serve.enforce_write_boundary`` partially
-    applied / wrapped with the bind facts) so this package never imports
-    ``hark_serve`` — the zero-dependency AST test forbids it. When omitted,
-    a small local default mirrors the boundary for isolated unit tests;
-    production wiring always passes the shared rule, so there is exactly
-    one copy of it in the running server.
+    ``hark_serve.make_stdlib_handler``); ``host_loopback`` is the bind-side
+    loopback fact ``validate_bind`` already computed. ``core`` supplies
+    ``UI_SESSIONS.verify``. ``enforce_fn`` and ``host_loopback`` are
+    REQUIRED and injected by the composition root
+    (``hark_serve.enforce_write_boundary`` + the bind facts) so this
+    package never imports ``hark_serve`` — the zero-dependency AST test
+    forbids it — and so exactly one copy of the write-boundary rule
+    exists: this adapter holds no auth logic of its own.
     """
     router_list = list(routers)
 
-    if enforce_fn is None:
-        enforce_fn = _local_default_enforce(core)
-
     def _enforce(request: Request):
-        # Injected gate: called with the full fact set (the shared rule's
-        # signature). The local default takes only the request — branch on
-        # its marker attribute so production wiring never depends on it.
-        if getattr(enforce_fn, "_is_local_default", False):
-            return enforce_fn(request)  # type: ignore[operator]
+        # The injected shared gate, always called with the full fact set.
         return enforce_fn(  # type: ignore[misc]
             request.method,
             request.client.host,
             request.headers,
             request.cookies,
-            host_loopback=_is_loopback(host),
+            host_loopback=host_loopback,
             bearer_token=auth_token,
             verify_fn=core.UI_SESSIONS.verify,
         )

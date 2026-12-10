@@ -689,6 +689,29 @@ def test_make_stdlib_handler_rejects_non_loopback_without_token(serve_and_core):
         serve.make_stdlib_handler([router], host="0.0.0.0", auth_token="", core=core)
 
 
+def test_make_handler_requires_injected_gate_and_loopback_fact(serve_and_core):
+    # The adapter holds NO auth logic of its own (review Critical, fix
+    # round 1): enforce_fn and host_loopback are required kwargs — omitting
+    # either is a TypeError, never a silent fail-open default.
+    from hark.http.server import make_handler
+
+    serve, core, commands = serve_and_core
+    router = serve.create_static_router(core, commands=commands)
+    with pytest.raises(TypeError):
+        make_handler([router], host="127.0.0.1", auth_token="", core=core)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        make_handler(  # type: ignore[call-arg]
+            [router], host="127.0.0.1", auth_token="", core=core,
+            enforce_fn=serve.enforce_write_boundary,
+        )
+    # Fully wired (same kwargs make_stdlib_handler passes) builds fine.
+    handler_cls = make_handler(
+        [router], host="127.0.0.1", auth_token="", core=core,
+        enforce_fn=serve.enforce_write_boundary, host_loopback=True,
+    )
+    assert handler_cls is not None
+
+
 # --------------------------------------------------------------------------
 # FastAPI middleware delegates to the same function (one copy of the rule)
 # --------------------------------------------------------------------------
