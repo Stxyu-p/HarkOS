@@ -5,8 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
+import pytest
 
 import hark_api
 import hark_core
@@ -15,16 +14,14 @@ from hark.forge.store import ForgeStore
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _client() -> TestClient:
-    app = FastAPI()
-    app.include_router(hark_api.router, prefix="/api/plugins/hark")
-    return TestClient(app, client=("127.0.0.1", 50000))
+@pytest.fixture
+def client(serve_router):
+    return serve_router(hark_api)
 
 
-def test_forge_rest_endpoints_and_security_guards(tmp_path: Path, monkeypatch):
+def test_forge_rest_endpoints_and_security_guards(tmp_path: Path, monkeypatch, client):
     store = ForgeStore(base_dir=tmp_path / "forge")
     monkeypatch.setattr("hark.forge.store.FORGE_STORE", store)
-    client = _client()
 
     # GET /forge lists starter items + watcher status
     res = client.get("/api/plugins/hark/forge")
