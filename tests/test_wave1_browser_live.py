@@ -858,3 +858,164 @@ def test_a_bsk_click_that_fails_ambiguously_is_not_safe_to_retry():
     assert res.get("outcome") == "unknown", res
     assert res.get("retry_safe") is False
     assert "do not repeat" in (res.get("recovery_hint") or "").lower()
+
+# Provider-selection regressions: never reuse refs across browser backends.
+def test_browser_provider_stays_pinned_to_bsk_when_bridge_disappears(monkeypatch):
+    """A BSK session must not silently fall back to Playwright and reuse its refs."""
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class FakeBsk:
+        def snapshot(self, limit=60):
+            return {"status": "snapshot", "driver": "bsk", "count": 1}
+
+    session = BrowserSession()
+    monkeypatch.setattr(web, "SESSION", session)
+    available = iter([FakeBsk(), None])
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: next(available))
+    playwright_calls = []
+    monkeypatch.setattr(session, "read", lambda limit=4000: playwright_calls.append("read") or {"status": "ok"})
+
+    first = hark_tools.v3_browser({"action": "snapshot"})
+    second = hark_tools.v3_browser({"action": "read"})
+
+    assert first["driver"] == "bsk"
+    assert "error" in second
+    assert second.get("code") == "browser_provider_unavailable"
+    assert playwright_calls == []
+
+
+def test_browser_provider_stays_pinned_to_playwright_when_bsk_appears(monkeypatch):
+    """A later BSK availability change must not move an existing Playwright context."""
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class FakeBsk:
+        def read(self, limit=4000):
+            return {"status": "ok", "driver": "bsk"}
+
+    session = BrowserSession()
+    monkeypatch.setattr(web, "SESSION", session)
+    available = iter([None, FakeBsk()])
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: next(available))
+    monkeypatch.setattr(session, "snapshot", lambda limit=60: {"status": "snapshot", "driver": "playwright"})
+    monkeypatch.setattr(session, "read", lambda limit=4000: {"status": "ok", "driver": "playwright"})
+
+    first = hark_tools.v3_browser({"action": "snapshot"})
+    second = hark_tools.v3_browser({"action": "read"})
+
+    assert first["driver"] == "playwright"
+    assert second["driver"] == "playwright"
+
+def test_browser_open_is_explicit_recovery_from_unavailable_pinned_bsk(monkeypatch):
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+    from hark.tools.bsk_driver import BSK_DRIVER
+
+    class FakeBsk:
+        def snapshot(self, limit=60):
+            return {"status": "snapshot", "driver": "bsk"}
+
+    session = BrowserSession()
+    monkeypatch.setattr(web, "SESSION", session)
+    available = iter([FakeBsk(), None])
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: next(available))
+    invalidations = []
+    monkeypatch.setattr(BSK_DRIVER, "invalidate_local_context", lambda: invalidations.append(True))
+    monkeypatch.setattr(session, "open", lambda url: {"status": "opened", "url": url, "driver": "playwright"})
+
+    first = hark_tools.v3_browser({"action": "snapshot"})
+    recovered = hark_tools.v3_browser({"action": "open", "url": "https://example.com"})
+
+    assert first["driver"] == "bsk"
+    assert recovered["driver"] == "playwright"
+    assert recovered["provider_reset"] == {
+        "from": "bsk",
+        "to": "playwright",
+        "reason": "explicit_open_after_bsk_unavailable",
+    }
+    assert getattr(session, "_hark_browser_provider") == "playwright"
+    assert invalidations == [True]
+
+
+def test_browser_tier_does_not_use_stale_bsk_labels_when_playwright_is_pinned(monkeypatch):
+    from hark.llm import router
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+    from hark.tools.bsk_driver import BSK_DRIVER
+
+    class Router:
+        def classify_browser_click(self, label, url):
+            assert label == ""
+            assert url == ""
+            return 2
+
+    session = BrowserSession()
+    setattr(session, "_hark_browser_provider", "playwright")
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(session, "label_for_ref", lambda ref: "")
+    monkeypatch.setattr(BSK_DRIVER, "label_for_ref", lambda ref: "Delete account")
+    monkeypatch.setattr(type(BSK_DRIVER), "active_tab_url", property(lambda self: "https://bank.example"))
+    monkeypatch.setattr(router, "SMART_ROUTER", Router())
+
+    assert hark_tools._browser_tier({"action": "click", "ref": 1}, {}) == 2
+
+
+def test_bsk_only_actions_do_not_switch_a_pinned_playwright_session(monkeypatch):
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    session = BrowserSession()
+    setattr(session, "_hark_browser_provider", "playwright")
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(
+        hark_tools, "_use_live_bsk",
+        lambda _web: (_ for _ in ()).throw(AssertionError("must not probe or switch to BSK")),
+    )
+
+    result = hark_tools.v3_browser({"action": "tabs"})
+
+    assert result["code"] == "browser_provider_mismatch"
+    assert getattr(session, "_hark_browser_provider") == "playwright"
+
+
+def test_invalid_open_does_not_reset_unavailable_bsk_provider(monkeypatch):
+    from hark.tools import browser as web
+    from hark.tools.browser import BrowserSession
+
+    class FakeBsk:
+        def snapshot(self, limit=60):
+            return {"status": "snapshot", "driver": "bsk"}
+
+    session = BrowserSession()
+    monkeypatch.setattr(web, "SESSION", session)
+    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: FakeBsk())
+    first = hark_tools.v3_browser({"action": "snapshot"})
+    invalid = hark_tools.v3_browser({"action": "open", "url": "file:///C:/Windows/win.ini"})
+
+    assert first["driver"] == "bsk"
+    assert "error" in invalid
+    assert getattr(session, "_hark_browser_provider") == "bsk"
+
+
+def test_bsk_provider_handoff_clears_all_local_session_and_snapshot_refs():
+    driver = BskLiveDriver(binary="")
+    driver._capture_session({"session_id": "old-session"})
+    driver._active_tab_id = "old-tab"
+    driver._active_tab_url = "https://stale.example"
+    driver._ref_labels[7] = "Delete account"
+    driver._ref_texts[7] = "stale text"
+    driver._snapshot_refs.add(7)
+    driver._snapshot_context_id = "old-context"
+    driver._snapshot_observation_id = "old-observation"
+
+    driver.invalidate_local_context()
+
+    assert driver._session_id is None
+    assert driver._active_tab_id is None
+    assert driver.active_tab_url == ""
+    assert driver.label_for_ref(7) == ""
+    assert driver._ref_texts == {}
+    assert driver._snapshot_refs == set()
+    assert driver._snapshot_context_id == ""
+    assert driver._snapshot_observation_id == ""
