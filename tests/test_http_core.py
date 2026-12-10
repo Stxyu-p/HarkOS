@@ -9,12 +9,14 @@ import ast
 import asyncio
 import inspect
 import json
+import logging
 import sys
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
-from hark.http import HttpError, Request, Response, json_response
+from hark.http import HttpError, Request, Response, Router, json_response
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -283,7 +285,7 @@ def test_json_response_status_override():
 def test_package_exports_core_names():
     import hark.http as http_pkg
 
-    for name in ("Request", "Response", "HttpError", "json_response"):
+    for name in ("Request", "Response", "HttpError", "Router", "json_response"):
         assert name in http_pkg.__all__
         assert getattr(http_pkg, name) is not None
 
@@ -305,3 +307,438 @@ def test_http_package_imports_stdlib_only():
             for mod in imported:
                 assert mod not in banned, f"{path.name} imports banned {mod!r}"
                 assert mod in stdlib, f"{path.name} imports non-stdlib {mod!r}"
+
+# ---------------------------------------------------------------- Router: match / dispatch
+
+# The brief's four handler shapes, plus the static multi-segment shape.
+
+
+def build_demo_router() -> Router:
+    router = Router()
+
+    @router.get("/persona/{name}")
+    async def get_persona(name: str):
+        return {"name": name}
+
+    @router.get("/progress")
+    async def get_progress(since: int = 0, limit: Optional[int] = None, ratio: float = 1.5):
+        return {"since": since, "limit": limit, "ratio": ratio}
+
+    @router.get("/models")
+    async def get_models(all: bool = False):
+        return {"all": all}
+
+    @router.get("/look")
+    async def get_look(mode: Optional[str] = None):
+        return {"mode": mode}
+
+    @router.get("/typed")
+    async def get_typed(q: str, enabled: bool):
+        return {"q": q, "enabled": enabled}
+
+    @router.post("/session-required")
+    async def post_session_required(body: dict):
+        return {"echo": body, "is_dict": isinstance(body, dict)}
+
+    @router.post("/session-optional")
+    async def post_session_optional(body: Optional[dict] = None):
+        return {"echo": body, "is_none": body is None}
+
+    @router.post("/echo-any")
+    async def post_echo_any(body):
+        return {"echo": body}
+
+    @router.get("/guarded")
+    async def get_guarded():
+        raise HttpError(403, "A verified HARK UI session is required.")
+
+    @router.get("/boom")
+    async def get_boom():
+        raise RuntimeError("secret-internal-detail")
+
+    @router.get("/raw")
+    async def get_raw():
+        return Response(body="plain", status=201, media_type="text/plain")
+
+    @router.get("/js/{file_path:path}")
+    async def get_js(file_path: str):
+        return {"file_path": file_path}
+
+    @router.delete("/persona/{name}")
+    async def delete_persona(name: str):
+        return {"deleted": name}
+
+    @router.put("/persona/{name}")
+    async def put_persona(name: str, body: dict | None = None):
+        return {"name": name, "body": body}
+
+    @router.patch("/persona/{name}")
+    async def patch_persona(name: str):
+        return {"patched": name}
+
+    @router.get("/whoami")
+    async def get_whoami(request: Request):
+        return {"method": request.method, "path": request.path, "tok": request.headers.get("x-tok")}
+
+    return router
+
+
+def req(method: str, path: str, **kwargs) -> Request:
+    return Request(method=method, path=path, **kwargs)
+
+
+def body_of(resp: Response):
+    return json.loads(resp.body.decode("utf-8"))
+
+
+# -- match() -----------------------------------------------------------------
+
+
+def test_router_match_returns_handler_and_decoded_path_param():
+    router = build_demo_router()
+    matched = router.match("GET", "/persona/a%20b")
+    assert matched is not None
+    handler, params = matched
+    assert handler.__name__ == "get_persona"
+    assert params == {"name": "a b"}
+
+
+def test_router_match_single_segment_never_crosses_slash():
+    router = build_demo_router()
+    assert router.match("GET", "/persona/a/b") is None
+
+
+def test_router_match_greedy_path_param_captures_rest_decoded():
+    router = build_demo_router()
+    handler, params = router.match("GET", "/js/vendor/a%20b/app.js")
+    assert handler.__name__ == "get_js"
+    assert params == {"file_path": "vendor/a b/app.js"}
+
+
+def test_router_match_unknown_path_is_none():
+    router = build_demo_router()
+    assert router.match("GET", "/nope") is None
+
+
+def test_router_match_method_is_case_insensitive():
+    router = build_demo_router()
+    assert router.match("get", "/persona/x")[0].__name__ == "get_persona"
+
+
+def test_router_decorator_returns_handler_unchanged():
+    router = Router()
+
+    @router.get("/x")
+    async def handler():
+        return {}
+
+    assert handler.__name__ == "handler"
+    assert inspect.iscoroutinefunction(handler)
+
+
+# -- prefix / mount -----------------------------------------------------------
+
+
+def test_router_prefix_constructor_scopes_routes():
+    router = Router(prefix="/api/plugins/hark")
+
+    @router.get("/status")
+    async def get_status():
+        return {"ok": True}
+
+    assert router.match("GET", "/api/plugins/hark/status") is not None
+    assert router.match("GET", "/status") is None
+
+
+def _api_child_router() -> Router:
+    child = Router()
+
+    @child.get("/commands")
+    async def get_commands(since: int = 0):
+        return {"since": since}
+
+    @child.post("/commands")
+    async def post_command(body: dict):
+        return {"pushed": body}
+
+    return child
+
+
+def test_router_mount_copies_routes_under_prefix():
+    root = Router()
+    child = _api_child_router()
+    # mount returns the parent (chainable) and copies routes at call time.
+    assert root.mount("/api/plugins/hark", child) is root
+
+    matched = root.match("POST", "/api/plugins/hark/commands")
+    assert matched[0].__name__ == "post_command"
+
+    resp = root.dispatch(req("GET", "/api/plugins/hark/commands?since=3"))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"since": 3}
+
+    resp = root.dispatch(req("POST", "/api/plugins/hark/commands", body=b'{"action": "x"}'))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"pushed": {"action": "x"}}
+
+    # The child itself is unprefixed and unaffected by the mount.
+    resp = child.dispatch(req("GET", "/commands?since=1"))
+    assert body_of(resp) == {"since": 1}
+
+
+def test_router_mount_at_root_and_self_prefix_chain():
+    root = Router()
+    child = _api_child_router()
+    root.mount("", child)
+    assert root.match("GET", "/commands") is not None
+
+    app = Router(prefix="/api")
+    api = Router(prefix="/plugins/hark")
+    api.mount("", child)
+    app.mount("/v1", api)
+    assert app.match("GET", "/api/v1/plugins/hark/commands") is not None
+    assert app.dispatch(req("GET", "/api/v1/plugins/hark/commands")).status_code == 200
+
+
+def test_router_prefix_with_trailing_slash_is_normalised():
+    router = Router(prefix="/api/")
+    assert router.prefix == "/api"
+
+    @router.get("/x")
+    async def get_x():
+        return {}
+
+    assert router.match("GET", "/api/x") is not None
+
+
+def test_router_mount_rejects_non_router():
+    with pytest.raises(TypeError):
+        Router().mount("/x", object())
+
+
+# -- dispatch: path / query coercion ------------------------------------------
+
+
+def test_dispatch_path_param_decoded():
+    resp = build_demo_router().dispatch(req("GET", "/persona/a%20b"))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"name": "a b"}
+
+
+def test_dispatch_missing_required_query_is_400_not_500():
+    resp = build_demo_router().dispatch(req("GET", "/typed"))
+    assert resp.status_code == 400
+    assert "detail" in body_of(resp)
+
+
+def test_dispatch_str_query_passthrough_and_bool_required_coercion():
+    resp = build_demo_router().dispatch(req("GET", "/typed?q=hi+there&enabled=TRUE"))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"q": "hi there", "enabled": True}
+
+
+def test_dispatch_int_query_default_and_negative():
+    router = build_demo_router()
+    assert body_of(router.dispatch(req("GET", "/progress"))) == {"since": 0, "limit": None, "ratio": 1.5}
+    assert body_of(router.dispatch(req("GET", "/progress?since=-5&limit=10&ratio=2.5"))) == {
+        "since": -5,
+        "limit": 10,
+        "ratio": 2.5,
+    }
+
+
+def test_dispatch_bad_int_query_is_400_not_500():
+    router = build_demo_router()
+    for path in ("/progress?since=abc", "/progress?limit=1.5", "/progress?ratio=abc", "/progress?limit="):
+        resp = router.dispatch(req("GET", path))
+        assert resp.status_code == 400, path
+        assert "detail" in body_of(resp), path
+
+
+def test_dispatch_bool_query_accepts_only_true_false_1_0():
+    router = build_demo_router()
+    for raw, expected in (("true", True), ("True", True), ("1", True), ("false", False), ("FALSE", False), ("0", False)):
+        resp = router.dispatch(req("GET", f"/models?all={raw}"))
+        assert resp.status_code == 200, raw
+        assert body_of(resp) == {"all": expected}, raw
+    for raw in ("yes", "no", "on", "2", ""):
+        resp = router.dispatch(req("GET", f"/models?all={raw}"))
+        assert resp.status_code == 400, raw
+        assert "detail" in body_of(resp), raw
+
+
+def test_dispatch_optional_query_unwraps_inner_type():
+    router = build_demo_router()
+    assert body_of(router.dispatch(req("GET", "/look"))) == {"mode": None}
+    assert body_of(router.dispatch(req("GET", "/look?mode=fast"))) == {"mode": "fast"}
+    assert body_of(router.dispatch(req("GET", "/progress?limit=7")))["limit"] == 7
+
+
+def test_dispatch_unknown_extra_query_params_ignored():
+    resp = build_demo_router().dispatch(req("GET", "/models?all=true&surprise=1"))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"all": True}
+
+
+def test_dispatch_injects_request_object():
+    resp = build_demo_router().dispatch(req("GET", "/whoami", headers={"X-Tok": "abc"}))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"method": "GET", "path": "/whoami", "tok": "abc"}
+
+
+def test_dispatch_runs_sync_handler_without_event_loop():
+    router = Router()
+
+    @router.get("/sync")
+    def get_sync():
+        return {"sync": True}
+
+    resp = router.dispatch(req("GET", "/sync"))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"sync": True}
+
+
+def test_dispatch_all_methods_register():
+    router = build_demo_router()
+    assert body_of(router.dispatch(req("DELETE", "/persona/x"))) == {"deleted": "x"}
+    assert body_of(router.dispatch(req("PUT", "/persona/x", body=b'{"label": "L"}'))) == {
+        "name": "x",
+        "body": {"label": "L"},
+    }
+    assert body_of(router.dispatch(req("PATCH", "/persona/x"))) == {"patched": "x"}
+
+
+# -- dispatch: body coercion (Review Focus #2) --------------------------------
+# Rules pinned here (see task-2-report.md):
+# * required `body: dict` + empty/missing body -> handler gets {} (FastAPI
+#   "empty means {}" parity the existing handlers rely on via `body or {}`),
+#   never None/list/scalar.
+# * Optional body (`Optional[dict] = None` / `dict | None = None`) + empty
+#   body -> None.
+# * Malformed/undecodable JSON -> 400 for every body shape, even optional.
+# * JSON array/scalar into a dict-annotated body (required or optional) -> 400.
+# * JSON object into dict -> the dict; into Optional[dict] -> the dict.
+# * Unannotated / non-dict `body` -> parsed JSON as-is, empty -> None.
+
+
+def test_dispatch_empty_body_into_required_dict_gets_empty_dict():
+    resp = build_demo_router().dispatch(req("POST", "/session-required"))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"echo": {}, "is_dict": True}
+
+
+def test_dispatch_whitespace_body_into_required_dict_gets_empty_dict():
+    resp = build_demo_router().dispatch(req("POST", "/session-required", body=b"  \n"))
+    assert resp.status_code == 200
+    assert body_of(resp)["echo"] == {}
+
+
+def test_dispatch_empty_body_into_optional_dict_gets_none():
+    resp = build_demo_router().dispatch(req("POST", "/session-optional"))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"echo": None, "is_none": True}
+
+
+def test_dispatch_json_object_into_dict_annotations():
+    router = build_demo_router()
+    resp = router.dispatch(req("POST", "/session-required", body=b'{"a": 1}'))
+    assert body_of(resp) == {"echo": {"a": 1}, "is_dict": True}
+    resp = router.dispatch(req("POST", "/session-optional", body=b'{"a": 1}'))
+    assert body_of(resp) == {"echo": {"a": 1}, "is_none": False}
+
+
+def test_dispatch_malformed_json_is_400_for_required_and_optional():
+    router = build_demo_router()
+    for path in ("/session-required", "/session-optional", "/echo-any"):
+        resp = router.dispatch(req("POST", path, body=b"{not json"))
+        assert resp.status_code == 400, path
+        assert "detail" in body_of(resp), path
+
+
+def test_dispatch_non_object_json_into_dict_body_is_400():
+    router = build_demo_router()
+    for path in ("/session-required", "/session-optional"):
+        for raw in (b"[1, 2]", b'"hi"', b"42", b"true", b"null"):
+            resp = router.dispatch(req("POST", path, body=raw))
+            assert resp.status_code == 400, (path, raw)
+            assert "detail" in body_of(resp), (path, raw)
+
+
+def test_dispatch_unannotated_body_receives_parsed_json_as_is():
+    router = build_demo_router()
+    assert body_of(router.dispatch(req("POST", "/echo-any", body=b"[1, 2]"))) == {"echo": [1, 2]}
+    assert body_of(router.dispatch(req("POST", "/echo-any", body=b'{"a": 1}'))) == {"echo": {"a": 1}}
+    assert body_of(router.dispatch(req("POST", "/echo-any"))) == {"echo": None}
+
+
+def test_dispatch_pipe_optional_body_none_on_empty_and_object_passes():
+    router = build_demo_router()
+    resp = router.dispatch(req("PUT", "/persona/x"))
+    assert body_of(resp) == {"name": "x", "body": None}
+    resp = router.dispatch(req("PUT", "/persona/x", body=b"[1]"))
+    assert resp.status_code == 400
+
+
+# -- dispatch: results / errors ------------------------------------------------
+
+
+def test_dispatch_dict_result_is_json_200():
+    resp = build_demo_router().dispatch(req("GET", "/persona/x"))
+    assert resp.status_code == 200
+    assert resp.headers.get("content-type") == "application/json"
+    assert body_of(resp) == {"name": "x"}
+
+
+def test_dispatch_response_result_passes_through():
+    resp = build_demo_router().dispatch(req("GET", "/raw"))
+    assert resp.status_code == 201
+    assert resp.body == b"plain"
+    assert resp.headers.get("content-type") == "text/plain"
+
+
+def test_dispatch_http_error_renders_detail_with_its_status():
+    resp = build_demo_router().dispatch(req("GET", "/guarded"))
+    assert resp.status_code == 403
+    assert body_of(resp) == {"detail": "A verified HARK UI session is required."}
+
+
+def test_dispatch_http_error_headers_are_preserved():
+    router = Router()
+
+    @router.get("/limited")
+    async def get_limited():
+        raise HttpError(429, "slow down", headers={"Retry-After": "1"})
+
+    resp = router.dispatch(req("GET", "/limited"))
+    assert resp.status_code == 429
+    assert body_of(resp) == {"detail": "slow down"}
+    assert resp.headers.get("retry-after") == "1"
+
+
+def test_dispatch_unexpected_exception_is_500_logged_without_leak(caplog):
+    with caplog.at_level(logging.ERROR):
+        resp = build_demo_router().dispatch(req("GET", "/boom"))
+    assert resp.status_code == 500
+    payload = body_of(resp)
+    assert "secret-internal-detail" not in resp.body.decode("utf-8")
+    assert "Traceback" not in resp.body.decode("utf-8")
+    assert payload.get("detail")
+    assert any(record.levelno >= logging.ERROR for record in caplog.records)
+
+
+def test_dispatch_unknown_path_is_404():
+    resp = build_demo_router().dispatch(req("GET", "/definitely-not-here"))
+    assert resp.status_code == 404
+    assert "detail" in body_of(resp)
+
+
+def test_dispatch_known_path_wrong_method_is_405():
+    resp = build_demo_router().dispatch(req("POST", "/persona/x"))
+    assert resp.status_code == 405
+    assert "detail" in body_of(resp)
+
+
+def test_dispatch_greedy_path_param():
+    resp = build_demo_router().dispatch(req("GET", "/js/vendor/a%20b/app.js"))
+    assert resp.status_code == 200
+    assert body_of(resp) == {"file_path": "vendor/a b/app.js"}
