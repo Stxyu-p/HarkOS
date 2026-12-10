@@ -75,9 +75,12 @@ def core():
 # shapes mirror the two app shapes the migrated tests used --
 # ``serve_router`` (bare hark_api router, no auth gate: test_api,
 # test_wave2_api_ui, test_setup_api) and ``serve_app`` (full standalone:
-# static router + api router behind the shared write-boundary gate via
-# hark_serve.make_stdlib_handler: test_hotkey, test_standalone,
-# test_v3_api, test_v3_settings_overlay, test_p0_approval_security).
+# static router + api router behind the shared write-boundary gate,
+# composed directly as validate_bind + make_handler(enforce_fn=...):
+# test_hotkey, test_standalone, test_v3_api, test_v3_settings_overlay,
+# test_p0_approval_security). hark_serve.make_stdlib_handler is NOT used
+# by the fixtures: it intentionally does not forward the ``client_host``
+# test seam (Task 7 rewires main()/make_stdlib_handler if ever needed).
 # ``client_host=`` stamps the request's client IP (the TestClient
 # ``client=`` analogue) for the P0 non-loopback branch tests.
 # ---------------------------------------------------------------------------
@@ -423,15 +426,14 @@ def serve_app():
     client_host=...)`` mirrors ``serve.create_app(host=...,
     auth_token=...)`` + ``TestClient(app, client=(client_host, port))``:
     routers are ``create_static_router(core)`` + the api router mounted
-    under ``/api/plugins/hark``, gated by
-    ``serve.make_stdlib_handler`` (the shared
-    ``enforce_write_boundary``). ``client_host`` stamps the request
-    client IP (TestClient ``client=`` analogue). The gate is composed
-    directly (``validate_bind`` + ``make_handler`` with
-    ``enforce_write_boundary``) rather than via
-    ``serve.make_stdlib_handler`` so the fixture can pass the
-    ``client_host`` test seam without changing hark_serve (Task 7
-    territory); the composition is otherwise identical.
+    under ``/api/plugins/hark``, gated by a composition built directly
+    here (``validate_bind`` + ``make_handler`` with the shared
+    ``enforce_write_boundary`` as ``enforce_fn``). ``client_host`` stamps
+    the request client IP (TestClient ``client=`` analogue).
+    ``hark_serve.make_stdlib_handler`` is intentionally NOT called: it
+    does not forward the ``client_host`` test seam (Task 7 rewires
+    main()/make_stdlib_handler if ever needed); the composition here is
+    otherwise identical to it.
     """
     clients = []
 

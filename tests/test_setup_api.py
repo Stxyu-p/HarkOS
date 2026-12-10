@@ -15,10 +15,6 @@ from types import SimpleNamespace
 import hark_api as plugin_api
 
 
-def _credentials_client(serve_router):
-    return serve_router(plugin_api)
-
-
 def test_credential_write_rejects_non_loopback_clients(serve_router):
     client = serve_router(plugin_api, client_host="192.168.1.8")
     res = client.post(

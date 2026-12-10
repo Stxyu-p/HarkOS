@@ -535,7 +535,7 @@ def create_static_router(core: Any, *, commands: Any = None):
     return router
 
 
-def make_stdlib_handler(routers: Any, *, host: str = "127.0.0.1", auth_token: Optional[str] = None, core: Any, client_host: Optional[str] = None):
+def make_stdlib_handler(routers: Any, *, host: str = "127.0.0.1", auth_token: Optional[str] = None, core: Any):
     """Validate the bind (shared rule) and build the stdlib handler class.
 
     The shared gate is injected — ``hark.http.server`` never imports this
@@ -547,7 +547,7 @@ def make_stdlib_handler(routers: Any, *, host: str = "127.0.0.1", auth_token: Op
     bind_host, host_loopback, bearer_token = validate_bind(host, auth_token)
     return make_handler(
         list(routers), host=bind_host, auth_token=bearer_token, core=core,
-        enforce_fn=enforce_write_boundary, host_loopback=host_loopback, client_host=client_host,
+        enforce_fn=enforce_write_boundary, host_loopback=host_loopback,
     )
 
 
