@@ -147,12 +147,13 @@ def _normalize_path(path: str) -> str:
 class _Rule:
     """One registered route: ``(method, full_path, handler)`` + compiled pattern."""
 
-    __slots__ = ("method", "path", "handler", "_pattern")
+    __slots__ = ("method", "path", "handler", "_pattern", "prefix")
 
-    def __init__(self, method: str, path: str, handler):
+    def __init__(self, method: str, path: str, handler, prefix: str = ""):
         self.method = method
         self.path = path
         self.handler = handler
+        self.prefix = prefix
         self._pattern = self._compile(path)
 
     @staticmethod
@@ -350,8 +351,22 @@ class Router:
             raise TypeError(f"mount() expects a Router, got {type(other).__name__}")
         base = self.prefix + _normalize_prefix(prefix)
         for rule in other._routes:
-            self._routes.append(_Rule(rule.method, base + rule.path, rule.handler))
+            self._routes.append(_Rule(rule.method, base + rule.path, rule.handler, prefix=base))
         return self
+
+    def include_router(self, other: "Router", prefix: str = "") -> "Router":
+        """FastAPI-shaped alias of :meth:C:/Users/gugmn/AppData/Local/Temp on /tmp type ntfs (binary,noacl,posix=0,usertemp)
+C:/Program Files/WindowsApps/NousResearchInc.HermesAgent_2026.8192.2543.0_x64__sznbd6dv1j3v4/app/resources/agent-payload/tools/git-2.56.1+1-win32-x64 on / type ntfs (binary,noacl,auto)
+C:/Program Files/WindowsApps/NousResearchInc.HermesAgent_2026.8192.2543.0_x64__sznbd6dv1j3v4/app/resources/agent-payload/tools/git-2.56.1+1-win32-x64/usr/bin on /bin type ntfs (binary,noacl,auto)
+C: on /c type ntfs (binary,noacl,posix=0,user,noumount,auto) (Task 5 compat).
+
+        app.include_router(router, prefix=...) is the call shape the
+        host tests use against a bare FastAPI app; accepting the same
+        shape here lets them mount the stdlib Router unchanged. Copies
+        other's routes into this router under self.prefix + prefix
+        at call time, exactly like mount. Returns self.
+        """
+        return self.mount(prefix, other)
 
     @property
     def routes(self) -> list:
@@ -475,19 +490,53 @@ class Router:
     @staticmethod
     def _call_handler(handler, kwargs: dict):
         if inspect.iscoroutinefunction(handler):
-            return asyncio.run(handler(**kwargs))
+            return Router._drive(handler(**kwargs))
         result = handler(**kwargs)
         if inspect.iscoroutine(result):
             # A synchronous callable that produced a coroutine: await it the
             # same per-request way instead of leaking it un-awaited.
-            return asyncio.run(result)
+            return Router._drive(result)
         if inspect.isasyncgen(result):
-            asyncio.run(result.aclose())
+            Router._drive(result.aclose())
             raise TypeError(
                 f"Handler {getattr(handler, '__name__', handler)!r} returned an async "
                 "generator; dispatch does not stream — return a Response (Task 4)"
             )
         return result
+
+    @staticmethod
+    def _drive(coro):
+        """Run ``coro`` to completion from dispatch's synchronous API.
+
+        On the stdlib server path dispatch runs on a worker thread with no
+        event loop, so ``asyncio.run`` owns a fresh loop. Under the Task 5
+        FastAPI compat adapter dispatch runs inside FastAPI's running loop,
+        where ``asyncio.run`` raises -- drive the coroutine in a fresh loop
+        on a worker thread instead. Handlers are loop-agnostic (they use
+        ``asyncio.to_thread`` + module state), so a fresh loop is correct
+        and deadlock-free; the running loop is unaffected.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+        # Running loop present (FastAPI compat): fresh loop, worker thread.
+        import threading
+
+        result: dict[str, Any] = {}
+
+        def _runner() -> None:
+            try:
+                result["value"] = asyncio.run(coro)
+            except BaseException as exc:  # noqa: BLE001 - re-raised below
+                result["error"] = exc
+
+        worker = threading.Thread(target=_runner, daemon=True)
+        worker.start()
+        worker.join()
+        if "error" in result:
+            raise result["error"]
+        return result.get("value")
 
     @staticmethod
     def _render_result(result) -> Response:

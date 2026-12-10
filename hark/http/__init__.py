@@ -11,13 +11,26 @@ adapter wraps it in a Starlette ``StreamingResponse`` under FastAPI.
 
 from __future__ import annotations
 
-from .fastapi_compat import mount_on_fastapi
 from .headers import Headers
 from .request import Request
 from .response import HttpError, Response, json_response
 from .router import Router
 from .server import make_handler, serve, serve_in_thread
 from .stream import StreamResponse, stream_response
+
+
+def __getattr__(name: str):
+    # ``mount_on_fastapi`` lives in the top-level ``hark_fastapi_compat``
+    # module, which imports fastapi. Resolve it lazily so importing
+    # hark.http stays stdlib-only (the zero-dependency rule pinned by
+    # test_http_package_imports_stdlib_only and the Tasks 1-4 AST test);
+    # it is only reachable via `from hark.http import mount_on_fastapi`
+    # on the FastAPI path.
+    if name == "mount_on_fastapi":
+        import importlib
+
+        return importlib.import_module("hark_fastapi_compat").mount_on_fastapi
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "Headers",

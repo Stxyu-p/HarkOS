@@ -103,6 +103,10 @@ def enumerate_routes(router) -> list[tuple[str, str]]:
     """(method, path) pairs for both Router shapes, sorted."""
     pairs: list[tuple[str, str]] = []
     for route in router.routes:
+        if isinstance(route, tuple):
+            # stdlib hark.http.Router: (method, path, handler) triples.
+            pairs.append((route[0], route[1]))
+            continue
         methods = getattr(route, "methods", None)
         if methods:
             for method in methods:

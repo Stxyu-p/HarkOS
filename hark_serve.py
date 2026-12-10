@@ -324,10 +324,6 @@ def create_app(
             return JSONResponse({"detail": detail}, status_code=status)
         return await call_next(request)
 
-    from hark.http.fastapi_compat import mount_on_fastapi
-
-    mount_on_fastapi(app, api.router, prefix="/api/plugins/hark")
-
     from fastapi.middleware.gzip import GZipMiddleware
 
     app.add_middleware(GZipMiddleware, minimum_size=1024)
@@ -410,6 +406,13 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from None
         core.PROGRESS_BUS.emit("command", item["action"], "api", meta=item)
         return {"ok": True, "command": item}
+
+    # Mounted AFTER create_app's own routes (first-match wins): the
+    # /commands routes above take precedence over the catch-all, and the
+    # catch-all answers 404/405 for everything else under the prefix.
+    from hark_fastapi_compat import mount_on_fastapi
+
+    mount_on_fastapi(app, api.router, prefix="/api/plugins/hark")
 
     return app
 

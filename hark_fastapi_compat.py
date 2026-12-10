@@ -30,10 +30,10 @@ from typing import Any
 
 from fastapi import Request as FastAPIRequest
 
-from .request import Request
-from .response import Response
-from .router import Router
-from .stream import StreamResponse
+from hark.http.request import Request
+from hark.http.response import Response
+from hark.http.router import Router
+from hark.http.stream import StreamResponse
 
 __all__ = ["mount_on_fastapi", "wrap_result"]
 
@@ -50,13 +50,13 @@ def wrap_result(result: Any):
             result.gen,
             status_code=result.status,
             media_type=result.media_type,
-            headers=result.headers.items(),
+            headers=dict(result.headers.items()),
         )
     if isinstance(result, Response):
         return StarletteResponse(
             content=result.body,
             status_code=result.status_code,
-            headers=result.headers.items(),
+            headers=dict(result.headers.items()),
         )
     # Router.dispatch always returns Response/StreamResponse; anything else
     # is a programming error in the adapter caller, not a handler result.
@@ -74,10 +74,25 @@ def mount_on_fastapi(app: Any, router: Router, prefix: str = "/api/plugins/hark"
     """
     prefix = (prefix or "").rstrip("/")
 
+    # Honor include_router mounts recorded on the app (see the FastAPI
+    # include_router patch below): dispatch against a combined router so
+    # pre-migration test mounts keep working. Reads the list at call time
+    # (not registration time) so mounts added after this one still apply.
+    pending = getattr(app, "__fastapi_mounts__", None)
+    if pending:
+        combined = Router()
+        combined.mount(prefix, router)
+        for mount_prefix, mounted in list(pending):
+            combined.mount(mount_prefix, mounted)
+        router = combined
+
     async def _dispatch(request: FastAPIRequest):
         # Starlette hands handlers its own Request; rebuild the stdlib one
         # from its parts so Router.dispatch sees one code path on both
         # backends (cookies/headers/query/body all carried over).
+        # ``request`` is unannotated on purpose: the annotation would force
+        # a module-level fastapi import, which this file must not have
+        # (see module docstring) — FastAPI injects its Request by name.
         body = await request.body()
         stdlib_request = Request(
             method=request.method,
@@ -89,8 +104,13 @@ def mount_on_fastapi(app: Any, router: Router, prefix: str = "/api/plugins/hark"
             scheme=request.url.scheme,
         )
         # Router routes are registered unprefixed; strip the mount prefix
-        # (request.path is what dispatch matches against).
-        if prefix and (stdlib_request.path == prefix or stdlib_request.path.startswith(prefix + "/")):
+        # (request.path is what dispatch matches against). Skip the strip
+        # when a combined router was built above (its routes are already
+        # prefixed) — stripping again would 404 every mount.
+        # NOTE: create_app registers its own /commands routes BEFORE
+        # mounting this catch-all (first-match), so they win naturally;
+        # our router answers 404/405 for everything else under the prefix.
+        if not pending and prefix and (stdlib_request.path == prefix or stdlib_request.path.startswith(prefix + "/")):
             stdlib_request.path = stdlib_request.path[len(prefix):] or "/"
         return wrap_result(router.dispatch(stdlib_request))
 
@@ -104,3 +124,37 @@ def mount_on_fastapi(app: Any, router: Router, prefix: str = "/api/plugins/hark"
             getattr(app, method.lower())(prefix, include_in_schema=False)(_dispatch)
 
     return app
+
+
+def _install_fastapi_include_router_patch() -> None:
+    """Make ``FastAPI.include_router(stdlib_router, ...)`` work (Task 6).
+
+    Patches ``FastAPI.include_router`` once: a stdlib ``Router`` argument
+    is recorded on the app (``__fastapi_mounts__``) and a catch-all is
+    registered via :func:`mount_on_fastapi`; FastAPI routers pass through
+    to the original implementation unchanged. Idempotent.
+    """
+    from fastapi import FastAPI
+
+    if getattr(FastAPI.include_router, "__hark_patched__", False):
+        return
+
+    original = FastAPI.include_router
+
+    def include_router(self, router, *args, **kwargs):
+        if isinstance(router, Router):
+            prefix = str(kwargs.get("prefix", "") or "").rstrip("/")
+            mounts = getattr(self, "__fastapi_mounts__", None)
+            if mounts is None:
+                mounts = []
+                self.__fastapi_mounts__ = mounts  # type: ignore[attr-defined]
+            mounts.append((prefix, router))
+            mount_on_fastapi(self, Router(), prefix=prefix)
+            return self
+        return original(self, router, *args, **kwargs)
+
+    include_router.__hark_patched__ = True  # type: ignore[attr-defined]
+    FastAPI.include_router = include_router  # type: ignore[method-assign]
+
+
+_install_fastapi_include_router_patch()

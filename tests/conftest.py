@@ -13,6 +13,17 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Task 5 transition: tests that mount hark_api.router on a bare FastAPI()
+# app (app.include_router(module.router, prefix=...)) keep working until
+# Task 6 replaces the client. The stdlib Router is not a FastAPI APIRouter,
+# so importing the compat module here installs the include_router patch
+# that bridges the shape. Guarded: a bare checkout without fastapi must
+# still collect (the patch is a no-op without it).
+try:
+    import hark_fastapi_compat  # noqa: F401
+except ImportError:
+    pass
+
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
@@ -24,9 +35,6 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HARK_HOME", str(h))
     monkeypatch.setenv("HARK_STANDALONE", "1")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-
-    def bind():
-        pass
 
     def write(config: str = "", env: str = "") -> Path:
         # Accept legacy YAML snippets or JSON in existing tests without breaking callers.
@@ -52,7 +60,7 @@ def home(tmp_path, monkeypatch):
         return h
 
     write()
-    h_obj = type("Home", (), {"path": h, "write": staticmethod(write), "bind": staticmethod(bind)})
+    h_obj = type("Home", (), {"path": h, "write": staticmethod(write)})
     yield h_obj
 
 
