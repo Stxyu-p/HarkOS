@@ -324,7 +324,9 @@ def create_app(
             return JSONResponse({"detail": detail}, status_code=status)
         return await call_next(request)
 
-    app.include_router(api.router, prefix="/api/plugins/hark")
+    from hark.http.fastapi_compat import mount_on_fastapi
+
+    mount_on_fastapi(app, api.router, prefix="/api/plugins/hark")
 
     from fastapi.middleware.gzip import GZipMiddleware
 

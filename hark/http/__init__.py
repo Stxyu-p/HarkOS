@@ -11,6 +11,7 @@ adapter wraps it in a Starlette ``StreamingResponse`` under FastAPI.
 
 from __future__ import annotations
 
+from .fastapi_compat import mount_on_fastapi
 from .headers import Headers
 from .request import Request
 from .response import HttpError, Response, json_response
@@ -27,6 +28,7 @@ __all__ = [
     "StreamResponse",
     "json_response",
     "make_handler",
+    "mount_on_fastapi",
     "serve",
     "serve_in_thread",
     "stream_response",
