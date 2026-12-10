@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight Standalone Server for hark (FastAPI + uvicorn).
+"""Lightweight Standalone Server for hark (stdlib ThreadingHTTPServer; FastAPI fallback via HARK_HTTP_BACKEND=fastapi).
 
     python hark_serve.py                 # starts on http://127.0.0.1:7865
     python hark_serve.py --port 8765     # custom port
@@ -85,15 +85,17 @@ def _standalone_asset(name: str) -> str:
 
 def _resolve_standalone_js(file_path: str) -> Path:
     """Resolve a relative ES module path strictly inside ``src/standalone/js/``."""
+    from hark.http import HttpError
+
     raw = str(file_path or "").strip()
     if not raw or "\\" in raw or raw.startswith("/") or ".." in raw.split("/"):
-        raise HTTPException(status_code=404, detail="JS asset not found")
+        raise HttpError(404, "JS asset not found")
     js_root = (ROOT / "src" / "standalone" / "js").resolve()
     target = (js_root / raw).resolve()
     if target == js_root or js_root not in target.parents:
-        raise HTTPException(status_code=404, detail="JS asset not found")
+        raise HttpError(404, "JS asset not found")
     if target.suffix.lower() not in (".js", ".mjs") or not target.is_file():
-        raise HTTPException(status_code=404, detail="JS asset not found")
+        raise HttpError(404, "JS asset not found")
     return target
 
 
@@ -377,7 +379,14 @@ def create_app(
 
     @app.get("/js/{file_path:path}")
     async def standalone_js(file_path: str, request: Request) -> PlainTextResponse:
-        target = _resolve_standalone_js(file_path)
+        from hark.http import HttpError
+
+        try:
+            target = _resolve_standalone_js(file_path)
+        except HttpError as exc:
+            # Migration glue (mirror of the stdlib twin): the shared guard
+            # raises HttpError; FastAPI renders HTTPException identically.
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
         return _static_response(_cached_asset(f"js:{file_path}", [target]), "application/javascript; charset=utf-8", request)
 
     @app.get("/engine.js")
@@ -492,11 +501,9 @@ def create_static_router(core: Any, *, commands: Any = None):
 
     @router.get("/js/{file_path:path}")
     async def standalone_js(file_path: str, request):
-        try:
-            target = _resolve_standalone_js(file_path)
-        except HTTPException as exc:
-            # Shared guard raises FastAPI's exception; render it identically.
-            raise HttpError(status_code=exc.status_code, detail=str(exc.detail)) from None
+        # _resolve_standalone_js raises hark.http.HttpError (Task 7);
+        # Router.dispatch renders it as {"detail": ...} -- no translation.
+        target = _resolve_standalone_js(file_path)
         return _stdlib_static_response(
             request, _cached_asset(f"js:{file_path}", [target]), "application/javascript; charset=utf-8"
         )
@@ -654,10 +661,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
 
+    # Backend selection (Task 7 flip): stdlib is the default;
+    # HARK_HTTP_BACKEND=fastapi keeps the legacy uvicorn path as an opt-in
+    # fallback. Unknown values fail loud (return 2) instead of silently
+    # serving on a backend the operator did not ask for.
+    backend = os.environ.get("HARK_HTTP_BACKEND", "stdlib").strip().lower()
+    if backend not in ("stdlib", "fastapi"):
+        print(
+            f"error: unknown HARK_HTTP_BACKEND={backend!r} "
+            "(expected 'stdlib' (default) or 'fastapi')",
+            file=sys.stderr,
+        )
+        return 2
+
     os.environ.setdefault("HARK_STANDALONE", "1")
     url = f"http://{args.host}:{args.port}"
     api_mod = _load_plugin_api()
-    app = create_app(api_mod=api_mod, host=args.host, auth_token=os.environ.get("HARK_AUTH_TOKEN"))
     core = api_mod._core()
     settings = core.load_settings()
 
@@ -700,8 +719,25 @@ def main(argv: list[str] | None = None) -> int:
     elif args.open:
         webbrowser.open(launch_url, new=2)
     try:
-        import uvicorn
-        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+        if backend == "fastapi":
+            # Legacy fallback, byte-unchanged: create_app + uvicorn.
+            app = create_app(api_mod=api_mod, host=args.host, auth_token=os.environ.get("HARK_AUTH_TOKEN"))
+            import uvicorn
+            uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+        else:
+            # Default (stdlib): static router first (its /commands routes
+            # win), then the api router under /api/plugins/hark -- same
+            # composition serve_app uses in tests, via serve_stdlib.
+            from hark.http import Router
+
+            core.COMMAND_BUS = COMMAND_BUS
+            api_router = Router(prefix="/api/plugins/hark")
+            api_router.include_router(api_mod.router)
+            serve_stdlib(
+                [create_static_router(core), api_router],
+                host=args.host, port=args.port,
+                auth_token=os.environ.get("HARK_AUTH_TOKEN"), core=core,
+            )
     finally:
         if overlay_started:
             api_mod._toggle_overlay_sync(core, False)

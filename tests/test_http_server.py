@@ -1022,3 +1022,135 @@ def test_is_disconnected_is_async_and_false_on_stdlib_request():
 
     assert inspect.iscoroutinefunction(Request.is_disconnected)
     assert asyncio.run(Request().is_disconnected()) is False
+
+
+# --------------------------------------------------------------------------
+# Task 7 flip: main() defaults to the stdlib backend (R-T7-3)
+#
+# These spawn the real entry point (``python hark_serve.py --no-hotkey``)
+# in a subprocess and talk HTTP over a socket, because only the wire can
+# prove which backend ``main()`` selected. Backend identity pin:
+# the stdlib handler sets ``server_version = "hark-stdlib/1.0"``
+# (hark/http/server.py:155, emitted by BaseHTTPRequestHandler.send_response
+# as ``Server: hark-stdlib/1.0 ...``), while uvicorn emits ``Server:
+# uvicorn``. At BASE 28993c9 the default is FastAPI/uvicorn, so the
+# default-backend test below FAILS pre-flip on the Server header even
+# though every route already answers -- that is the RED.
+# --------------------------------------------------------------------------
+
+import os as _os
+import socket as _socket
+import subprocess as _subprocess
+import time as _time
+
+
+def _free_port() -> int:
+    with _socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _spawn_main(backend_env, tmp_path):
+    """Spawn ``python hark_serve.py --no-hotkey``; yield its port.
+
+    ``backend_env=None`` removes HARK_HTTP_BACKEND (the default flip
+    subject); otherwise the env var is set to the given value.
+    A throwaway HARK_HOME keeps the subprocess off the real profile.
+    """
+    port = _free_port()
+    home = tmp_path / "hark_home"
+    home.mkdir(parents=True, exist_ok=True)
+    env = dict(_os.environ)
+    env["HARK_HOME"] = str(home)
+    env.pop("HARK_AUTH_TOKEN", None)
+    if backend_env is None:
+        env.pop("HARK_HTTP_BACKEND", None)
+    else:
+        env["HARK_HTTP_BACKEND"] = backend_env
+    proc = _subprocess.Popen(
+        [sys.executable, "hark_serve.py", "--port", str(port), "--no-hotkey"],
+        cwd=str(ROOT), env=env,
+        stdout=_subprocess.PIPE, stderr=_subprocess.STDOUT, text=True,
+    )
+    try:
+        deadline = _time.time() + 15
+        while _time.time() < deadline:
+            if proc.poll() is not None:
+                out = ""
+                try:
+                    out = proc.stdout.read() if proc.stdout else ""
+                except Exception:
+                    pass
+                raise AssertionError(
+                    f"hark_serve.py exited early rc={proc.returncode}:\n{out}"
+                )
+            try:
+                status, _h, _c, _b = _request(port, "GET", "/api/plugins/hark/status")
+                if status == 200:
+                    break
+            except OSError:
+                pass
+            _time.sleep(0.25)
+        else:
+            raise AssertionError("hark_serve.py subprocess never became ready")
+        yield port
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+@pytest.fixture()
+def main_default_server(tmp_path):
+    yield from _spawn_main(None, tmp_path)
+
+
+@pytest.fixture()
+def main_fastapi_server(tmp_path):
+    yield from _spawn_main("fastapi", tmp_path)
+
+
+def test_main_default_backend_is_stdlib(main_default_server):
+    port = main_default_server
+    # Backend identity: stdlib ThreadingHTTPServer, not uvicorn.
+    status, hdrs, _c, _b = _request(port, "GET", "/api/plugins/hark/status")
+    assert status == 200
+    server_hdr = hdrs.get("server", "")
+    assert server_hdr.startswith("hark-stdlib/"), server_hdr
+    assert "uvicorn" not in server_hdr.lower()
+
+    status, _h, _c, body = _request(port, "GET", "/")
+    assert status == 200
+    assert body
+
+    status, _h, _c, body = _request(port, "GET", "/api/plugins/hark/status")
+    assert status == 200
+    payload = json.loads(body)
+    assert "settings" in payload
+
+    status, _h, _c, body = _request(port, "GET", "/app.js")
+    assert status == 200
+    assert body
+
+    status, _h, _c, body = _request(
+        port, "POST", "/api/plugins/hark/setup/credentials",
+        body=json.dumps({}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert status == 403
+
+
+def test_main_fastapi_fallback_backend(main_fastapi_server):
+    port = main_fastapi_server
+    status, hdrs, _c, body = _request(port, "GET", "/api/plugins/hark/status")
+    assert status == 200
+    assert hdrs.get("server", "").lower().startswith("uvicorn")
+    assert "settings" in json.loads(body)
+
+    # 404 detail identical on both backends (R-T7-2 wire pin).
+    status, _h, _c, body = _request(port, "GET", "/js/../hark_api.py")
+    assert status == 404
+    assert json.loads(body) == {"detail": "JS asset not found"}

@@ -353,7 +353,7 @@ def test_dictate_endpoints_and_dictionary_crud(tmp_path, monkeypatch, serve_full
 
 def test_serve_js_route_traversal_guard_and_app_launcher(tmp_path, monkeypatch, serve_full_app):
     import pytest
-    from fastapi import HTTPException
+    from hark.http import HttpError
 
     client, core, serve = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
@@ -362,9 +362,10 @@ def test_serve_js_route_traversal_guard_and_app_launcher(tmp_path, monkeypatch, 
     assert client.get("/js/..%2F..%2Fhark_core.py").status_code == 404
     assert client.get("/js/nonexistent.js").status_code == 404
     for bad in ("../app.js", "views/../../hark_core.py", r"..\app.js", "/etc/passwd", ""):
-        with pytest.raises(HTTPException) as exc:
+        with pytest.raises(HttpError) as exc:
             serve._resolve_standalone_js(bad)
         assert exc.value.status_code == 404
+        assert exc.value.detail == "JS asset not found"
 
     # Commands endpoint accepts new v3 dictate/translate hotkey commands
     r_cmd = client.post("/api/plugins/hark/commands", json={"action": "toggle_dictate"})
