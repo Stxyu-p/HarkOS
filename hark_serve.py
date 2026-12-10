@@ -301,11 +301,12 @@ def create_app(
 
     # ``from __future__ import annotations`` makes every annotation a string;
     # FastAPI resolves nested-handler annotations against module globals, so
-    # publish the lazy imports there (no module-level fastapi import).
+    # publish ONLY the annotation-referenced names there (Request/HTMLResponse/
+    # PlainTextResponse). FastAPI/JSONResponse/HTTPException are runtime
+    # closure references and stay local. No module-level fastapi import.
     globals().update({
-        "FastAPI": FastAPI, "Request": Request,
+        "Request": Request,
         "HTMLResponse": HTMLResponse, "PlainTextResponse": PlainTextResponse,
-        "JSONResponse": JSONResponse, "HTTPException": HTTPException,
     })
 
     os.environ.setdefault("HARK_STANDALONE", "1")

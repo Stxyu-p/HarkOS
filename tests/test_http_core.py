@@ -319,14 +319,14 @@ def test_http_package_imports_stdlib_only():
             assert mod not in banned, f"{path.name} imports banned {mod!r}"
             assert mod in stdlib, f"{path.name} imports non-stdlib {mod!r}"
 
-    # (b) hark_serve: NO module-level fastapi/starlette/uvicorn import
+    # (b) hark_serve: NO module-level fastapi-family import
     # (AST: imports at module scope only; function-scope/lazy OK — the
     # HARK_HTTP_BACKEND=fastapi fallback imports inside create_app).
     serve_tree = ast.parse(
         (ROOT / "hark_serve.py").read_text(encoding="utf-8"),
         filename=str(ROOT / "hark_serve.py"),
     )
-    serve_banned = {"fastapi", "starlette", "uvicorn"}
+    serve_banned = banned
     for node in serve_tree.body:
         if isinstance(node, ast.Import):
             mods = [a.name.split(".")[0] for a in node.names]
