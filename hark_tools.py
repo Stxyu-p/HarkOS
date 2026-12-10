@@ -14,6 +14,7 @@ import html as _html
 import http.client
 import ipaddress
 from html.parser import HTMLParser
+from functools import wraps
 import json
 import os
 from pathlib import Path
@@ -2213,9 +2214,12 @@ def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
             from hark.tools import browser as web
             from hark.tools.bsk_driver import BSK_DRIVER
             ref = args.get("ref")
-            label = str(web.SESSION.label_for_ref(ref) or "").strip()
+            provider = getattr(web.SESSION, "_hark_browser_provider", None)
+            label = ""
             url = ""
-            if not label:
+            if provider != "bsk":
+                label = str(web.SESSION.label_for_ref(ref) or "").strip()
+            if not label and provider != "playwright":
                 label = str(BSK_DRIVER.label_for_ref(ref) or "").strip()
                 url = BSK_DRIVER.active_tab_url
             return SMART_ROUTER.classify_browser_click(label, url)
@@ -2224,16 +2228,84 @@ def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
     return 1
 
 
+_BROWSER_PROVIDER_ATTR = "_hark_browser_provider"
+_BROWSER_PROVIDER_LOCK = threading.RLock()
+_BSK_ONLY_BROWSER_ACTIONS = frozenset({"tabs", "switch_tab", "media_tab"})
+
+
 def _use_live_bsk(web_mod: Any) -> Any:
-    """Use BskLiveDriver only when bsk is alive and tests have not monkeypatched web.SESSION."""
+    """Return the live BSK driver only for the real BrowserSession, never patched test sessions."""
     if type(web_mod.SESSION) is not web_mod.BrowserSession:
         return None
     from hark.tools.bsk_driver import BSK_DRIVER
     return BSK_DRIVER if BSK_DRIVER.available() else None
 
 
+def _serialize_browser_provider(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Keep provider selection and the corresponding browser action in one critical section."""
+    @wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        with _BROWSER_PROVIDER_LOCK:
+            return fn(*args, **kwargs)
+    return wrapped
+
+
+def _resolve_browser_provider(web_mod: Any, action: str) -> tuple[Any, Optional[dict[str, str]], bool]:
+    """Pin one backend to the shared BrowserSession; never migrate refs across providers.
+
+    A provider switch is allowed only on an explicit new open after the pinned BSK
+    bridge becomes unavailable, or after closing a Playwright session. BSK-only actions
+    cannot silently switch a Playwright session to BSK.
+    """
+    session = web_mod.SESSION
+    if type(session) is not web_mod.BrowserSession:
+        return _use_live_bsk(web_mod), None, False
+
+    with _BROWSER_PROVIDER_LOCK:
+        pinned = getattr(session, _BROWSER_PROVIDER_ATTR, None)
+        if pinned == "playwright":
+            if action in _BSK_ONLY_BROWSER_ACTIONS:
+                return None, {
+                    "error": (
+                        f"Browser provider is pinned to Playwright for this session; "
+                        f"{action} requires BSK. Close the Playwright session before starting a new BSK session."
+                    ),
+                    "code": "browser_provider_mismatch",
+                }, False
+            return None, None, False
+
+        live_bsk = _use_live_bsk(web_mod)
+        if pinned == "bsk":
+            if live_bsk is not None:
+                return live_bsk, None, False
+            if action == "open":
+                # Drop the old BSK session and refs before establishing a new Playwright context.
+                from hark.tools.bsk_driver import BSK_DRIVER
+                BSK_DRIVER.invalidate_local_context()
+                setattr(session, _BROWSER_PROVIDER_ATTR, "playwright")
+                return None, None, True
+            return None, {
+                "error": (
+                    "Browser provider is pinned to BSK, but the live bridge is unavailable. "
+                    "No Playwright fallback was attempted; use browser.open explicitly to start a new session."
+                ),
+                "code": "browser_provider_unavailable",
+            }, False
+
+        if action in _BSK_ONLY_BROWSER_ACTIONS and live_bsk is None:
+            return None, {
+                "error": f"{action} requires the live BSK browser bridge; no browser provider has been selected.",
+                "code": "browser_provider_unavailable",
+            }, False
+
+        provider = "bsk" if live_bsk is not None else "playwright"
+        setattr(session, _BROWSER_PROVIDER_ATTR, provider)
+        return live_bsk, None, False
+
+
+@_serialize_browser_provider
 def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Live browser & same-tab media control (bsk first, Playwright fallback for page actions)."""
+    """Browser actions stay on one provider for the lifetime of the active browser session."""
     _ensure_hark_pkg()
     from hark.tools import browser as web
     from hark.tools.bsk_driver import normalize_http_url
@@ -2242,7 +2314,32 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
     if action == "media_action":
         action = "media_tab"
     _emit_progress("browser", f"browser.{action}", str(args.get("url") or args.get("media_action") or args.get("ref") or "")[:80], pct=30)
-    bsk = _use_live_bsk(web)
+    normalized_open_url = None
+    if action == "open":
+        raw = str(args.get("url") or "").strip()
+        normalized_open_url, uerr = normalize_http_url(raw)
+        if uerr or not normalized_open_url:
+            return {"error": (uerr or "open needs an http(s) url.") + " " + _open_instead(raw)}
+
+    if action == "close":
+        with _BROWSER_PROVIDER_LOCK:
+            pinned = getattr(web.SESSION, _BROWSER_PROVIDER_ATTR, None)
+            if pinned == "bsk":
+                return {
+                    "error": "The live BSK provider does not expose a close operation; the active provider pin was retained.",
+                    "code": "browser_provider_close_unsupported",
+                }
+            try:
+                result = web.SESSION.close()
+            except Exception as exc:
+                return {"error": f"browser close failed: {type(exc).__name__}: {exc}"}
+            if hasattr(web.SESSION, _BROWSER_PROVIDER_ATTR):
+                delattr(web.SESSION, _BROWSER_PROVIDER_ATTR)
+            return result
+
+    bsk, provider_error, provider_reset = _resolve_browser_provider(web, action)
+    if provider_error:
+        return provider_error
 
     try:
         if action == "tabs":
@@ -2264,11 +2361,7 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
                 site=str(args.get("site") or "auto"),
             )
         elif action == "open":
-            raw = str(args.get("url") or "").strip()
-            url, uerr = normalize_http_url(raw)
-            if uerr or not url:
-                return {"error": f"{uerr or 'open needs an http(s) url.'} {_open_instead(raw)}"}
-            res = bsk.open(url) if bsk is not None else web.SESSION.open(url)
+            res = bsk.open(normalized_open_url) if bsk is not None else web.SESSION.open(normalized_open_url)
         elif action == "read":
             lim = int(args.get("limit") or 4000)
             res = bsk.read(lim) if bsk is not None else web.SESSION.read(lim)
@@ -2287,8 +2380,6 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
             if args.get("ref") is None:
                 return {"error": "ref is required: the number the last snapshot returned."}
             res = bsk.fill(args["ref"], str(args.get("text") or "")) if bsk is not None else web.SESSION.fill(int(args["ref"]), str(args.get("text") or ""))
-        elif action == "close":
-            res = web.SESSION.close()
         else:
             return {"error": "browser action must be open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, or close."}
     except Exception as exc:
@@ -2297,6 +2388,12 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
             result["error"] = f"browser {action} failed: {type(exc).__name__}: {exc}"
             return result
         return {"error": f"browser {action} failed: {type(exc).__name__}: {exc}"}
+    if provider_reset:
+        res["provider_reset"] = {
+            "from": "bsk",
+            "to": "playwright",
+            "reason": "explicit_open_after_bsk_unavailable",
+        }
     _emit_progress("browser", f"browser.{action}", "done", pct=100, status="error" if "error" in res else "done")
     return res
 
