@@ -397,6 +397,7 @@ export function createSettingsView(ctx) {
       ]) +
       selectRow('dictate_default_mode', 'Default Dictate Mode', 'Mode used when triggering global dictation hotkey.', s.dictate_default_mode || 'smart', dictateOpts) +
       toggleRow('dictate_restore_clipboard', 'Restore Clipboard after Paste', 'Preserve your prior clipboard content after auto-pasting dictated text.', s.dictate_restore_clipboard !== false) +
+      toggleRow('dictate_voice', 'Dictate History & Dictionary by Voice', 'Let the voice search past dictations and teach/remove dictionary terms.', s.dictate_voice !== false) +
       selectRow('tts_voice', 'Local TTS Voice', 'Neural voice used for local edge-tts read-aloud offload.', s.tts_voice || 'auto', TTS_VOICE_CHOICES) +
       `</div>`
     )

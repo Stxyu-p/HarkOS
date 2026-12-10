@@ -186,6 +186,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hotkey_orb": "alt+shift+o",
     "hotkey_point_ask": "alt+shift+a",
     "dictate_default_mode": "smart",
+    "dictate_voice": True,
     "app_mode": "assistant",
     "dictate_restore_clipboard": True,
     "tts_voice": "auto",
@@ -534,8 +535,8 @@ def tool_catalog(settings: dict[str, Any]) -> list[dict[str, Any]]:
     if settings.get("screen_look", False):
         tools.append(_fn(
             "look",
-            "Take one compressed screenshot and see it yourself. Use it when the user asks about what's on screen "
-            "or a task needs visual context. For lightweight context call screen(action='window') first; skip look when vision isn't needed.",
+            "Screenshot and see it. Use when asked what's on screen or vision is needed; "
+            "lightweight context via screen(action='window') first; skip when vision isn't needed.",
             where="client"))
     tools += [
         _fn("end_call", "Hang up this voice call. Say a short goodbye first.", where="call"),
@@ -563,6 +564,7 @@ How this call works:
   - Tier 4 (click-only hard lock): destructive/outbound actions, security-perimeter settings, and scope grants. Never accept voice approval; wait for UI click confirmation.
 - Never pretend to have checked, opened, edited, or confirmed anything unless a tool returned that result in this turn. Never promise to call a tool without invoking it in the same turn.
 - Your own tool calls run one at a time, in the order you make them; slow tools return a working status while you keep talking, and heavy multi-step coding/research tasks should be handed to mission(action='start'). When the user names a specialist (researcher, architect, implementer, tester, security, reviewer, verifier), pass that as agent_id on mission start to pin it; omit agent_id to auto-route.
+- Dictate history and dictionary: use dictate(action='history') to search what the user dictated before; use dictionary_add to teach a spoken-to-canonical term (e.g. a name STT keeps mishearing), dictionary_list to show terms, and dictionary_remove to delete one. Summarize history hits briefly instead of reading old dictations verbatim.
 - Secrets stay private: never read, list, or reveal .env files, API keys, tokens, passwords, private keys, or credentials. Refuse in one sentence.
 - Before calling end_call, say a short goodbye out loud.
 - Speech rules: plain conversational sentences, no markdown, no raw URLs or code read character by character. Keep it to one or two sentences for a simple question; give full substance when asked for ideas, plans, or lists. If cut off, stop and listen.

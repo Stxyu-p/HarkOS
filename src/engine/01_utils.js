@@ -202,6 +202,7 @@ function harkSettingsSections(status) {
           { key: 'adaptive_endpointing', kind: 'toggle', label: 'Noise-adaptive pauses', hint: 'Wait longer when the room is noisy.', value: on('adaptive_endpointing') },
           { key: 'google_search', kind: 'toggle', label: 'Quick facts', hint: 'Google Search grounding for fast answers.', value: on('google_search') },
           { key: 'voice_approval', kind: 'toggle', label: 'Answer approvals by voice', hint: 'Say approve or deny. Use headphones.', value: on('voice_approval') },
+          { key: 'dictate_voice', kind: 'toggle', label: 'Dictate by voice', hint: 'Search dictate history and teach dictionary terms by voice.', value: on('dictate_voice') },
           {
             key: 'turn_detection', kind: 'select', label: 'Turn taking', value: s.turn_detection || 'balanced',
             choices: [{ id: 'patient', label: 'Patient' }, { id: 'balanced', label: 'Balanced' }, { id: 'snappy', label: 'Snappy' }]

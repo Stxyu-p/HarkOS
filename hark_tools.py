@@ -111,6 +111,74 @@ def _local_tts_voice() -> str:
     return "" if voice in ("", "auto") else voice
 
 
+def _dictate_remove_term_sync(dict_obj: Any, spoken: str) -> dict[str, Any]:
+    """Remove one dictionary term under the dictionary's own lock (mirrors the HTTP route)."""
+    key = str(spoken or "").strip()
+    with dict_obj._lock:
+        data = dict_obj.load()
+        pmap = data.get("phonetic_map") or {}
+        aliases = data.get("aliases") or {}
+        removed = False
+        if key in pmap:
+            pmap.pop(key, None)
+            removed = True
+        if key in aliases:
+            aliases.pop(key, None)
+            removed = True
+        if not removed:
+            raise KeyError(f"No dictionary entry for '{key}'")
+        data["phonetic_map"] = pmap
+        data["aliases"] = aliases
+        dict_obj.save(data)
+        return data
+
+
+def _dictate_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
+    action = str((args or {}).get("action") or "").strip().lower()
+    if action in ("dictionary_add", "dictionary_remove"):
+        return 2
+    return 0
+
+
+def v3_dictate(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Voice surface for the dictate engine: history search + dictionary teach/list/remove."""
+    action = str((args or {}).get("action") or "").strip().lower()
+    try:
+        eng = _core().get_dictate_engine()
+    except Exception as exc:  # engine unavailable: report, don't crash the call
+        return {"error": f"dictate engine unavailable: {type(exc).__name__}"}
+    if action == "history":
+        query = str((args or {}).get("query") or "").strip()
+        mode = str((args or {}).get("mode") or "").strip() or None
+        try:
+            limit = int((args or {}).get("limit") or 10)
+        except (TypeError, ValueError):
+            limit = 10
+        limit = max(1, min(limit, 50))
+        items = eng.search_history(query, mode, limit)
+        return {"status": "ok", "items": items, "count": len(items)}
+    if action == "dictionary_list":
+        data = eng.dictionary.load()
+        return {"status": "ok", **data}
+    if action == "dictionary_add":
+        spoken = str((args or {}).get("spoken") or "").strip()
+        canonical = str((args or {}).get("canonical") or "").strip()
+        if not spoken or not canonical:
+            return {"error": "spoken and canonical are required to teach a dictionary term."}
+        eng.dictionary.add_term(spoken, canonical)
+        return {"status": "added", "spoken": spoken, "canonical": canonical}
+    if action == "dictionary_remove":
+        spoken = str((args or {}).get("spoken") or "").strip()
+        if not spoken:
+            return {"error": "spoken is required to remove a dictionary term."}
+        try:
+            _dictate_remove_term_sync(eng.dictionary, spoken)
+        except KeyError as exc:
+            return {"error": str(exc)}
+        return {"status": "removed", "spoken": spoken}
+    return {"error": f"unknown dictate action '{action}'."}
+
+
 def register_core_tools(core: Any) -> None:
     """Register the built-in server tools (memory, system, shell, project files) once."""
     global _CORE_TOOLS_REGISTERED
@@ -141,6 +209,26 @@ def register_core_tools(core: Any) -> None:
         },
         required=("text",),
         handler=lambda a, _ctx: _core().remember(a.get("text", ""), str(a.get("type") or "")),
+    ))
+    REGISTRY.register(ToolSpec(
+        name="dictate",
+        label="Dictate history & dictionary",
+        setting="dictate_voice",
+        default_enabled=True,
+        group="dictate",
+        routing_hint="Search past dictations, or teach/show/remove dictionary terms by voice.",
+        description="Search dictate history; dictionary_add/list/remove teach spoken-to-canonical terms.",
+        properties={
+            "action": {**_S, "enum": ["history", "dictionary_add", "dictionary_list", "dictionary_remove"]},
+            "query": {**_S},
+            "mode": {**_S, "enum": sorted(_core().DICTATE_MODES)},
+            "spoken": {**_S},
+            "canonical": {**_S},
+            "limit": {"type": "INTEGER"},
+        },
+        required=("action",),
+        tier=_dictate_tier,
+        handler=v3_dictate,
     ))
     REGISTRY.register(ToolSpec(
         name="system_check",
@@ -1663,8 +1751,8 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         group="reader",
-        routing_hint="Read a file, novel, URL, or clipboard aloud passage-by-passage (or speak='local' for long chapters).",
-        description="Read a file, URL, or clipboard aloud with bookmarks; speak='local' offloads to local TTS.",
+        routing_hint="Read file/URL/clipboard aloud with bookmarks (speak='local' for long text).",
+        description="Read aloud with bookmarks; speak='local' = local TTS.",
         properties={
             "source": {**_S, "description": "File path, URL, or 'clipboard'."},
             "action": {**_S, "enum": ["start", "resume", "next", "previous", "status", "list", "stop"]},
@@ -1694,8 +1782,8 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         group="mcp",
-        routing_hint="List, call, add, enable or disable MCP servers: stdio or remote HTTP.",
-        description="Manage MCP servers in mcp.json: stdio command or remote url, on/off each.",
+        routing_hint="List, call, add, enable/disable MCP servers.",
+        description="Manage MCP servers (stdio/remote): list, call, add, remove, on/off each.",
         properties={
             "action": {**_S, "enum": ["list", "call", "add", "remove", "enable", "disable"]},
             "server": {**_S},
@@ -1736,8 +1824,8 @@ def _register_builtin_desktop_tools() -> None:
         setting="file_tools",
         default_enabled=True,
         group="files",
-        routing_hint="List, find, read, grep, edit/write, or undo workspace files.",
-        description="Workspace files: list, find, read, grep, write, undo.",
+        routing_hint="List/find/read/grep/write/undo workspace files.",
+        description="Workspace files: list/find/read/grep/write/undo.",
         properties={
             "action": {**_S, "enum": ["list", "find", "read", "grep", "write", "undo"]},
             "path": {**_S},
@@ -1782,8 +1870,8 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         group="desktop",
-        routing_hint="Open desktop apps/URLs, focus windows, click/type/scroll/hotkey, or OS volume/media keys (use browser media_tab for YouTube/Spotify tabs).",
-        description="Desktop actions: open apps/URLs, focus, click (by UI name/id or x/y), drag, scroll, type, hotkey, or OS media/volume.",
+        routing_hint="Open apps/URLs, click/type/scroll/hotkey, volume/media (browser media_tab for YouTube/Spotify).",
+        description="Desktop: open/focus/click/drag/scroll/type/hotkey/media/volume.",
         properties={
             "action": {**_S, "enum": ["open", "focus", "click", "double_click", "right_click",
                                       "drag", "scroll", "type", "hotkey", "media"]},
@@ -1811,10 +1899,9 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         group="web",
-        routing_hint="Read logged-in web pages (Tier 0), switch tabs, click/fill refs, or control YouTube/Spotify in the same tab (media_tab).",
-        description="Live browser & same-tab media control: open, read, scroll, tabs, switch_tab, " \
-                    "snapshot, click, fill, media_tab, close. Only effect_confirmed proves the page effect; " \
-                    "after unknown/unverified results, inspect with a fresh snapshot and never blindly retry.",
+        routing_hint="Read logged-in pages, switch tabs, click/fill refs, or control in-tab media.",
+        description="Live browser & same-tab media. Only effect_confirmed proves the click/fill worked; " \
+                    "after unknown/unverified, fresh snapshot, never blindly retry.",
         properties={
             "action": {**_S, "enum": ["open", "read", "scroll", "tabs", "switch_tab", "snapshot", "click", "fill", "media_tab", "close"]},
             "url": {**_S},
@@ -1857,7 +1944,7 @@ def _register_builtin_desktop_tools() -> None:
         async_reply=True,
         group="missions",
         routing_hint="Delegate multi-step coding, testing, or research work to background MissionRunner so voice stays free. Pass agent_id to pin a specialist when the user names one; omit it to auto-route.",
-        description="Background multi-step MissionRunner: start, status, steer, cancel, or rollback.",
+        description="Background MissionRunner: start/status/steer/cancel/rollback.",
         properties={
             "action": {**_S, "enum": ["start", "status", "steer", "cancel", "rollback"]},
             "goal": {**_S},
@@ -1889,8 +1976,8 @@ def _register_builtin_desktop_tools() -> None:
         name="forge",
         label="Used Unified Forge",
         group="forge",
-        routing_hint="Run or manage reusable routines, starter visual widgets (diagram/compare_table/chart/step_guide/code_diff/animated_scene), site adapters, sandbox scripts, or Watch & Learn.",
-        description="Unified Forge: run/manage reusable routines, visual widgets, adapters, sandbox scripts, or Watch & Learn.",
+        routing_hint="Run or manage routines, widgets, adapters, sandbox scripts, or Watch & Learn.",
+        description="Forge: run/manage routines, widgets, adapters, scripts, or Watch & Learn.",
         properties={
             "action": {**_S, "enum": ["run", "list", "show", "create", "update", "merge", "prune", "rollback", "health", "watch_start", "watch_stop"]},
             "id": {**_S},
