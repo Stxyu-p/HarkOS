@@ -201,6 +201,10 @@ def _notify_timer(label: str, seconds: float = 0, core_resolver=None, tts_muted_
                 winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
             except Exception:
                 pass
+    elif tts_res.get("status") == "stopped":
+        # User stopped the reminder mid-synthesis: nothing played, and the
+        # failure beep is for speech failures, not for an explicit stop.
+        result["status"] = "stopped"
     else:
         result["engine"] = tts_res.get("engine", "")
     return result

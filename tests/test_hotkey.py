@@ -6,7 +6,6 @@ import importlib.util
 import json
 from pathlib import Path
 import pytest
-from fastapi.testclient import TestClient
 
 
 def _load(name: str, filename: str):
@@ -39,7 +38,7 @@ def test_parse_hotkey_supports_modifiers_letters_and_special_keys():
         hk.parse_hotkey("alt+banana")
 
 
-def test_command_bus_monotonic_seq_and_serve_endpoints(tmp_path, monkeypatch):
+def test_command_bus_monotonic_seq_and_serve_endpoints(tmp_path, monkeypatch, serve_full_app):
     keys_file = tmp_path / "keys.json"
     keys_file.write_text(json.dumps({"keys": ["hk-key-1"]}), encoding="utf-8")
     monkeypatch.setenv("HARK_STANDALONE", "1")
@@ -47,7 +46,7 @@ def test_command_bus_monotonic_seq_and_serve_endpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("HARK_KEYS_PATH", str(keys_file))
 
     serve = _load("hark_serve_hk_t", "hark_serve.py")
-    client = TestClient(serve.create_app(), client=("127.0.0.1", 50010))
+    client = serve_full_app(serve)
     import re
     index = client.get("/")
     token = re.search(r'<meta\s+name="hark-ui-token"\s+content="([^"]+)"', index.text)

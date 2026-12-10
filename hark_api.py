@@ -26,12 +26,13 @@ import io
 import xml.etree.ElementTree as ET
 import zipfile
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from hark.http import HttpError, Request, Router, stream_response
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
+
+from hark.http import stream_response  # noqa: E402
 
 from hark_credentials import (
     CredentialStoreUnavailable,
@@ -57,7 +58,7 @@ def _core():
     return module
 
 
-router = APIRouter()
+router = Router()
 
 # A runaway reconnect loop must not mint ephemeral tokens without limit. Generous on purpose:
 # a healthy call mints once, and a dropped one retries a handful of times.
@@ -70,8 +71,7 @@ def _session_slot() -> None:
     while _session_mints and now - _session_mints[0] > 60:
         _session_mints.pop(0)
     if len(_session_mints) >= SESSION_MINTS_PER_MINUTE:
-        raise HTTPException(status_code=429,
-                            detail="Too many call starts in a minute. Wait a moment, then try again.")
+        raise HttpError(429, "Too many call starts in a minute. Wait a moment, then try again.")
     _session_mints.append(now)
 
 
@@ -80,7 +80,7 @@ def _raise(exc: Exception) -> NoReturn:
     if isinstance(exc, core.GeminiApiError):
         status = int(getattr(exc, "status", 0) or 0)
         code = status if 400 <= status < 600 else 502
-        raise HTTPException(status_code=code, detail=str(exc)) from None
+        raise HttpError(code, str(exc)) from None
     raise exc
 
 
@@ -95,13 +95,13 @@ def _require_ui_session(request: Request, core: Any = None) -> str:
     session_id = str(request.cookies.get("hark_ui_session") or "").strip()
     ui_token = str(request.headers.get("X-Hark-UI-Token") or "").strip()
     if not core.UI_SESSIONS.verify(session_id, ui_token):
-        raise HTTPException(status_code=403, detail="A verified HARK UI session is required.")
+        raise HttpError(403, "A verified HARK UI session is required.")
     return session_id
 
 
 def _require_ui_click(request: Request, core: Any = None) -> str:
     if str(request.headers.get("X-Hark-UI-Action") or "").strip().lower() != "click":
-        raise HTTPException(status_code=403, detail="An explicit UI click is required.")
+        raise HttpError(403, "An explicit UI click is required.")
     return _require_ui_session(request, core)
 
 
@@ -115,14 +115,14 @@ def _require_loopback_credential_write(request: Request) -> None:
     except ValueError:
         is_loopback = False
     if not is_loopback:
-        raise HTTPException(status_code=403, detail="Credential changes are only allowed from this device.")
+        raise HttpError(403, "Credential changes are only allowed from this device.")
 
     origin = request.headers.get("origin", "")
     if origin:
         from urllib.parse import urlsplit
         origin_host = (urlsplit(origin).hostname or "").lower()
         if origin_host not in {"localhost", "127.0.0.1", "::1"}:
-            raise HTTPException(status_code=403, detail="Credential changes require a localhost origin.")
+            raise HttpError(403, "Credential changes require a localhost origin.")
 
 
 @router.get("/setup/status")
@@ -148,9 +148,9 @@ async def post_setup_credentials(body: dict[str, Any], request: Request) -> dict
     try:
         await asyncio.to_thread(set_gemini_live_api_key, value)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
     except CredentialStoreUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
+        raise HttpError(503, str(exc)) from None
     key, source = await asyncio.to_thread(_core().resolve_api_key)
     return {
         "ok": True,
@@ -168,7 +168,7 @@ async def delete_setup_credentials(request: Request) -> dict[str, Any]:
     try:
         removed = await asyncio.to_thread(delete_gemini_live_api_key)
     except CredentialStoreUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
+        raise HttpError(503, str(exc)) from None
     key, source = await asyncio.to_thread(_core().resolve_api_key)
     return {"ok": True, "removed": bool(removed), "configured": bool(key), "key_source": source or ""}
 
@@ -208,9 +208,9 @@ async def post_edit_proof(body: dict[str, Any], request: Request) -> dict[str, A
         )
         return {"ok": True, "approval_proof": issued["proof"], "expires_at": issued["expires_at"]}
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from None
+        raise HttpError(404, str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise HttpError(409, str(exc)) from None
 
 
 @router.post("/edit/answer")
@@ -223,7 +223,7 @@ async def post_edit_answer(body: dict[str, Any], request: Request) -> dict[str, 
     source = str(payload.get("source") or "").strip().lower()
     click_only = await asyncio.to_thread(core.edit_requires_click, edit_id)
     if click_only and source != "ui_click":
-        raise HTTPException(status_code=403, detail="This file edit requires an explicit UI click.")
+        raise HttpError(403, "This file edit requires an explicit UI click.")
     if source == "ui_click":
         session_id = _require_ui_session(request, core)
         try:
@@ -232,9 +232,9 @@ async def post_edit_answer(body: dict[str, Any], request: Request) -> dict[str, 
                 session_id=session_id, approve=approve,
             )
         except (PermissionError, KeyError, ValueError) as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from None
+            raise HttpError(403, str(exc)) from None
     elif source != "voice":
-        raise HTTPException(status_code=403, detail="File edit decision must come from voice or a verified UI click.")
+        raise HttpError(403, "File edit decision must come from voice or a verified UI click.")
     return {"ok": True, **await asyncio.to_thread(core.answer_edit, approve, edit_id)}
 
 
@@ -309,23 +309,23 @@ async def get_privacy_data() -> dict[str, Any]:
     try:
         await asyncio.to_thread(sanitize_event_log, files[0][1])
     except OSError:
-        raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
+        raise HttpError(503, "Could not safely sanitize the legacy activity log.") from None
     manifest = await asyncio.to_thread(activity_manifest, files)
     return {"ok": True, "files": manifest, "notice": "MemCore journal copies are managed separately."}
 
 @router.get("/privacy/export")
-async def get_privacy_export() -> StreamingResponse:
+async def get_privacy_export():
     from hark_privacy import export_activity, sanitize_event_log
     files = _privacy_activity_files(_core())
     try:
         await asyncio.to_thread(sanitize_event_log, files[0][1])
     except OSError:
-        raise HTTPException(status_code=503, detail="Could not safely sanitize the legacy activity log.") from None
+        raise HttpError(503, "Could not safely sanitize the legacy activity log.") from None
     try:
         payload = await asyncio.to_thread(export_activity, files)
     except ValueError as exc:
-        raise HTTPException(status_code=413, detail=str(exc)) from None
-    return StreamingResponse(io.BytesIO(payload), media_type="application/zip", headers={"Content-Disposition": "attachment; filename=hark-activity-export.zip"})
+        raise HttpError(413, str(exc)) from None
+    return stream_response(io.BytesIO(payload), media_type="application/zip", headers={"Content-Disposition": "attachment; filename=hark-activity-export.zip"})
 
 @router.delete("/privacy/activity")
 async def delete_privacy_activity() -> dict[str, Any]:
@@ -397,7 +397,7 @@ async def run_tool(body: dict[str, Any]) -> dict[str, Any]:
     name = str((body or {}).get("name") or "")
     args = (body or {}).get("args") or {}
     if not isinstance(args, dict):
-        raise HTTPException(status_code=400, detail="args must be an object")
+        raise HttpError(400, "args must be an object")
     context = (body or {}).get("context")
     result = await asyncio.to_thread(_core().run_server_tool, name, args,
                                      context if isinstance(context, dict) else None)
@@ -422,7 +422,7 @@ async def post_settings(body: dict[str, Any]) -> dict[str, Any]:
     try:
         settings = await asyncio.to_thread(_core().save_settings, patch)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
     if any(k == "hotkeys_enabled" or k.startswith("hotkey_") for k in patch):
         await asyncio.to_thread(_apply_live_hotkeys, _core(), settings)
     return {"ok": True, "settings": settings}
@@ -440,12 +440,12 @@ async def post_settings_import(body: dict[str, Any]) -> dict[str, Any]:
     body = body if isinstance(body, dict) else {}
     payload = body.get("settings")
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="settings object is required")
+        raise HttpError(400, "settings object is required")
     core = _core()
     try:
         settings = await asyncio.to_thread(core.import_settings, payload)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
     await asyncio.to_thread(_apply_live_hotkeys, core, settings)
     st = await asyncio.to_thread(core.status)
     return {"ok": True, "settings": settings, "status": st}
@@ -463,7 +463,7 @@ async def post_persona(body: dict[str, Any]) -> dict[str, Any]:
             self_name=str(body.get("self_name") or ""),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
     return {"ok": True, "settings": settings}
 
 
@@ -472,7 +472,7 @@ async def remove_persona(name: str) -> dict[str, Any]:
     try:
         settings = await asyncio.to_thread(_core().delete_persona, name)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
     return {"ok": True, "settings": settings}
 
 
@@ -505,7 +505,7 @@ async def get_ambient() -> dict[str, Any]:
 
 
 @router.get("/stream")
-async def stream_events(request: Request, since: int = 0, max_events: int = 0) -> StreamingResponse:
+async def stream_events(request: Request, since: int = 0, max_events: int = 0):
     """Server-Sent Events pushing progress, approval, command, and ambient updates."""
     core = _core()
     bus = core.PROGRESS_BUS
@@ -560,7 +560,7 @@ async def stream_events(request: Request, since: int = 0, max_events: int = 0) -
         finally:
             sub.close()
 
-    return StreamingResponse(
+    return stream_response(
         _gen(),
         media_type="text/event-stream",
         headers={
@@ -701,9 +701,9 @@ async def post_approval_proof(approval_id: str, request: Request, body: dict[str
         )
         return {"ok": True, "approval_proof": issued["proof"], "expires_at": issued["expires_at"]}
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from None
+        raise HttpError(404, str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise HttpError(409, str(exc)) from None
 
 
 @router.post("/approvals/answer")
@@ -711,7 +711,7 @@ async def post_approvals_answer(body: dict[str, Any], request: Request) -> dict[
     body = body if isinstance(body, dict) else {}
     approval_id = str(body.get("id") or body.get("approval_id") or "").strip()
     if not approval_id:
-        raise HTTPException(status_code=400, detail="id is required")
+        raise HttpError(400, "id is required")
     approve = bool(body.get("approve"))
     scope_grant = bool(body.get("scope_grant"))
     # Never default missing source to 'ui_click': Tier 4 and scope_grant MUST explicitly prove UI click origin.
@@ -726,11 +726,11 @@ async def post_approvals_answer(body: dict[str, Any], request: Request) -> dict[
             scope_grant=scope_grant, proof=proof, session_id=session_id,
         )
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from None
+        raise HttpError(403, str(exc)) from None
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from None
+        raise HttpError(404, str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise HttpError(409, str(exc)) from None
 
 
 @router.post("/approvals/scopes/clear")
@@ -752,11 +752,11 @@ async def post_telemetry(body: dict[str, Any]) -> dict[str, Any]:
     body = body if isinstance(body, dict) else {}
     kind = str(body.get("kind") or "").strip()
     if not kind:
-        raise HTTPException(status_code=400, detail="kind is required")
+        raise HttpError(400, "kind is required")
     try:
         ms = float(body.get("ms"))
     except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="ms must be a number")
+        raise HttpError(400, "ms must be a number")
     row = await asyncio.to_thread(record_metric, kind, ms, meta=body.get("meta") if isinstance(body.get("meta"), dict) else None)
     return {"ok": True, "metric": row}
 
@@ -779,7 +779,7 @@ async def post_missions(body: dict[str, Any]) -> dict[str, Any]:
     body = body if isinstance(body, dict) else {}
     goal = str(body.get("goal") or "").strip()
     if not goal:
-        raise HTTPException(status_code=400, detail="goal is required")
+        raise HttpError(400, "goal is required")
     try:
         max_steps = max(1, min(int(body.get("max_steps") or 20), 50))
     except (TypeError, ValueError):
@@ -795,7 +795,7 @@ async def post_missions(body: dict[str, Any]) -> dict[str, Any]:
             mission_kwargs["agent_id"] = requested_agent
         mid = await asyncio.to_thread(core.start_mission, goal, **mission_kwargs)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
     rec = core.MISSION_RUNNER.get_mission(mid)
     return {
         "ok": True,
@@ -810,11 +810,11 @@ async def post_mission_steer(mission_id: str, body: dict[str, Any]) -> dict[str,
     body = body if isinstance(body, dict) else {}
     instruction = str(body.get("instruction") or "").strip()
     if not instruction:
-        raise HTTPException(status_code=400, detail="instruction is required")
+        raise HttpError(400, "instruction is required")
     runner = _core().MISSION_RUNNER
     rec = runner.get_mission(mission_id)
     if rec is None:
-        raise HTTPException(status_code=404, detail=f"Unknown mission '{mission_id}'")
+        raise HttpError(404, f"Unknown mission '{mission_id}'")
     steered = runner.steer(mission_id, instruction)
     return {"ok": True, "steered": steered, "mission": rec.to_dict()}
 
@@ -824,7 +824,7 @@ async def post_mission_cancel(mission_id: str) -> dict[str, Any]:
     runner = _core().MISSION_RUNNER
     rec = runner.get_mission(mission_id)
     if rec is None:
-        raise HTTPException(status_code=404, detail=f"Unknown mission '{mission_id}'")
+        raise HttpError(404, f"Unknown mission '{mission_id}'")
     cancelled = runner.cancel(mission_id)
     return {"ok": True, "cancelled": cancelled, "cancel_requested": cancelled, "mission": rec.to_dict()}
 
@@ -833,10 +833,10 @@ async def post_mission_cancel(mission_id: str) -> dict[str, Any]:
 async def post_mission_rollback(mission_id: str) -> dict[str, Any]:
     runner = _core().MISSION_RUNNER
     if runner.get_mission(mission_id) is None:
-        raise HTTPException(status_code=404, detail=f"Unknown mission '{mission_id}'")
+        raise HttpError(404, f"Unknown mission '{mission_id}'")
     res = await asyncio.to_thread(runner.rollback, mission_id)
     if not res.get("ok") and "still running" in str(res.get("error") or "").lower():
-        raise HTTPException(status_code=409, detail=res["error"])
+        raise HttpError(409, res["error"])
     return {"ok": bool(res.get("ok")), **res}
 
 
@@ -850,7 +850,7 @@ async def post_brain_test(body: dict[str, Any]) -> dict[str, Any]:
         client = await asyncio.to_thread(core.get_brain_client, None, body)
         res = await asyncio.to_thread(client.test_connection)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
     return res
 
 
@@ -867,7 +867,7 @@ async def get_mcp(inspect: str = "") -> dict[str, Any]:
     if inspect.strip():
         res = await asyncio.to_thread(mcp_mod.list_server_tools, inspect.strip(), home_dir=home)
         if "error" in res:
-            raise HTTPException(status_code=404, detail=res["error"])
+            raise HttpError(404, res["error"])
         return {"ok": True, **res}
     servers = await asyncio.to_thread(mcp_mod.load_mcp_servers, home_dir=home)
     items = [{"name": name, **cfg} for name, cfg in sorted(servers.items())]
@@ -895,7 +895,7 @@ async def post_mcp(body: dict[str, Any]) -> dict[str, Any]:
         auth=str(body.get("auth") or ""),
     )
     if "error" in res:
-        raise HTTPException(status_code=400, detail=res["error"])
+        raise HttpError(400, res["error"])
     return {"ok": True, **res}
 
 
@@ -907,7 +907,7 @@ async def post_mcp_enable(name: str, body: dict[str, Any] | None = None) -> dict
     enabled = bool(payload.get("enabled", True))
     res = await asyncio.to_thread(core._mcp().set_mcp_enabled, name, enabled, home_dir=core._home())
     if "error" in res:
-        raise HTTPException(status_code=404, detail=res["error"])
+        raise HttpError(404, res["error"])
     return {"ok": True, **res}
 
 
@@ -919,12 +919,12 @@ async def post_mcp_authorize(name: str) -> dict[str, Any]:
     cfg = servers.get(name) or {}
     url = str(cfg.get("url") or "").strip()
     if not url:
-        raise HTTPException(status_code=400, detail=f"'{name}' is not a remote MCP server.")
+        raise HttpError(400, f"'{name}' is not a remote MCP server.")
     import hark_mcp_oauth
 
     res = await asyncio.to_thread(hark_mcp_oauth.start_authorization, name, url, home_dir=core._home())
     if "error" in res:
-        raise HTTPException(status_code=400, detail=res["error"])
+        raise HttpError(400, res["error"])
     return {"ok": True, **res}
 
 
@@ -950,7 +950,7 @@ async def delete_mcp(name: str) -> dict[str, Any]:
     mcp_mod = core._mcp()
     res = await asyncio.to_thread(mcp_mod.remove_mcp_server, name, home_dir=core._home())
     if "error" in res:
-        raise HTTPException(status_code=404, detail=res["error"])
+        raise HttpError(404, res["error"])
     return {"ok": True, **res}
 
 
@@ -972,7 +972,7 @@ async def post_evolution_promote(fingerprint: str) -> dict[str, Any]:
     res = await asyncio.to_thread(evo.promote_incident_to_lesson, fingerprint)
     if not res.get("ok"):
         code = 404 if res.get("reason") == "incident_not_found" else 400
-        raise HTTPException(status_code=code, detail=res.get("reason") or "Promote failed")
+        raise HttpError(code, res.get("reason") or "Promote failed")
     return res
 
 
@@ -982,7 +982,7 @@ async def post_evolution_rollback(entry_id: str) -> dict[str, Any]:
     res = await asyncio.to_thread(evo.rollback_evolution, entry_id)
     if not res.get("ok"):
         code = 404 if "Unknown evolution entry" in str(res.get("error") or "") else 400
-        raise HTTPException(status_code=code, detail=res.get("error") or "Rollback failed")
+        raise HttpError(code, res.get("error") or "Rollback failed")
     return res
 
 
@@ -1225,7 +1225,7 @@ async def post_dictate_toggle(body: Optional[dict[str, Any]] = None) -> dict[str
     try:
         return await asyncio.to_thread(_toggle_dictate_sync, core, mode, auto_paste)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
 
 
 def _transcribe_dictate_sync(core: Any, body: dict[str, Any]) -> dict[str, Any]:
@@ -1267,9 +1267,9 @@ async def post_dictate_transcribe(body: dict[str, Any]) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(_transcribe_dictate_sync, _core(), body)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
+        raise HttpError(502, str(exc)) from None
 
 
 @router.get("/dictate/history")
@@ -1292,7 +1292,7 @@ async def post_dictate_dictionary(body: dict[str, Any]) -> dict[str, Any]:
     spoken = str(body.get("spoken") or "").strip()
     canonical = str(body.get("canonical") or "").strip()
     if not spoken or not canonical:
-        raise HTTPException(status_code=400, detail="spoken and canonical are required")
+        raise HttpError(400, "spoken and canonical are required")
     eng = _core().get_dictate_engine()
     data = await asyncio.to_thread(eng.dictionary.add_term, spoken, canonical)
     return {"ok": True, "dictionary": data}
@@ -1325,7 +1325,7 @@ async def delete_dictate_dictionary(spoken: str) -> dict[str, Any]:
     try:
         data = await asyncio.to_thread(_delete_dictate_term_sync, eng, spoken)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from None
+        raise HttpError(404, str(exc)) from None
     return {"ok": True, "removed": spoken, "dictionary": data}
 
 
@@ -1469,7 +1469,7 @@ async def post_hotkeys(body: dict[str, Any]) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(_post_hotkeys_sync, _core(), body)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
 
 
 def _extract_docx_bytes(raw: bytes) -> str:
@@ -1637,9 +1637,9 @@ async def post_orb_drop(body: dict[str, Any]) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(_orb_drop_sync, _core(), body)
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from None
+        raise HttpError(403, str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
 
 
 def _point_ask_sync(core: Any, body: dict[str, Any]) -> dict[str, Any]:
@@ -1773,7 +1773,7 @@ async def get_forge_item(item_id: str) -> dict[str, Any]:
 
     item = await asyncio.to_thread(FORGE_STORE.get_item, item_id)
     if item is None:
-        raise HTTPException(status_code=404, detail=f"Forge item '{item_id}' not found.")
+        raise HttpError(404, f"Forge item '{item_id}' not found.")
     snaps = await asyncio.to_thread(FORGE_STORE.list_snapshots, item_id)
     return {"item": item, "snapshots": snaps}
 
@@ -1818,9 +1818,9 @@ async def post_forge_rollback(request: Request, item_id: str, body: Optional[dic
             FORGE_STORE.rollback_item, item_id, version=int(ver) if ver is not None else None
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from None
+        raise HttpError(404, str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
 
 
 @router.delete("/forge/{item_id}")
@@ -1831,9 +1831,9 @@ async def delete_forge_item(request: Request, item_id: str) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(FORGE_STORE.delete_item, item_id)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from None
+        raise HttpError(404, str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise HttpError(400, str(exc)) from None
 
 
 @router.post("/forge/watch")

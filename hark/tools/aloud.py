@@ -172,6 +172,17 @@ def read_aloud(
             tts_res = core_resolver()._tts().SPEAKER.speak(chunks[start_idx], voice=local_tts_voice())
             if "error" in tts_res:
                 return tts_res
+            if tts_res.get("status") == "stopped":
+                # Synthesis was stopped mid-flight; nothing is playing.
+                return {
+                    "status": "stopped",
+                    "engine": tts_res.get("engine", ""),
+                    "title": title,
+                    "mode": mode,
+                    "chunk": start_idx + 1,
+                    "total_chunks": len(chunks),
+                    "has_more": start_idx + 1 < len(chunks),
+                }
             return {
                 "status": "speaking_local",
                 "engine": tts_res.get("engine", ""),
@@ -262,6 +273,16 @@ def read_aloud(
         tts_res = core_resolver()._tts().SPEAKER.speak(text, voice=local_tts_voice())
         if "error" in tts_res:
             return tts_res
+        if tts_res.get("status") == "stopped":
+            # Synthesis was stopped mid-flight; nothing is playing.
+            return {
+                "status": "stopped",
+                "engine": tts_res.get("engine", ""),
+                "title": title,
+                "chunk": idx + 1,
+                "total_chunks": total,
+                "has_more": idx + 1 < total,
+            }
         return {
             "status": "speaking_local",
             "engine": tts_res.get("engine", ""),

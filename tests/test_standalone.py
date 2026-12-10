@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from fastapi.testclient import TestClient
+
+import pytest
 
 
 def test_standalone_settings_and_key_pool_work_without_hermes(tmp_path, core, monkeypatch):
@@ -52,7 +53,7 @@ def test_standalone_never_tells_the_voice_to_delegate_to_hermes(tmp_path, core, 
     assert "3-tier autonomy" in inst
 
 
-def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch):
+def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch, serve_full_app):
     import importlib.util
 
     keys_file = tmp_path / "keys.json"
@@ -66,7 +67,7 @@ def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    client = TestClient(mod.create_app(), client=("127.0.0.1", 50030))
+    client = serve_full_app(mod)
     r_index = client.get("/")
     assert r_index.status_code == 200 and "HarkOS · Voice Secretary" in r_index.text
     assert "/app.css" in r_index.text and "/app.js" in r_index.text

@@ -10,7 +10,6 @@ import sys
 import threading
 import types
 
-from fastapi.testclient import TestClient
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,7 +24,7 @@ def _load_mod(name: str, rel: str):
     return mod
 
 
-def _standalone_client(tmp_path: Path, monkeypatch):
+def _standalone_client(tmp_path: Path, monkeypatch, serve_full_app):
     keys_file = tmp_path / "keys.json"
     keys_file.write_text(json.dumps({"keys": ["w3a-key-1"]}), encoding="utf-8")
     hark_home = tmp_path / "hark_home"
@@ -35,12 +34,11 @@ def _standalone_client(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("HARK_KEYS_PATH", str(keys_file))
     serve = _load_mod("hark_serve_w3a_test", "hark_serve.py")
     api = serve._load_plugin_api()
-    app = serve.create_app(api_mod=api)
     core = api._core()
     core.APPROVAL_QUEUE.clear()
     core.PROGRESS_BUS.clear()
     api.register_hotkey_hooks(rebind_fn=None, status_fn=None)
-    client = TestClient(app, client=("127.0.0.1", 50020))
+    client = serve_full_app(serve, api)
     import re
     index = client.get("/")
     token = re.search(r'<meta\s+name="hark-ui-token"\s+content="([^"]+)"', index.text)
@@ -130,8 +128,8 @@ def test_global_hotkey_listener_rebind_and_conflict_tracking(monkeypatch):
 
 # ── 2. New Settings Defaults, Identity, First-Class Mika Persona & Custom Personas ──────────────
 
-def test_wave3a_settings_defaults_identity_and_first_class_mika(tmp_path, monkeypatch):
-    client, core, _, _ = _standalone_client(tmp_path, monkeypatch)
+def test_wave3a_settings_defaults_identity_and_first_class_mika(tmp_path, monkeypatch, serve_full_app):
+    client, core, _, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     # Zero hardcoded personal user names in hark_core.py
     core_src = (ROOT / "hark_core.py").read_text(encoding="utf-8")
@@ -225,8 +223,8 @@ def test_wave3a_settings_defaults_identity_and_first_class_mika(tmp_path, monkey
 
 # ── 3. Export & Import Settings (Secret Stripping) ──────────────────────────────────────────────
 
-def test_export_and_import_settings_strip_secrets(tmp_path, monkeypatch):
-    client, core, _, _ = _standalone_client(tmp_path, monkeypatch)
+def test_export_and_import_settings_strip_secrets(tmp_path, monkeypatch, serve_full_app):
+    client, core, _, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     core.save_settings({
         "user_name": "Sam",
@@ -272,8 +270,8 @@ def test_export_and_import_settings_strip_secrets(tmp_path, monkeypatch):
 
 # ── 4. GET/POST /hotkeys with Live Rebind Hook ──────────────────────────────────────────────────
 
-def test_hotkeys_endpoints_live_rebind(tmp_path, monkeypatch):
-    client, _, api, serve = _standalone_client(tmp_path, monkeypatch)
+def test_hotkeys_endpoints_live_rebind(tmp_path, monkeypatch, serve_full_app):
+    client, _, api, serve = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     rebind_calls: list[tuple[bool, dict[str, str]]] = []
 
@@ -329,8 +327,8 @@ def test_hotkeys_endpoints_live_rebind(tmp_path, monkeypatch):
 
 # ── 5. POST /orb/drop (Secret Blocklist + Text File + Base64 Upload) ────────────────────────────
 
-def test_orb_drop_blocklist_and_summaries(tmp_path, monkeypatch):
-    client, core, _, _ = _standalone_client(tmp_path, monkeypatch)
+def test_orb_drop_blocklist_and_summaries(tmp_path, monkeypatch, serve_full_app):
+    client, core, _, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     proj = tmp_path / "proj"
     proj.mkdir()
@@ -388,8 +386,8 @@ def test_orb_drop_blocklist_and_summaries(tmp_path, monkeypatch):
 
 # ── 6. POST /orb/point_ask ──────────────────────────────────────────────────────────────────────
 
-def test_orb_point_ask_success_and_headless_fallback(tmp_path, monkeypatch):
-    client, core, _, _ = _standalone_client(tmp_path, monkeypatch)
+def test_orb_point_ask_success_and_headless_fallback(tmp_path, monkeypatch, serve_full_app):
+    client, core, _, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
     import hark.tools.vision as vision_mod
 
     s0 = core.PROGRESS_BUS.latest_seq
@@ -424,8 +422,8 @@ def test_orb_point_ask_success_and_headless_fallback(tmp_path, monkeypatch):
 
 # ── 7. GET /overlay & POST /orb/overlay/toggle (mocked + lazy) & --overlay CLI flag ─────────────
 
-def test_overlay_route_toggle_and_cli_flag(tmp_path, monkeypatch):
-    client, core, _, serve = _standalone_client(tmp_path, monkeypatch)
+def test_overlay_route_toggle_and_cli_flag(tmp_path, monkeypatch, serve_full_app):
+    client, core, _, serve = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     # CLI --overlay defaults to False (lazy zero-RAM when off)
     parsed_default = serve.build_arg_parser().parse_args([])
