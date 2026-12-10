@@ -311,11 +311,27 @@ def _load_story_source(source: str, project_root: Optional[Path], core_resolver=
             raise ValueError(f"No file at {source}, and that looks like a title rather than a path. "
                              "Find the file with grep_project first, then pass its path, or pass an http(s) URL.")
         raise ValueError(f"No file at {source}.")
+    suf = target.suffix.lower()
+    if suf == ".docx":
+        from hark.tools.files import _extract_docx_lines
+
+        try:
+            lines = _extract_docx_lines(target)
+        except Exception as exc:
+            raise ValueError(f"Could not read .docx file: {exc}") from exc
+        return target.name, "\n".join(lines)
+    if suf == ".pdf":
+        from hark.tools.files import _extract_pdf_lines
+
+        lines, err = _extract_pdf_lines(target)
+        if err or lines is None:
+            raise ValueError(err or "Could not extract PDF text.")
+        return target.name, "\n".join(lines)
     data = target.read_bytes()[:_READER_MAX_BYTES]
     if b"\x00" in data[:4096]:
         raise ValueError("That is a binary file, not readable text.")
     text = data.decode("utf-8", errors="replace")
-    if target.suffix.lower() in (".html", ".htm"):
+    if suf in (".html", ".htm"):
         title, clean = _strip_html(text)
         return title or target.name, clean
     return target.name, text
@@ -385,7 +401,7 @@ def _save_bookmark(source: str, title: str, index: int, total: int, chars: int, 
 def _list_readable_files(project_root: Optional[Path]) -> list[str]:
     if project_root is None or not project_root.is_dir():
         return []
-    exts = {".txt", ".md", ".html", ".htm"}
+    exts = {".txt", ".md", ".html", ".htm", ".pdf", ".docx"}
     skip = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(project_root, followlinks=False):
