@@ -49,8 +49,8 @@ def test_standalone_never_tells_the_voice_to_delegate_to_hermes(tmp_path, core, 
 
     inst = core.build_system_instruction(core.DEFAULT_SETTINGS, persona="hermes", context={})
     assert "ask_hermes" not in inst and "[Hermes update]" not in inst
-    assert "Tier 0 (auto-run immediately, no confirmation)" in inst
-    assert "3-tier autonomy" in inst
+    assert "binary approval gate" in inst
+    assert "Free (auto-run immediately" in inst
 
 
 def test_hark_serve_app_serves_console_engine_and_status(tmp_path, monkeypatch, serve_full_app):

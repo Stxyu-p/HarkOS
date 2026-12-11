@@ -154,14 +154,14 @@ def test_voice_dictionary_remove_missing_term_is_tool_error(home, core):
 
 
 def test_voice_dictionary_add_unapproved_parks_for_confirmation(home, core):
-    # Tier 2 must park, not mutate, when no approval context is supplied.
+    # Mutating must park, not mutate, when no approval context is supplied.
     out = core.run_server_tool(
         "dictate",
         {"action": "dictionary_add", "spoken": "ไพฑูรย์", "canonical": "Phaitoon"},
         {},
     )
     assert out.get("status") == "needs_approval"
-    assert out.get("tier") == 2
+    assert out.get("mutating") is True
     assert "ไพฑูรย์" not in core.get_dictate_engine().dictionary.load().get("phonetic_map", {})
 
 
@@ -181,18 +181,18 @@ def test_voice_dictate_invalid_input_is_tool_error_not_crash(home, core, args):
     assert out["error"]
 
 
-# ── tiers: reads free, mutations confirm-first ────────────────────────────────
+# ── mutating: reads free, mutations confirm-first ───────────────────────────────
 
-def test_dictate_tiers_reads_free_writes_confirm_first(home, core):
-    from hark_tools import _dictate_tier
+def test_dictate_mutating_reads_free_writes_confirm_first(home, core):
+    from hark_tools import _dictate_mutating
 
-    assert _dictate_tier({"action": "history"}, {}) == 0
-    assert _dictate_tier({"action": "history", "query": "x"}, {}) == 0
-    assert _dictate_tier({"action": "dictionary_list"}, {}) == 0
-    assert _dictate_tier(
-        {"action": "dictionary_add", "spoken": "a", "canonical": "b"}, {}) == 2
-    assert _dictate_tier({"action": "dictionary_remove", "spoken": "a"}, {}) == 2
-    assert _dictate_tier({"action": "explode"}, {}) == 0
+    assert _dictate_mutating({"action": "history"}, {}) is False
+    assert _dictate_mutating({"action": "history", "query": "x"}, {}) is False
+    assert _dictate_mutating({"action": "dictionary_list"}, {}) is False
+    assert _dictate_mutating(
+        {"action": "dictionary_add", "spoken": "a", "canonical": "b"}, {}) is True
+    assert _dictate_mutating({"action": "dictionary_remove", "spoken": "a"}, {}) is True
+    assert _dictate_mutating({"action": "explode"}, {}) is False
 
 
 # ── setting gate: the tool can be turned off like the others ─────────────────

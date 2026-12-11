@@ -50,12 +50,9 @@ const PERSONA_AXES = [
   { key: 'persona_playfulness', label: 'Playfulness', levels: ['serious', 'subtle', 'playful'] }
 ]
 
-const TIER_MATRIX = [
-  { tier: 'Tier 0', rule: 'Auto-run silently', ex: 'Time, window title, clipboard, read-only status' },
-  { tier: 'Tier 1', rule: 'Auto-run + progress', ex: 'Web search, file read, git status/diff, pytest' },
-  { tier: 'Tier 2', rule: 'Workspace confirmation', ex: 'Workspace file edits, benign scripts (Voice or UI)' },
-  { tier: 'Tier 3', rule: 'Elevated confirmation', ex: 'External writes, outside workspace edits' },
-  { tier: 'Tier 4', rule: 'Click-Only Hard Lock', ex: 'Destructive shell, git push/reset, self-evolution patches (Voice forbidden)' }
+const APPROVAL_MODE_CHOICES = [
+  { id: 'confirm', label: 'Confirm — park mutating work for approval' },
+  { id: 'yolo', label: 'YOLO — auto-run everything (destructive included)' }
 ]
 
 const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'OS'])
@@ -404,13 +401,14 @@ export function createSettingsView(ctx) {
   }
 
   function renderSafety(s) {
-    const rows = TIER_MATRIX.map(r =>
-      `<div class="tier-row"><span class="badge mono ${r.tier === 'Tier 4' ? 'badge--warn' : ''}">${esc(r.tier)}</span>` +
-      `<div class="tier-row__body"><strong>${esc(r.rule)}</strong><span>${esc(r.ex)}</span></div></div>`
+    const rows = APPROVAL_MODE_CHOICES.map(r =>
+      `<div class="tier-row"><span class="badge mono ${r.id === 'yolo' ? 'badge--warn' : ''}">${esc(r.id === 'yolo' ? 'YOLO' : 'Confirm')}</span>` +
+      `<div class="tier-row__body"><strong>${esc(r.label)}</strong><span>${esc(r.id === 'yolo' ? 'Mutating work runs without parking' : 'Mutating work parks until approved')}</span></div></div>`
     ).join('')
     return (
       `<h2 class="settings-section-title">Permissions &amp; Safety</h2>` +
       `<div class="setting-card">` +
+      selectRow('approval_mode', 'Approval Mode', 'Confirm parks mutating actions for approval; YOLO auto-runs everything.', s.approval_mode || 'confirm', APPROVAL_MODE_CHOICES) +
       selectRow('fs_access_mode', 'File Read Scope', 'Controls where files tool can list/read (Secret Blocklist always active).', s.fs_access_mode || 'user_home', [
         { id: 'project', label: 'Project Folder Only' },
         { id: 'workspace', label: 'Workspace Directory' },
@@ -426,7 +424,7 @@ export function createSettingsView(ctx) {
         { id: 'cursor', label: 'Around Cursor (800×600)' },
         { id: 'desktop', label: 'Full Primary Desktop' }
       ]) +
-      toggleRow('voice_approval', 'Voice Approval (Tiers 2–3 only)', 'Tier 4 ALWAYS requires explicit UI click regardless of this setting.', s.voice_approval !== false) +
+      toggleRow('voice_approval', 'Voice Approval', 'Answer parked approvals by voice instead of clicking.', s.voice_approval !== false) +
       `<div class="setting-row"><div class="setting-row__info"><span class="setting-row__label">Mission Max Steps</span><span class="setting-row__hint">Step ceiling for autonomous missions (5–40).</span></div>` +
       `<input type="number" class="field-input field-input--num mono" data-setting="mission_max_steps" min="5" max="40" value="${esc(Number(s.mission_max_steps) || 20)}" /></div>` +
       toggleRow('evolution_auto_capture', 'Evolution Auto-Capture', 'Automatically record recurring tool failures and learned lessons.', s.evolution_auto_capture !== false) +

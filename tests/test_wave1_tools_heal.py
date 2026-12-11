@@ -6,7 +6,7 @@ import hark_core
 from hark.tools.self_inspect import (
     resolve_fuzzy_workspace_path,
     run_self_inspect,
-    self_inspect_tier,
+    self_inspect_mutating,
 )
 
 
@@ -26,12 +26,12 @@ def test_live_catalog_consolidated_to_18_tools_and_35pct_smaller():
     assert total_chars <= int(15974 * 0.65), f"Schema chars {total_chars} exceeded 65% cap ({int(15974 * 0.65)})"
 
 
-def test_self_inspect_configure_tiers_and_secret_rejection():
-    assert self_inspect_tier({"action": "status"}, {}) == 0
-    assert self_inspect_tier({"action": "configure", "key": "turn_detection", "value": "snappy"}, {}) == 2
-    assert self_inspect_tier({"action": "configure", "key": "project_root", "value": "C:\\Work"}, {}) == 4
-    assert self_inspect_tier({"action": "configure", "key": "voice_approval", "value": True}, {}) == 4
-    assert self_inspect_tier({"action": "configure", "key": "browser_tools", "value": True}, {}) == 4
+def test_self_inspect_configure_mutating_and_secret_rejection():
+    assert self_inspect_mutating({"action": "status"}, {}) is False
+    assert self_inspect_mutating({"action": "configure", "key": "turn_detection", "value": "snappy"}, {}) is True
+    assert self_inspect_mutating({"action": "configure", "key": "project_root", "value": "C:\\Work"}, {}) is True
+    assert self_inspect_mutating({"action": "configure", "key": "voice_approval", "value": True}, {}) is True
+    assert self_inspect_mutating({"action": "configure", "key": "browser_tools", "value": True}, {}) is True
     # Review Focus #1: secret keys & fs_access_mode escalation unconditionally rejected
     for bad_key in ("api_key", "brain_api_key", "fs_access_mode"):
         res = run_self_inspect({"action": "configure", "key": bad_key, "value": "x"})

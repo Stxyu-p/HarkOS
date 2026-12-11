@@ -9,7 +9,7 @@ from hark.llm.router import SmartRouter
 from hark.tools.self_inspect import MAX_MANIFEST_CHARS, build_live_self_manifest
 
 
-def test_smart_router_preserves_tier3_tier4_and_fails_closed_on_error():
+def test_smart_router_mutating_clicks_fail_closed_on_error():
     called = {"n": 0}
 
     def fake_decision(text, questions):
@@ -17,27 +17,27 @@ def test_smart_router_preserves_tier3_tier4_and_fails_closed_on_error():
         return {"risk": {"value": "safe_read"}}
 
     router = SmartRouter(decision_fn=fake_decision)
-    # Tier 4 destructive & Tier 3 outbound NEVER downgrade even if LLM says safe_read
-    assert router.classify_browser_click("Delete account") == 4
-    assert router.classify_browser_click("Send message") == 3
+    # Destructive & outbound clicks are mutating and NEVER downgrade, even if LLM says safe_read
+    assert router.classify_browser_click("Delete account") is True
+    assert router.classify_browser_click("Send message") is True
     assert called["n"] == 0
 
-    # Empty or generic labels stay deterministic Tier 2 without calling LLM
-    assert router.classify_browser_click("") == 2
-    assert router.classify_browser_click("Control 0") == 2
+    # Empty or generic labels stay deterministic mutating without calling LLM
+    assert router.classify_browser_click("") is True
+    assert router.classify_browser_click("Control 0") is True
     assert called["n"] == 0
 
-    # Benign nav returns Tier 0 deterministically
-    assert router.classify_browser_click("Next chapter") == 0
+    # Benign nav is free deterministically
+    assert router.classify_browser_click("Next chapter") is False
     assert called["n"] == 0
 
-    # Ambiguous label consults decision_fn -> safe_read => 0
-    assert router.classify_browser_click("Release notes v2") == 0
+    # Ambiguous label consults decision_fn -> safe_read => free
+    assert router.classify_browser_click("Release notes v2") is False
     assert called["n"] == 1
 
-    # Broken/timeout decision_fn fails closed to Tier 2
+    # Broken/timeout decision_fn fails closed to mutating
     broken = SmartRouter(decision_fn=lambda *a: (_ for _ in ()).throw(TimeoutError("1.8s")))
-    assert broken.classify_browser_click("Release notes v2") == 2
+    assert broken.classify_browser_click("Release notes v2") is True
 
 
 def test_smart_router_widget_selection_respects_mode():

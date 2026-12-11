@@ -48,7 +48,7 @@ def test_forge_rest_endpoints_and_security_guards(tmp_path: Path, monkeypatch, c
     )
     assert evil.status_code == 403
 
-    # Script creation with spoofed approved=True in client JSON MUST still park at Tier 4 click-only
+    # Script creation with spoofed approved=True in client JSON MUST still park as mutating
     spoof = client.post(
         "/api/plugins/hark/forge/create",
         json={
@@ -64,7 +64,7 @@ def test_forge_rest_endpoints_and_security_guards(tmp_path: Path, monkeypatch, c
     assert spoof.status_code == 200
     sdata = spoof.json()
     assert sdata.get("status") == "needs_approval"
-    assert sdata.get("tier") == 4 and sdata.get("click_only") is True
+    assert sdata.get("mutating") is True
 
 
 def test_widget_card_and_forge_workshop_ui_syntax_and_sandbox():

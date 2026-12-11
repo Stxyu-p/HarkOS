@@ -17,7 +17,6 @@ def _resolve_core(core_resolver: Optional[Callable[[], Any]]) -> Any:
 
 
 def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """A write is done when the text on disk hashes to what the writer said it wrote."""
     if result.get("status") != "applied" or not result.get("digest"):
         return None
     try:
@@ -28,18 +27,12 @@ def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[st
     return {"ok": actual == result["digest"], "digest_matches": actual == result["digest"]}
 
 
-def _files_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
-    """Reads are automatic; writes park with a diff preview; undo is click-only."""
+def _files_mutating(args: dict[str, Any], _context: dict[str, Any]) -> bool:
     action = str(args.get("action") or "list").strip().lower()
-    if action in {"list", "find", "read", "grep", "write", "edit"}:
-        return 0
-    if action == "undo":
-        return 4
-    return 4
+    return action not in {"list", "find", "read", "grep"}
 
 
 def _heal_into_project(raw_path: str, ctx: dict[str, Any]) -> tuple[str, list[str]]:
-    """A project-relative path that misses at the root is tried inside each project folder."""
     root = str(ctx.get("project_root") or "").strip()
     if not root or Path(raw_path).is_absolute():
         return "", []
@@ -185,11 +178,10 @@ def v3_files(
     return res
 
 
-def _shell_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    """A shell command is as risky as what it does; the pipeline parks it above Tier 1."""
+def _shell_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
     from hark.core.policy import classify_shell_command
 
-    return int(classify_shell_command(str(args.get("command") or ""))["tier"])
+    return bool(classify_shell_command(str(args.get("command") or ""))["mutating"])
 
 
 def v3_shell(
@@ -199,7 +191,7 @@ def v3_shell(
     core_resolver: Optional[Callable[[], Any]] = None,
     emit_progress_fn: Optional[Callable[..., None]] = None,
 ) -> dict[str, Any]:
-    """Canonical v3 Windows shell runner backed by hark.tools.shell.win_run (Tier 0/1/2/4)."""
+    """Canonical Windows shell runner backed by hark.tools.shell.win_run."""
     from hark.tools import shell as shell_mod
 
     core = _resolve_core(core_resolver)
@@ -209,7 +201,7 @@ def v3_shell(
         pr = core._project_root()
         if pr is not None:
             ctx["project_root"] = str(pr)
-    ctx.setdefault("enforce_tier", False)
+    ctx.setdefault("enforce_approval_gate", False)
 
     cmd = str(args.get("command") or "").strip()
     cwd = str(args.get("cwd") or "").strip() or None
@@ -238,8 +230,7 @@ def v3_shell(
     return res
 
 
-def _act_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    """Tier an action by what it can do: blind click and ctrl+enter count."""
+def _act_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
     action = str(args.get("action") or "").strip().lower()
     label = str(args.get("name") or args.get("target") or "").strip()
     from hark.core import policy as policy_mod
@@ -247,17 +238,17 @@ def _act_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
     if action in ("click", "double_click", "right_click"):
         has_point = isinstance(args.get("x"), (int, float)) and isinstance(args.get("y"), (int, float))
         if not label and has_point:
-            return 2
-        return int(policy_mod.classify_desktop_action(action, label)["tier"])
+            return True
+        return bool(policy_mod.classify_desktop_action(action, label)["mutating"])
     if action == "hotkey":
         keys = str(args.get("keys") or args.get("target") or "").lower()
-        if policy_mod.classify_desktop_action("hotkey", keys)["risky"] or any(
+        if policy_mod.classify_desktop_action("hotkey", keys)["mutating"] or any(
                 k in keys for k in ("enter", "return", "f4", "delete")):
-            return 3
-        return 1
+            return True
+        return False
     if action == "drag":
-        return 2
-    return 1
+        return True
+    return False
 
 
 def v3_act(

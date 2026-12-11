@@ -1,4 +1,4 @@
-"""Native Windows CLI Runner (win_run) with deterministic Tier classification."""
+"""Native Windows CLI Runner (win_run): read-only vs mutating classification."""
 
 from __future__ import annotations
 
@@ -14,8 +14,7 @@ DEFAULT_TIMEOUT_S = 25.0
 MAX_TIMEOUT_S = 120.0
 DEFAULT_MAX_OUTPUT = 12_000
 
-# Destructive / privilege / package / registry / remote-mutation patterns -> Tier 4 Click-Only!
-_TIER4_PATTERNS = (
+_MUTATING_PATTERNS = (
     re.compile(r"(?:^|[;&|\s])(rm|del|erase|rmdir|rd)\s+", re.IGNORECASE),
     re.compile(r"(?:^|[;&|\s])(remove-item|clear-content|format-volume|diskpart)\b", re.IGNORECASE),
     re.compile(r"\bgit\s+(push|reset\s+--hard|clean\s+-[a-z]*f|branch\s+-D|rebase\b|force)\b", re.IGNORECASE),
@@ -27,19 +26,16 @@ _TIER4_PATTERNS = (
     re.compile(r"\bpowershell(?:\.exe)?\s+.*-(enc|encodedcommand)\b", re.IGNORECASE),
 )
 
-# Output redirection or shell-level mutation operators prevent Tier 0/1 classification.
 _WRITE_OPS_RE = re.compile(r"(?:>>?|\b(?:out-file|set-content|add-content|new-item|move-item|copy-item|rename-item)\b)", re.IGNORECASE)
 _CHAIN_RE = re.compile(r"[;&|]")
 
-# Tier 0 pure read-only inspection commands
-_TIER0_PATTERNS = (
+_READ_PATTERNS = (
     re.compile(r"^\s*git\s+(status|diff|log|show|rev-parse|branch(\s+(-a|--all|-v|--list|--show-current))?)\b", re.IGNORECASE),
     re.compile(r"^\s*(get-childitem|gci|dir|ls|tasklist|where(\.exe)?|whoami|hostname|pwd|get-location|get-process)\b", re.IGNORECASE),
     re.compile(r"^\s*(python|python3|py|node|git|pytest)\s+(--version|-v|-V)\s*$", re.IGNORECASE),
 )
 
-# Tier 1 safe local verification / test / check commands
-_TIER1_PATTERNS = (
+_SAFE_PATTERNS = (
     re.compile(r"^\s*(pytest|python\s+-m\s+pytest|py\s+-m\s+pytest)\b", re.IGNORECASE),
     re.compile(r"^\s*python\s+scripts[\\/]build\.py\s+--check\b", re.IGNORECASE),
     re.compile(r"^\s*node\s+--check\b", re.IGNORECASE),
@@ -52,39 +48,30 @@ _SECRET_CMD_RE = re.compile(
 )
 
 
-def classify_shell_tier(cmd: str) -> int:
-    """Deterministic Tier 0..4 classification for shell commands.
-
-    Tier 4 (Click-Only) always wins over lower tiers if any destructive pattern appears.
-    """
+def classify_shell(cmd: str) -> dict[str, Any]:
+    """Return {mutating, reason}. Destructive patterns and core policy are respected first."""
     text = str(cmd or "").strip()
     if not text:
-        return 2
-
-    # Hard Tier 4 check ALWAYS runs first (never downgraded by external policy).
-    for rx in _TIER4_PATTERNS:
+        return {"mutating": True, "reason": "Empty command (fail-closed mutating)."}
+    for rx in _MUTATING_PATTERNS:
         if rx.search(text):
-            return 4
-
-    # Delegate to hark.core.policy if available, taking max with our Tier 4 floor.
+            return {"mutating": True, "reason": "Mutating: destructive or privileged command"}
     try:
-        from hark.core import policy as _policy  # type: ignore[import-not-found]
-        fn = getattr(_policy, "classify_shell_tier", None)
-        if callable(fn):
-            return max(0, min(4, int(fn(text))))
+        from hark.core.policy import classify_shell_command
+        verdict = classify_shell_command(text)
+        if verdict.get("mutating"):
+            return {"mutating": True, "reason": str(verdict.get("reason") or "Mutating command")}
     except Exception:
         pass
-
     if _WRITE_OPS_RE.search(text) or _CHAIN_RE.search(text):
-        return 2
-
-    for rx in _TIER0_PATTERNS:
+        return {"mutating": True, "reason": "Mutating: write or chained command"}
+    for rx in _READ_PATTERNS:
         if rx.search(text):
-            return 0
-    for rx in _TIER1_PATTERNS:
+            return {"mutating": False, "reason": "Read-only inspection command"}
+    for rx in _SAFE_PATTERNS:
         if rx.search(text):
-            return 1
-    return 2
+            return {"mutating": False, "reason": "Safe check/test command"}
+    return {"mutating": True, "reason": "Mutating: non-read workspace command"}
 
 
 def _clamp_timeout(timeout: Any) -> float:
@@ -96,7 +83,6 @@ def _clamp_timeout(timeout: Any) -> float:
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
-    """A timeout must stop the whole tree: a child holding the pipe keeps the call open."""
     if proc.poll() is not None:
         return
     if os.name == "nt":
@@ -161,14 +147,15 @@ def win_run(
     if _SECRET_CMD_RE.search(cmd):
         return {"error": "Command blocked by hard secret guard.", "ok": False, "code": "secret_blocked"}
 
-    tier = classify_shell_tier(cmd)
+    verdict = classify_shell(cmd)
+    mutating = bool(verdict.get("mutating"))
     c = ctx or {}
-    if c.get("enforce_tier") and tier >= 2 and not c.get("approved"):
+    if c.get("enforce_approval_gate") and mutating and not c.get("approved"):
         return {
             "status": "needs_approval",
             "ok": False,
-            "tier": tier,
-            "click_only": tier >= 4,
+            "mutating": True,
+            "reason": str(verdict.get("reason") or ""),
             "command": cmd,
         }
 
@@ -185,7 +172,7 @@ def win_run(
             "ok": False,
             "error": f"Working folder does not exist: {run_cwd}."
                      + (f" Run it in the project folder instead: {root}." if root else " Pass cwd as an existing folder."),
-            "tier": tier,
+            "mutating": mutating,
             "command": cmd,
         }
 
@@ -205,7 +192,7 @@ def win_run(
     try:
         proc = subprocess.Popen(argv, **popen_kw)
     except OSError as exc:
-        return {"ok": False, "error": f"Could not execute command: {exc}", "tier": tier, "command": cmd}
+        return {"ok": False, "error": f"Could not execute command: {exc}", "mutating": mutating, "command": cmd}
 
     try:
         out_raw, err_raw = proc.communicate(timeout=timeout_s)
@@ -223,7 +210,7 @@ def win_run(
             "returncode": -1,
             "stdout": (out_raw or "")[:cap],
             "stderr": (err_raw or "")[:cap],
-            "tier": tier,
+            "mutating": mutating,
             "duration_ms": elapsed_ms,
             "truncated": len(out_raw or "") > cap or len(err_raw or "") > cap,
             "command": cmd,
@@ -239,7 +226,7 @@ def win_run(
         "stdout": stdout,
         "stderr": stderr,
         "output": stdout if stdout else stderr,
-        "tier": tier,
+        "mutating": mutating,
         "duration_ms": elapsed_ms,
         "truncated": trunc_out or trunc_err,
         "command": cmd,
@@ -247,8 +234,6 @@ def win_run(
     }
     if proc.returncode != 0:
         # Callers/incidents read `error` first; without it a failed command
-        # collapses to the opaque "tool returned ok=False" and the actual
-        # stderr/message is lost from Evolution history.
         detail = (stderr or stdout or "").strip().splitlines()
         tail = detail[-1].strip() if detail else ""
         result["error"] = (

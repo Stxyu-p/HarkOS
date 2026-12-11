@@ -1,8 +1,8 @@
 """Unlocked Multi-Root File Toolkit for hark v3.
 
 Configurable ``fs_access_mode``: ``"project"`` | ``"workspace"`` | ``"user_home"``
-(default ``"user_home"`` for READ, ``"workspace"``/``project_root`` for Tier-2 WRITE;
-writes outside workspace escalate to Tier 3/4). Hard Secret Blocklist is ALWAYS enforced.
+(default ``"user_home"`` for READ, ``"workspace"``/``project_root`` for WRITE).
+Hard Secret Blocklist is ALWAYS enforced.
 """
 
 from __future__ import annotations
@@ -52,15 +52,10 @@ def _allowed_roots(ctx: Optional[dict[str, Any]], *, for_write: bool = False) ->
     cand = (proj,) if mode == "project" else ((ws, proj) if mode == "workspace" else (home, ws, proj))
     return list(dict.fromkeys(r for r in cand if r is not None)) or [Path.cwd().resolve()]
 
-def classify_write_tier(raw_path: str, ctx: Optional[dict[str, Any]] = None) -> int:
-    """Tier 2 inside workspace/project, Tier 3 inside user_home, Tier 4 outside."""
-    proj, ws, home = _ctx_roots(ctx)
-    base = proj or ws or Path.cwd().resolve()
-    p = Path(raw_path).expanduser()
-    resolved = (p if p.is_absolute() else base / p).resolve()
-    if (proj and _within(resolved, proj)) or (ws and _within(resolved, ws)):
-        return 2
-    return 3 if _within(resolved, home) else 4
+def write_is_mutating(raw_path: str, ctx: Optional[dict[str, Any]] = None) -> bool:
+    """Writes are mutating; the scope check in resolve_scoped_path still gates the path."""
+    return True
+
 
 def resolve_scoped_path(raw_path: str, ctx: Optional[dict[str, Any]] = None, *, for_write: bool = False) -> Path:
     """Resolve relative or absolute path inside allowed scope; always block secrets."""
@@ -83,12 +78,6 @@ def _clamp(val: Any, default: int, lo: int, hi: int) -> int:
 
 
 def _near_misses(target: Path, ctx: Optional[dict[str, Any]], limit: int = 5) -> list[str]:
-    """Existing files whose names are close to a missing target.
-
-    Walks up from the target looking for directories that actually exist,
-    then ranks their entries by filename similarity.  Secret files are
-    never offered as suggestions.
-    """
     wanted = target.name.lower()
     for parent in (target, *target.parents):
         if not parent.is_dir():
@@ -124,7 +113,7 @@ def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
 
     max_depth, entries, cap = _clamp(depth, 2, 1, 6), [], 300
     start = max(0, int(offset or 0))
-    want = cap + start  # one page past the offset, so `next_offset` can point at the rest
+    want = cap + start                                                                    
 
     def _walk(cur: Path, level: int) -> None:
         if level > max_depth or len(entries) >= want:
@@ -157,7 +146,6 @@ def fs_list(path: str = "", depth: int = 2, include_hidden: bool = False,
 
 
 _TOKEN_SPLIT_RE = re.compile(r"[\s_\-./\\]+")
-# hark's own edit backups would otherwise drown a search for the real file.
 _BACKUP_RE = re.compile(r"\.(?:bak|redo)-\d+")
 
 
@@ -170,7 +158,6 @@ def _norm(text: str) -> str:
 
 
 def _content_hits(base: Path, needle: str, candidates: list[Path], limit: int) -> list[dict[str, Any]]:
-    """Last resort: the name did not match, so look inside the small text files we passed."""
     hits: list[dict[str, Any]] = []
     budget = 8_000_000
     for fp in candidates:
@@ -241,7 +228,7 @@ def fs_find(pattern: str, root: str = "", limit: int = 40,
                 if low == pat_low:
                     score = 5
                 elif Path(fn).stem.lower() == pat_low:
-                    score = 6  # README.md answers "readme" before readme-old.txt does
+                    score = 6                                                         
                 elif low.startswith(pat_low):
                     score = 4
                 elif pat_low in low:
@@ -282,11 +269,11 @@ def _extract_docx_lines(path: Path) -> list[str]:
 
 def _extract_pdf_lines(path: Path) -> tuple[Optional[list[str]], Optional[str]]:
     try:
-        import pypdf  # type: ignore[import-not-found]
+        import pypdf                                  
         return "\n".join((p.extract_text() or "") for p in pypdf.PdfReader(str(path)).pages).splitlines(), None
     except ImportError:
         try:
-            import fitz  # type: ignore[import-not-found]
+            import fitz                                  
             with fitz.open(str(path)) as doc:
                 return "\n".join(p.get_text() for p in doc).splitlines(), None
         except ImportError:
@@ -428,9 +415,8 @@ def fs_write(path: str, mode: str = "edit", old: str = "", new: str = "",
     diff_text = "".join(difflib.unified_diff(
         original.splitlines(keepends=True), updated.splitlines(keepends=True),
         fromfile=f"a/{target.name}", tofile=f"b/{target.name}"))[:4000]
-    tier = classify_write_tier(str(target), c)
     if not c.get("approved"):
-        return {"status": "needs_approval", "tier": tier, "click_only": tier >= 4,
+        return {"status": "needs_approval", "mutating": True,
                 "path": str(target), "mode": op, "digest": digest, "diff": diff_text}
     if c.get("expected_digest") is not None and c["expected_digest"] != digest:
         return {"error": "File changed since preview (TOCTOU digest mismatch). Re-read and retry."}

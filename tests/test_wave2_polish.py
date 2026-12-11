@@ -34,7 +34,7 @@ def test_p2_retry_forwards_actual_decision_source():
             name="demo_t2",
             description="d",
             label="Demo",
-            tier=2,
+            mutating=True,
             handler=lambda args, ctx: (seen_sources.append(ctx.get("approval_source")), {"ok": True})[1],
         )
     )
@@ -111,10 +111,10 @@ def test_p6_derive_scope_key_and_empty_scope_forbids_scope_grant(monkeypatch):
     monkeypatch.setattr("hark.tools.browser.SESSION.current_url", lambda: "", raising=False)
     assert derive_scope_key("browser", {"action": "click", "ref": 2}) == ""
 
-    # Empty scope_key MUST forbid scope_grant instead of falling back to "browser:tier2"
+    # Empty scope_key MUST forbid scope_grant instead of falling back to a blanket scope
     q = ApprovalQueue()
     scopes = ApprovalScopeStore()
-    item = q.propose("browser", "Click", tier=2, payload={"tool": "browser", "args": {"action": "click"}, "scope_key": ""})
+    item = q.propose("browser", "Click", payload={"tool": "browser", "args": {"action": "click"}, "scope_key": ""})
     monkeypatch.setattr(hark_core, "APPROVAL_QUEUE", q)
     monkeypatch.setattr(hark_core, "APPROVAL_SCOPES", scopes)
     with pytest.raises(PermissionError):
@@ -137,7 +137,7 @@ def test_p7_css_and_dead_approval_cleanup():
 
 
 def test_p8_browser_media_action_auto_heals_and_self_inspect_hints():
-    assert hark_tools._browser_tier({"action": "media_action", "media_action": "search_in_tab"}, {}) == 1
+    assert hark_tools._browser_mutating({"action": "media_action", "media_action": "search_in_tab"}, {}) is False
     spec = hark_tools.REGISTRY.get("self_inspect")
     assert spec is not None
     assert "turn_detection" in spec.routing_hint or "turn_detection" in spec.properties["key"]["description"]

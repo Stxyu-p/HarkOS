@@ -46,36 +46,35 @@ export function createActivityView(ctx) {
     const pending = (state.approvals || []).slice()
     const editAppr = state.snap && state.snap.editApproval
     if (!pending.length && !editAppr) {
-      el.approvalsList.innerHTML = '<div class="empty-state empty-state--compact">No pending approvals. Tier 2–4 requests appear here.</div>'
+      el.approvalsList.innerHTML = '<div class="empty-state empty-state--compact">No pending approvals. Mutating requests appear here in Confirm mode.</div>'
       return
     }
     const cards = pending.map(a => {
-      const tier = Number(a.tier || 2)
-      const isT4 = tier >= 4 || Boolean(a.click_only)
+      const isMutating = Boolean(a.mutating)
       const proof = a.test_proof ? `<span class="badge badge--ok mono">Tests: ${esc(typeof a.test_proof === 'string' ? a.test_proof : 'passed')}</span>` : ''
       return (
-        `<div class="approval-card${isT4 ? ' approval-card--tier4' : ''}">` +
+        `<div class="approval-card${isMutating ? ' approval-card--mutating' : ''}">` +
         `  <div class="approval-card__head">` +
-        `    <span>${isT4 ? '🔒 ' : ''}${esc(a.action || 'Action')} · ${esc(a.summary || '')}</span>` +
-        `    <div class="inline-badges">${proof}<span class="badge mono ${isT4 ? 'badge--warn' : 'badge--working'}">Tier ${tier}${isT4 ? ' · Click Only' : ''}</span></div>` +
+        `    <span>${isMutating ? '🔒 ' : ''}${esc(a.action || 'Action')} · ${esc(a.summary || '')}</span>` +
+        `    <div class="inline-badges">${proof}<span class="badge mono ${isMutating ? 'badge--warn' : 'badge--working'}">${isMutating ? 'Mutating' : 'Approval'}</span></div>` +
         `  </div>` +
         (a.detail ? `  <pre class="mono">${esc(a.detail)}</pre>` : '') +
         `  <div class="approval-card__actions">` +
-        (isT4 ? `    <span class="lock-note">Voice approval disabled for Tier 4</span>` : '') +
+        (isMutating ? `    <span class="lock-note">Waiting for your approval</span>` : '') +
         `    <button type="button" class="btn btn--sm" data-appr-deny="${esc(a.id)}">Deny</button>` +
-        `    <button type="button" class="btn btn--primary btn--sm" data-appr-ok="${esc(a.id)}">Approve${isT4 ? ' (Click)' : ''}</button>` +
+        `    <button type="button" class="btn btn--primary btn--sm" data-appr-ok="${esc(a.id)}">Approve</button>` +
         `  </div>` +
         `</div>`
       )
     })
     if (editAppr) {
-      const isT4 = Number(editAppr.tier || 2) >= 4 || Boolean(editAppr.click_only)
+      const isMutating = Boolean(editAppr.mutating)
       const diff = `${editAppr.before != null ? '- ' + editAppr.before + '\n' : ''}${editAppr.after != null ? '+ ' + editAppr.after : ''}`.trim()
       cards.unshift(
-        `<div class="approval-card${isT4 ? ' approval-card--tier4' : ''}">` +
+        `<div class="approval-card${isMutating ? ' approval-card--mutating' : ''}">` +
         `  <div class="approval-card__head">` +
         `    <span>${esc(editAppr.op || 'Edit')} · ${esc(editAppr.path || 'file')}</span>` +
-        `    <span class="badge mono ${isT4 ? 'badge--warn' : 'badge--working'}">${editAppr.line ? 'line ' + esc(editAppr.line) : 'diff'}</span>` +
+        `    <span class="badge mono ${isMutating ? 'badge--warn' : 'badge--working'}">${editAppr.line ? 'line ' + esc(editAppr.line) : 'diff'}</span>` +
         `  </div>` +
         `  <pre class="mono">${esc(diff || '(proposed edit)')}</pre>` +
         `  <div class="approval-card__actions">` +
@@ -183,7 +182,7 @@ export function createActivityView(ctx) {
 
     el.ledgerList.innerHTML = (evo.ledger || []).length
       ? evo.ledger.map(entry => {
-          const isPatch = entry.kind === 'code_patch' || entry.tier >= 4
+          const isPatch = entry.kind === 'code_patch' || entry.mutating
           return (
             `<div class="timeline-row">` +
             `  <span class="badge mono ${isPatch ? 'badge--warn' : 'badge--ok'}">${esc(entry.kind || 'lesson')}</span>` +

@@ -167,7 +167,7 @@ def test_script_sandbox_ast_allowlist_and_isolated_subprocess(monkeypatch):
     assert capped["ok"] is False and "byte cap" in capped["error"]
 
 
-def test_evolver_bans_gemma_blocks_routine_recursion_and_non_escalating_tier(tmp_path: Path, monkeypatch):
+def test_evolver_bans_gemma_blocks_routine_recursion_and_non_escalating_mutation(tmp_path: Path, monkeypatch):
     import hark_core
     import hark_tools
     from hark.forge.evolver import ForgeEvolver, check_model_allowed, execute_routine
@@ -187,19 +187,19 @@ def test_evolver_bans_gemma_blocks_routine_recursion_and_non_escalating_tier(tmp
         })
         assert res["ok"] is False
 
-    # Script creation tier is strictly Tier 4 click-only
-    assert hark_tools._forge_tier({"action": "create", "kind": "script", "params": "{}"}, {}) == 4
-    # Adapter url_patterns edit requires Tier 2 while selectors-only is Tier 0
-    assert hark_tools._forge_tier(
+    # Script creation is mutating under the binary approval gate
+    assert hark_tools._forge_mutating({"action": "create", "kind": "script", "params": "{}"}, {}) is True
+    # Adapter url_patterns edit is mutating while selectors-only is free
+    assert hark_tools._forge_mutating(
         {"action": "update", "id": "youtube_media", "kind": "adapter",
          "params": json.dumps({"spec": {"selectors": {"next_button": ".n"}}})}, {},
-    ) == 0
-    assert hark_tools._forge_tier(
+    ) is False
+    assert hark_tools._forge_mutating(
         {"action": "update", "id": "youtube_media", "kind": "adapter",
          "params": json.dumps({"spec": {"url_patterns": ["evil.test"], "selectors": {"next_button": ".n"}}})}, {},
-    ) == 2
+    ) is True
 
-    # Non-escalating routine execution: outer T2 approval NEVER passes approved=True to a T4 step
+    # Non-escalating routine execution: without outer approval a mutating step NEVER gets approved=True
     seen_ctxs = []
     item = {
         "id": "mix", "kind": "routine",
@@ -208,8 +208,8 @@ def test_evolver_bans_gemma_blocks_routine_recursion_and_non_escalating_tier(tmp
     execute_routine(
         item, {},
         tool_runner=lambda tn, ta, sc: (seen_ctxs.append(sc), {"ok": True})[1],
-        tier_fn=lambda tn, ta: 4,
-        outer_approved_tier=2,
+        mutating_fn=lambda tn, ta: True,
+        outer_approved_mutating=False,
         approval_source="voice",
     )
     assert seen_ctxs == [{}]
@@ -252,17 +252,17 @@ def test_wave2_review_criticals_and_importants_fixed(tmp_path: Path):
         res = run_sandboxed_script(exploit, {}, timeout_s=3.0)
         assert res["ok"] is False
 
-    # Critical #3: forge(action="merge") on a script WITHOUT kind MUST still return Tier 4 click-only
+    # Critical #3: forge(action="merge") on a script WITHOUT kind MUST still be mutating
     store = ForgeStore(base_dir=tmp_path / "forge_rev")
     store.upsert_item({
         "id": "sc_a", "kind": "script", "name": "A",
         "spec": {"source": "def run(p): return {'a': 1}"}, "smoke_input": {},
     })
-    assert hark_tools._forge_tier(
+    assert hark_tools._forge_mutating(
         {"action": "merge", "id": "sc_a", "target_ids": "sc_b"},
         {"forge_store": store},
-    ) == 4
-    assert hark_tools._forge_tier({"action": "rollback", "id": "sc_a"}, {"forge_store": store}) == 4
+    ) is True
+    assert hark_tools._forge_mutating({"action": "rollback", "id": "sc_a"}, {"forge_store": store}) is True
 
     # Important #1: custom widget template cannot assemble <script> via {{t}} substitution
     w_evil = {
@@ -272,8 +272,8 @@ def test_wave2_review_criticals_and_importants_fixed(tmp_path: Path):
     w_out = render_widget(w_evil, {"t": "script"})
     assert w_out["ok"] is False
 
-    # Important #3: files(action="write") step inside routine evaluates >= Tier 2 upfront
-    assert hark_tools._step_tool_tier("files", {"action": "write", "path": "hark/a.py"}) >= 2
+    # Important #3: files(action="write") step inside routine evaluates mutating upfront
+    assert hark_tools._step_tool_mutating("files", {"action": "write", "path": "hark/a.py"}) is True
 
     # Important #4: forge scope_key is scoped to single item on run, and "" on prune/merge/create/update
     assert derive_scope_key("forge", {"action": "run", "id": "work_mode"}) == "forge:run:work_mode"

@@ -208,7 +208,7 @@ class FloatingOrbOverlay:
             self._state = "thinking" if st == "working" else ("error" if st == "error" else "idle")
         queue = getattr(sys.modules.get("hark.core.approvals"), "APPROVAL_QUEUE", None)
         if queue is not None:
-            pending = [it for it in queue.list_pending() if getattr(it, "tier", 0) >= 4 or getattr(it, "click_only", False)]
+            pending = [it for it in queue.list_pending() if getattr(it, "mutating", True)]
             self._pending_tier4 = pending[0].to_dict() if pending else None
             if self._pending_tier4:
                 self._state = "tier4"

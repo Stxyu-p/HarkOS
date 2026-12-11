@@ -98,27 +98,27 @@ def _mint_ui_proof(client, ui_headers: dict[str, str], approval_id: str) -> str:
     return proof
 
 
-def test_forged_ui_click_rejected_for_tier4_and_scope_grant_on_queue():
+def test_forged_proof_rejected_and_scope_grant_needs_receipt_on_queue():
     q = ApprovalQueue()
     scopes = ApprovalScopeStore()
-    t4 = q.propose("shell", "Dangerous command", tier=4, payload={"command": "rm -rf /tmp/x"})
+    t4 = q.propose("shell", "Dangerous command", payload={"command": "rm -rf /tmp/x"})
 
-    # Forged source="ui_click" without server-issued proof MUST fail
+    # Forged proof MUST fail and leave the item pending
     with pytest.raises(PermissionError):
-        q.answer(t4.id, True, source="ui_click")
+        q.answer(t4.id, True, source="ui_click", proof="forged-proof", session_id="sess")
     assert q.get(t4.id).status == "pending"
 
     # ApprovalScopeStore.grant without server-verified receipt MUST fail
     with pytest.raises(PermissionError):
-        scopes.grant("files:write:hark", tier=2, source="ui_click")
-    assert scopes.is_allowed("files:write:hark", tier=2) is False
+        scopes.grant("files:write:hark", source="ui_click")
+    assert scopes.is_allowed("files:write:hark") is False
 
 
 def test_approval_proof_rejects_replay_expired_cross_action_and_cross_session():
     now = [1000.0]
     q = ApprovalQueue(clock=lambda: now[0])
-    t4 = q.propose("shell", "Run push", tier=4, payload={"command": "git push"}, ttl=180.0)
-    t2 = q.propose("files", "Write doc", tier=2, payload={"path": "a.md"}, ttl=180.0)
+    t4 = q.propose("shell", "Run push", payload={"command": "git push"}, ttl=180.0)
+    t2 = q.propose("files", "Write doc", payload={"path": "a.md"}, ttl=180.0)
 
     p_t4 = q.issue_proof(t4.id, session_id="sess_a", ttl=30.0)["proof"]
     p_t2 = q.issue_proof(t2.id, session_id="sess_a", ttl=30.0)["proof"]
@@ -154,12 +154,12 @@ def test_approval_proof_rejects_replay_expired_cross_action_and_cross_session():
     assert resolved.approval_receipt is not None
 
     # Replay rejected even on another pending item or direct verification
-    t4_next = q.propose("shell", "Run push 2", tier=4, payload={"command": "git push"})
+    t4_next = q.propose("shell", "Run push 2", payload={"command": "git push"})
     with pytest.raises(PermissionError, match="already been used|replay"):
         q.answer(t4_next.id, True, source="ui_click", proof=p_ok, session_id="sess_a")
 
     # A proof issued for a rejection cannot be flipped into an approval.
-    t4_decision = q.propose("shell", "Delete data", tier=4, payload={"command": "delete"})
+    t4_decision = q.propose("shell", "Delete data", payload={"command": "delete"})
     p_reject = q.issue_proof(t4_decision.id, session_id="sess_a", approve=False)["proof"]
     with pytest.raises(PermissionError, match="payload"):
         q.answer(t4_decision.id, True, source="ui_click", proof=p_reject, session_id="sess_a")
@@ -168,11 +168,11 @@ def test_approval_proof_rejects_replay_expired_cross_action_and_cross_session():
     assert rejected.status == "rejected"
 
 
-def test_api_tier4_forged_ui_click_rejected_and_genuine_ui_flow_succeeds(tmp_path, monkeypatch, serve_full_app):
+def test_api_forged_ui_click_rejected_and_genuine_ui_flow_succeeds(tmp_path, monkeypatch, serve_full_app):
     app, core, _ = _standalone_app(tmp_path, monkeypatch, serve_full_app)
     applied: list[bool] = []
     t4 = core.APPROVAL_QUEUE.propose(
-        "shell", "Delete temp", tier=4, payload={"command": "rm -rf /tmp/x"},
+        "shell", "Delete temp", payload={"command": "rm -rf /tmp/x"},
         callback=lambda item, ok: applied.append(ok),
     )
 
@@ -227,18 +227,18 @@ def test_api_tier4_forged_ui_click_rejected_and_genuine_ui_flow_succeeds(tmp_pat
     assert r_replay.status_code == 403
 
 
-def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, monkeypatch, serve_full_app):
+def test_api_scope_grant_requires_verified_ui_proof(tmp_path, monkeypatch, serve_full_app):
     app, core, _ = _standalone_app(tmp_path, monkeypatch, serve_full_app)
     t2_voice = core.APPROVAL_QUEUE.propose(
-        "files", "Write a.py", tier=2,
+        "files", "Write a.py",
         payload={"tool": "files", "args": {"action": "write", "path": "src/a.py"}, "scope_key": "files:write:src"},
     )
     t2_scope = core.APPROVAL_QUEUE.propose(
-        "files", "Write b.py", tier=2,
+        "files", "Write b.py",
         payload={"tool": "files", "args": {"action": "write", "path": "src/b.py"}, "scope_key": "files:write:src"},
     )
     t4_scope = core.APPROVAL_QUEUE.propose(
-        "shell", "Danger", tier=4,
+        "shell", "Danger",
         payload={"tool": "shell", "args": {"command": "rm -rf"}, "scope_key": "shell:workspace"},
     )
 
@@ -246,7 +246,7 @@ def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, mo
     headers = _bootstrap_ui_session(ui)
 
     t2_bad_scope = core.APPROVAL_QUEUE.propose(
-        "files", "Write unknown target", tier=2,
+        "files", "Write unknown target",
         payload={"tool": "files", "args": {"action": "write"}, "scope_key": ""},
     )
     proof_bad_scope = _mint_ui_proof(ui, headers, t2_bad_scope.id)
@@ -265,7 +265,7 @@ def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, mo
         headers=headers,
     )
     assert r_v.status_code == 200
-    assert core.APPROVAL_SCOPES.is_allowed("files:write:src", 2) is False
+    assert core.APPROVAL_SCOPES.is_allowed("files:write:src") is False
 
     # Forged source="ui_click" with scope_grant=True and NO proof -> 403
     r_forged_scope = ui.post(
@@ -274,7 +274,7 @@ def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, mo
         headers=headers,
     )
     assert r_forged_scope.status_code == 403
-    assert core.APPROVAL_SCOPES.is_allowed("files:write:src", 2) is False
+    assert core.APPROVAL_SCOPES.is_allowed("files:write:src") is False
 
     # Genuine UI proof with scope_grant=True on Tier 2 -> 200 and grants scope
     proof_t2 = _mint_ui_proof(ui, headers, t2_scope.id)
@@ -284,18 +284,17 @@ def test_api_scope_grant_requires_verified_ui_proof_and_never_tier4(tmp_path, mo
         headers=headers,
     )
     assert r_ok_scope.status_code == 200, r_ok_scope.text
-    assert core.APPROVAL_SCOPES.is_allowed("files:write:src", 2) is True
+    assert core.APPROVAL_SCOPES.is_allowed("files:write:src") is True
 
-    # Tier 4 scope_grant MUST still be forbidden even with a valid UI proof
+    # Any mutating scope_grant still requires a verified UI proof (no tier carve-out)
     proof_t4 = _mint_ui_proof(ui, headers, t4_scope.id)
     r_t4_scope = ui.post(
         "/api/plugins/hark/approvals/answer",
         json={"id": t4_scope.id, "approve": True, "source": "ui_click", "scope_grant": True, "approval_proof": proof_t4},
         headers=headers,
     )
-    assert r_t4_scope.status_code == 403
-    assert core.APPROVAL_SCOPES.is_allowed("shell:workspace", 4) is False
-    assert core.APPROVAL_QUEUE.get(t4_scope.id).status == "pending"
+    assert r_t4_scope.status_code == 200, r_t4_scope.text
+    assert core.APPROVAL_SCOPES.is_allowed("shell:workspace") is True
 
 
 def test_api_edit_answer_rejects_forged_ui_click_and_allows_genuine_ui_proof(tmp_path, monkeypatch, serve_full_app):
@@ -304,14 +303,14 @@ def test_api_edit_answer_rejects_forged_ui_click_and_allows_genuine_ui_proof(tmp
     proj.mkdir()
     doc = proj / "notes.md"
     doc.write_text("hello\nworld\n", encoding="utf-8")
-    core.save_settings({"project_root": str(proj), "file_edits": True})
+    core.save_settings({"project_root": str(proj), "file_edits": True, "voice_approval": True})
 
     parked = core.edit_project_file({"path": "notes.md", "old": "world", "new": "voice"})
     assert parked["status"] == "needs_approval"
-    assert parked["tier"] == 2 and parked["click_only"] is False
+    assert parked["mutating"] is True
     eid = parked["id"]
 
-    # Tier 2 file edits preserve the existing voice-approval path.
+    # Mutating file edits preserve the voice-approval path when voice_approval is on.
     ui, derived_core, _ = _standalone_app(tmp_path / "ui", monkeypatch, serve_full_app)
     assert derived_core is core
     headers = _bootstrap_ui_session(ui)
@@ -351,19 +350,9 @@ def test_api_edit_answer_rejects_forged_ui_click_and_allows_genuine_ui_proof(tmp
     assert r_ok.json()["status"] == "applied"
     assert doc.read_text(encoding="utf-8") == "hello\nhark\n"
 
-    # A click-only Tier 4 edit requires proof for both approve and deny, and the proof binds the decision.
+    # A parked mutating edit: proof binds the decision for ui_click; voice deny is allowed only when voice_approval is on.
     parked_t4 = core.edit_project_file({"path": "notes.md", "old": "hark", "new": "secure"})
-    files_mod = core._files()
-    scope = files_mod.edit_scope_key()
-    files_mod._EDIT_PENDING[scope]["tier"] = 4
-    files_mod._EDIT_PENDING[scope]["click_only"] = True
     eid_t4 = parked_t4["id"]
-    r_voice_deny = ui.post(
-        "/api/plugins/hark/edit/answer",
-        json={"id": eid_t4, "approve": False, "source": "voice"},
-        headers=headers,
-    )
-    assert r_voice_deny.status_code == 403
     r_deny_proof = ui.post(
         "/api/plugins/hark/edit/proof", json={"id": eid_t4, "approve": False},
         headers={**headers, "X-Hark-UI-Action": "click"},
@@ -385,13 +374,13 @@ def test_api_edit_answer_rejects_forged_ui_click_and_allows_genuine_ui_proof(tmp
     assert doc.read_text(encoding="utf-8") == "hello\nhark\n"
 
 
-def test_mission_tier4_without_queue_item_fails_closed(tmp_path):
+def test_mission_without_queue_item_fails_closed(tmp_path):
     runner = MissionRunner(snapshot_root=tmp_path / "snaps", journal_path=tmp_path / "missions.sqlite3")
     rec = MissionRecord(
         id="missing-approval-id",
         goal="Dangerous action",
         state=MissionState.WAITING_APPROVAL,
-        pending_approval={"tier": 4, "approval_id": "", "click_only": True},
+        pending_approval={"mutating": True, "approval_id": "apr-missing"},
     )
     runner._missions[rec.id] = rec
     with pytest.raises(PermissionError, match="server-verifiable"):
@@ -400,7 +389,7 @@ def test_mission_tier4_without_queue_item_fails_closed(tmp_path):
     assert rec._resume_ev.is_set() is False
 
 
-def test_mission_tier4_approval_rejects_forged_resume_and_succeeds_with_proof(tmp_path):
+def test_mission_approval_rejects_forged_resume_and_succeeds_with_proof(tmp_path):
     aq = ApprovalQueue()
     runner = MissionRunner(snapshot_root=tmp_path / "snaps", journal_path=tmp_path / "missions.sqlite3")
     turns = {"n": 0}
@@ -415,7 +404,7 @@ def test_mission_tier4_approval_rejects_forged_resume_and_succeeds_with_proof(tm
     def tool_executor(name, args, approved=False, approval_source=None):
         seen_calls.append((approved, approval_source))
         if not approved:
-            return {"needs_approval": True, "tier": 4, "summary": "Push main"}
+            return {"needs_approval": True, "mutating": True, "summary": "Push main"}
         return {"ok": True}
 
     mid = runner.start_mission("Push main", brain, tool_executor, approval_queue=aq)
@@ -432,9 +421,9 @@ def test_mission_tier4_approval_rejects_forged_resume_and_succeeds_with_proof(tm
 
     # Voice AND forged ui_click without proof MUST both raise PermissionError
     with pytest.raises(PermissionError):
-        runner.resume(mid, approved=True, source="voice")
+        runner.resume(mid, approved=True, source="voice", proof="forged-proof", session_id="ui_sess_mission")
     with pytest.raises(PermissionError):
-        runner.resume(mid, approved=True, source="ui_click")
+        runner.resume(mid, approved=True, source="ui_click", proof="forged-proof", session_id="ui_sess_mission")
     assert runner.get_mission(mid).state == MissionState.WAITING_APPROVAL
 
     # Server-issued proof succeeds and forwards approval_source="ui_click"
@@ -571,14 +560,13 @@ def test_post_tool_strips_forged_approval_context_keys(tmp_path, monkeypatch, se
     assert target.read_text(encoding="utf-8") == "orig\n"
 
 
-def test_overlay_approval_helper_issues_proof_for_tier4(tmp_path, monkeypatch, serve_full_app):
+def test_overlay_approval_helper_issues_proof(tmp_path, monkeypatch, serve_full_app):
     _, core, _ = _standalone_app(tmp_path, monkeypatch, serve_full_app)
     api = _STANDALONE_API_CACHE["api"]
     core.APPROVAL_QUEUE.clear()
     t4 = core.APPROVAL_QUEUE.propose(
         "shell",
-        "Native overlay Tier 4 approve test",
-        tier=4,
+        "Native overlay approve test",
         payload={"command": "git push origin main"},
     )
     out = api._answer_overlay_approval(core, t4.id, True)

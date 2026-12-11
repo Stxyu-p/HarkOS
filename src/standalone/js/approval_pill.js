@@ -5,7 +5,7 @@ import { t } from './i18n.js'
 
 function pickActiveApproval(snap) {
   const list = state.approvals || []
-  const t4 = list.find(a => Number(a.tier) >= 4 || a.click_only)
+  const t4 = list.find(a => a.mutating)
   if (t4) return { source: 'queue', item: t4, more: Math.max(0, list.length - 1) }
   if (list.length) return { source: 'queue', item: list[0], more: Math.max(0, list.length - 1) }
   const edit = snap && snap.editApproval
@@ -46,13 +46,13 @@ export function createApprovalPill(ctx) {
       return
     }
     const { source, item, more } = active
-    const tier = Number(item.tier || 2)
-    const clickOnly = Boolean(item.click_only || tier >= 4)
+    const mutating = Boolean(item.mutating)
+    const clickOnly = false
     const itemId = source === 'queue' ? String(item.id || '') : String(item.id || 'edit')
     const isExpanded = expandedId === itemId
     const title = summarizeItem(source, item)
     const detail = detailOf(source, item)
-    const hint = clickOnly ? t('tier4_click_only') : t('approve_voice_hint')
+    const hint = mutating ? t('mutating_approval') : t('approve_voice_hint')
     const scopeKey = item.payload && typeof item.payload.scope_key === 'string' ? item.payload.scope_key.trim() : ''
     const allowScopeBtn = (!clickOnly && source === 'queue' && scopeKey)
       ? `<button type="button" class="btn btn--sm btn--ghost" data-pill-act="scope" title="${esc(scopeKey)}">${esc(t('approve_scope'))}</button>`
@@ -62,12 +62,12 @@ export function createApprovalPill(ctx) {
       : ''
     const moreBadge = more > 0 ? `<span class="badge mono">${esc(t('approval_more', { n: more }))}</span>` : ''
 
-    root.className = `approval-pill${clickOnly ? ' approval-pill--tier4' : ''}`
+    root.className = `approval-pill${mutating ? ' approval-pill--tier4' : ''}`
     root.dataset.source = source
     root.dataset.id = itemId
     root.innerHTML =
       `<div class="approval-pill__head">` +
-      `  <span class="badge mono ${clickOnly ? 'badge--warn' : 'badge--working'}">T${tier}</span>` +
+      `  <span class="badge mono ${mutating ? 'badge--warn' : 'badge--working'}">${mutating ? 'Mutating' : 'Pending'}</span>` +
       `  <span class="approval-pill__title" title="${esc(title)}">${esc(title)}</span>` +
       `  ${moreBadge}` +
       `</div>` +

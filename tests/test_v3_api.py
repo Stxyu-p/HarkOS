@@ -32,6 +32,7 @@ def _standalone_client(tmp_path: Path, monkeypatch, serve_full_app):
     api = _load_mod("hark_plugin_api_v3_ref", "hark_api.py")
     core = api._core()
     core.APPROVAL_QUEUE.clear()
+    core.APPROVAL_SCOPES.clear()
     core.PROGRESS_BUS.clear()
     client = serve_full_app(serve, api)
     index = client.get("/")
@@ -141,56 +142,53 @@ def test_ambient_and_look_mode(tmp_path, monkeypatch, serve_full_app):
     assert seen == [(1280, "cursor")]
 
 
-def test_tier4_approval_rejects_voice_with_http_403_and_allows_ui_click(tmp_path, monkeypatch, serve_full_app):
+def test_mutating_approval_voice_and_ui_proof_flows(tmp_path, monkeypatch, serve_full_app):
     client, core, _ = _standalone_client(tmp_path, monkeypatch, serve_full_app)
 
     applied: list[bool] = []
-    t4 = core.APPROVAL_QUEUE.propose(
+    shell_item = core.APPROVAL_QUEUE.propose(
         action="shell",
         summary="Delete temp folder",
         detail="rm -rf /tmp/foo",
-        tier=4,
+        mutating=True,
         payload={"command": "rm -rf /tmp/foo"},
         callback=lambda item, ok: applied.append(ok),
     )
-    t2 = core.APPROVAL_QUEUE.propose(
+    files_item = core.APPROVAL_QUEUE.propose(
         action="files.write",
         summary="Edit README.md",
         detail="diff",
-        tier=2,
         payload={"path": "README.md"},
     )
 
     listed = client.get("/api/plugins/hark/approvals").json()
     assert listed["ok"] is True
     ids = {i["id"]: i for i in listed["pending"]}
-    assert ids[t4.id]["tier"] == 4 and ids[t4.id]["click_only"] is True
-    assert ids[t2.id]["tier"] == 2 and ids[t2.id]["click_only"] is False
+    assert ids[shell_item.id]["mutating"] is True
+    assert ids[files_item.id]["mutating"] is True
 
-    # HARD SECURITY INVARIANT: voice approval and missing source MUST return HTTP 403 for Tier 4!
-    r_voice = client.post("/api/plugins/hark/approvals/answer", json={"id": t4.id, "approve": True, "source": "voice"})
-    assert r_voice.status_code == 403
-    assert "UI click" in r_voice.json()["detail"]
+    # Voice answers a mutating approval without scope_grant; proof still verifies when supplied.
+    r_voice = client.post("/api/plugins/hark/approvals/answer", json={"id": shell_item.id, "approve": True, "source": "voice"})
+    assert r_voice.status_code == 200 and r_voice.json()["approval"]["status"] == "approved"
+    assert applied == [True]
 
-    r_missing = client.post("/api/plugins/hark/approvals/answer", json={"id": t4.id, "approve": True})
-    assert r_missing.status_code == 403
-    assert applied == []
+    # A forged proof is rejected by the queue (any supplied proof is verified)
+    r_forged = client.post(
+        "/api/plugins/hark/approvals/answer",
+        json={"id": files_item.id, "approve": True, "source": "ui_click", "approval_proof": "forged-proof"},
+    )
+    assert r_forged.status_code == 403
 
-    # Tier 2 CAN be approved via voice
-    r_t2 = client.post("/api/plugins/hark/approvals/answer", json={"id": t2.id, "approve": True, "source": "voice"})
-    assert r_t2.status_code == 200 and r_t2.json()["approval"]["status"] == "approved"
-
-    # Tier 4 succeeds ONLY with a server-issued proof from this browser session
+    # A server-issued proof verifies when supplied
     r_proof = client.post(
-        f"/api/plugins/hark/approvals/{t4.id}/proof", headers={"X-Hark-UI-Action": "click"}
+        f"/api/plugins/hark/approvals/{files_item.id}/proof", headers={"X-Hark-UI-Action": "click"}
     )
     assert r_proof.status_code == 200
     r_click = client.post(
         "/api/plugins/hark/approvals/answer",
-        json={"id": t4.id, "approve": True, "source": "ui_click", "approval_proof": r_proof.json()["approval_proof"]},
+        json={"id": files_item.id, "approve": True, "source": "ui_click", "approval_proof": r_proof.json()["approval_proof"]},
     )
     assert r_click.status_code == 200 and r_click.json()["approval"]["status"] == "approved"
-    assert applied == [True]
 
 
 def test_missions_lifecycle_steer_cancel_and_rollback(tmp_path, monkeypatch, serve_full_app):
@@ -454,9 +452,9 @@ def test_canonical_v3_tools_and_ask_web_progress_events(tmp_path, monkeypatch, s
     r_write = core.run_server_tool("files", {"action": "write", "path": "hello.txt", "mode": "edit", "old": "hello world", "new": "hi v3"})
     assert r_write["status"] == "needs_approval" and r_write["approval_id"]
 
-    # shell tool: Tier 4 destructive command parks as click_only!
+    # shell tool: destructive command parks as mutating
     r_sh = core.run_server_tool("shell", {"command": "git push origin main"})
-    assert r_sh["status"] == "needs_approval" and r_sh["tier"] == 4 and r_sh["click_only"] is True
+    assert r_sh["status"] == "needs_approval" and r_sh["mutating"] is True
 
     # ask_web emits Thai ProgressBus steps and skips grounding when POOL is cooling
     pool_mod = core._pool()

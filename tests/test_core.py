@@ -164,11 +164,11 @@ def test_session_can_drop_search_after_a_quota_close(home, core, monkeypatch):
 
 
 
-def test_voice_uses_three_tier_hands_free_autonomy(home, core):
+def test_voice_uses_binary_hands_free_autonomy(home, core):
     text = core.build_system_instruction(core.load_settings(), persona="concise", context={})
-    assert "3-tier autonomy" in text
-    assert "Tier 0 (auto-run immediately, no confirmation)" in text
-    assert "Tier 2 (confirm first)" in text
+    assert "binary approval gate" in text
+    assert "Free (auto-run immediately" in text
+    assert "Mutating (confirm mode" in text
 
 
 def test_agent_is_named_after_the_profile(home, core):

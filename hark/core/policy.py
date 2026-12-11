@@ -1,30 +1,19 @@
-"""Declarative 5-Tier Autonomy Policy, Hard Secret Blocklist, and Shell Classifier.
+"""Approval-mode policy, Hard Secret Blocklist, and Shell Classifier.
 
 All safety decisions in Hark v3 flow through this module:
-- 5-Tier Autonomy (0..4) with Tier 4 hard-locked to explicit UI click approval.
+- Approval modes: "confirm" parks mutating work, "yolo" auto-runs everything.
 - Hard Secret Blocklist protecting credentials, keys, SSH/GPG/AWS dirs, and browser vaults.
 - Direct-Tool-First priority table favoring deterministic native tools over pixel GUI driving.
-- Deterministic shell command tier classifier (fail-closed on destructive or chained ops).
+- Deterministic shell classifier marking a command mutating or read-only (fail-closed).
 """
 
 from __future__ import annotations
 
-from enum import IntEnum
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
 from typing import Any, Optional
-
-
-class AutonomyTier(IntEnum):
-    """5-tier autonomy scale from silent read-only (0) to click-only destructive (4)."""
-
-    TIER_0_AUTO_READ = 0
-    TIER_1_AUTO_SAFE = 1
-    TIER_2_WORKSPACE_WRITE = 2
-    TIER_3_EXTERNAL_OR_WIDE = 3
-    TIER_4_CLICK_ONLY = 4
 
 
 _ERROR_CODES: tuple[tuple[str, str], ...] = (
@@ -33,7 +22,7 @@ _ERROR_CODES: tuple[tuple[str, str], ...] = (
     ("not_found", r"no such file|not found|no visible window|does not exist|unknown or stale|not in the file|no match"),
     ("unavailable", r"requires live browser|not available|no local tts|no api key|unavailable|no engine"),
     ("timeout", r"timed out|timeout|took too long"),
-    ("needs_approval", r"needs_approval|click.only|requires approval|ui click"),
+    ("needs_approval", r"needs_approval|requires approval|ui click"),
 )
 
 
@@ -46,51 +35,6 @@ def error_code(message: str) -> str:
     return "tool_error" if text else "unknown"
 
 
-TIER_DESCRIPTIONS: dict[int, dict[str, Any]] = {
-    int(AutonomyTier.TIER_0_AUTO_READ): {
-        "name": "auto_read",
-        "label": "Tier 0 · Auto Read",
-        "auto_run": True,
-        "needs_approval": False,
-        "click_only": False,
-    },
-    int(AutonomyTier.TIER_1_AUTO_SAFE): {
-        "name": "auto_safe",
-        "label": "Tier 1 · Auto Safe Verify",
-        "auto_run": True,
-        "needs_approval": False,
-        "click_only": False,
-    },
-    int(AutonomyTier.TIER_2_WORKSPACE_WRITE): {
-        "name": "workspace_write",
-        "label": "Tier 2 · Workspace Write",
-        "auto_run": False,
-        "needs_approval": True,
-        "click_only": False,
-    },
-    int(AutonomyTier.TIER_3_EXTERNAL_OR_WIDE): {
-        "name": "external_or_wide",
-        "label": "Tier 3 · External / Outside Workspace",
-        "auto_run": False,
-        "needs_approval": True,
-        "click_only": False,
-    },
-    int(AutonomyTier.TIER_4_CLICK_ONLY): {
-        "name": "click_only",
-        "label": "Tier 4 · Destructive / Click-Only",
-        "auto_run": False,
-        "needs_approval": True,
-        "click_only": True,
-    },
-}
-
-
-def requires_click_only(tier: int) -> bool:
-    """Return True when the autonomy tier forbids voice approval."""
-    return int(tier) >= int(AutonomyTier.TIER_4_CLICK_ONLY)
-
-
-# Direct-Tool-First priority table (lower rank = strongly preferred).
 DIRECT_TOOL_PRIORITY: tuple[dict[str, Any], ...] = (
     {
         "rank": 1,
@@ -126,7 +70,6 @@ def tool_priority_rank(layer: str) -> int:
     return _PRIORITY_MAP.get(str(layer or "").strip().lower(), 99)
 
 
-# Hard Secret Blocklist (applied unconditionally regardless of fs_access_mode or tier).
 SECRET_BLOCKLIST_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("dotenv file (.env*)", re.compile(r"(^|/)\.env(\.[^/]*)?$", re.IGNORECASE)),
     ("secret-named path (*secret*)", re.compile(r"(^|/)[^/]*secret[^/]*(/|$)", re.IGNORECASE)),
@@ -154,7 +97,6 @@ def _normalize_path_for_check(raw: str | Path) -> str:
         return ""
     expanded = os.path.expanduser(text)
     posix = expanded.replace("\\", "/")
-    # Collapse repeated slashes while preserving drive letters cleanly.
     while "//" in posix:
         posix = posix.replace("//", "/")
     try:
@@ -186,11 +128,10 @@ def assert_not_secret(path: str | Path) -> None:
         raise PermissionError(reason)
 
 
-# Shell classification rules ---------------------------------------------------
 
 _SEGMENT_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
 
-_TIER4_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+_MUTATING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("destructive delete command", re.compile(r"^\s*(?:rm|rmdir|del|erase|rd|ri|remove-item|sdelete|shred|clear-content)\b", re.IGNORECASE)),
     ("disk or partition utility", re.compile(r"^\s*(?:format|diskpart|mkfs|dd|cipher)\b", re.IGNORECASE)),
     ("git remote push", re.compile(r"^\s*git\s+push\b", re.IGNORECASE)),
@@ -216,7 +157,7 @@ _TIER4_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("system path write target", re.compile(r"(?:>|>>|out-file|set-content)\s*['\"]?(?:c:\\windows|/etc/|/usr/|/boot/)", re.IGNORECASE)),
 )
 
-_TIER0_READ_PATTERNS: tuple[re.Pattern[str], ...] = (
+_READ_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*git\s+(?:status|diff|log|show|rev-parse|ls-files|ls-tree|describe|shortlog)\b", re.IGNORECASE),
     re.compile(r"^\s*git\s+branch(?:\s+(?:--list|-a|--all|-r|--remotes|-v|--verbose|--show-current))*\s*$", re.IGNORECASE),
     re.compile(r"^\s*git\s+remote(?:\s+-v)?\s*$", re.IGNORECASE),
@@ -225,14 +166,14 @@ _TIER0_READ_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"^\s*(?:get-childitem|gci|dir|ls|get-location|pwd|get-content|cat|type|head|tail|"
         r"select-string|findstr|rg|grep|tasklist|get-process|ps|where(?:\.exe)?|which|"
         r"get-command|whoami|hostname|ver|systeminfo|get-date|echo|write-output|test-path|"
-        r"select-object|measure-object|sort-object|where-object|format-table|format-list|"
+        r"select-object|measure-object|sort-object|where-object|format-table|format-list|set-location|sl|pwd|cd|"
         r"git\s+--version|python(?:\d+(?:\.\d+)?)?\s+--version|py\s+--version|"
         r"node\s+--version|npm\s+--version|pytest\s+--version)\b",
         re.IGNORECASE,
     ),
 )
 
-_TIER1_SAFE_PATTERNS: tuple[re.Pattern[str], ...] = (
+_SAFE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*(?:(?:python(?:\d+(?:\.\d+)?)?|py)\s+-m\s+)?pytest\b", re.IGNORECASE),
     re.compile(r"^\s*(?:python(?:\d+(?:\.\d+)?)?|py)\s+scripts[/\\]build\.py\s+.*--check\b", re.IGNORECASE),
     re.compile(r"^\s*(?:python(?:\d+(?:\.\d+)?)?|py)\s+-m\s+(?:py_compile|unittest)\b", re.IGNORECASE),
@@ -273,37 +214,34 @@ def _command_touches_secret(segment: str) -> Optional[str]:
     return None
 
 
-def _classify_segment(segment: str) -> tuple[AutonomyTier, str]:
+def _classify_segment(segment: str) -> tuple[bool, str]:
     seg = segment.strip()
     if not seg:
-        return AutonomyTier.TIER_4_CLICK_ONLY, "Empty command segment (fail-closed)."
+        return True, "Empty command segment (fail-closed mutating)."
 
-    # Secret path referenced in any shell token escalates immediately to Tier 4.
     secret_hit = _command_touches_secret(seg)
     if secret_hit:
-        return AutonomyTier.TIER_4_CLICK_ONLY, secret_hit
+        return True, secret_hit
 
-    for label, pat in _TIER4_PATTERNS:
+    for label, pat in _MUTATING_PATTERNS:
         if pat.search(seg):
-            return AutonomyTier.TIER_4_CLICK_ONLY, f"Tier 4 Click-Only: {label}"
+            return True, f"Mutating: {label}"
 
-    # File redirection turns a read command into at least a workspace write (Tier 2).
     if _REDIRECT_RE.search(seg):
-        return AutonomyTier.TIER_2_WORKSPACE_WRITE, "Tier 2 Workspace Write: shell output redirection"
+        return True, "Mutating: shell output redirection"
 
-    for pat in _TIER0_READ_PATTERNS:
+    for pat in _READ_PATTERNS:
         if pat.search(seg):
-            return AutonomyTier.TIER_0_AUTO_READ, "Tier 0 Auto Read: read-only inspection command"
+            return False, "Read-only inspection command"
 
-    for pat in _TIER1_SAFE_PATTERNS:
+    for pat in _SAFE_PATTERNS:
         if pat.search(seg):
-            return AutonomyTier.TIER_1_AUTO_SAFE, "Tier 1 Auto Safe: non-destructive check/test command"
+            return False, "Safe check/test command"
 
-    return AutonomyTier.TIER_2_WORKSPACE_WRITE, "Tier 2 Workspace Write: non-destructive workspace command"
+    return True, "Mutating: non-read workspace command"
 
 
 def _has_unsupported_shell_syntax(raw: str) -> bool:
-    """Fail closed for shell constructs this lightweight classifier cannot parse."""
     return bool(re.search(
         r"(?<![&>])&(?!&|\d)|[\x0d\x0a`]|\$\s*\(|[<>]\s*\(|"
         r"(?:^|\s)(?:cmd(?:\.exe)?\s+/c|"
@@ -315,55 +253,24 @@ def _has_unsupported_shell_syntax(raw: str) -> bool:
 
 
 def classify_shell_command(cmd: str) -> dict[str, Any]:
-    """Classify a shell command across chained segments and return tier, click_only, and reason."""
+    """Classify a shell command: mutating (needs confirm in confirm mode) or read-only."""
     raw = str(cmd or "").strip()
     if not raw:
-        return {
-            "tier": AutonomyTier.TIER_4_CLICK_ONLY,
-            "click_only": True,
-            "reason": "Empty command (fail-closed).",
-        }
-
-    # Reject shell constructs that this lightweight classifier cannot parse safely.
+        return {"mutating": True, "reason": "Empty command (fail-closed mutating)."}
     if _has_unsupported_shell_syntax(raw):
-        return {
-            "tier": AutonomyTier.TIER_4_CLICK_ONLY,
-            "click_only": True,
-            "reason": "Tier 4 Click-Only: unsupported shell syntax or nested execution (fail-closed)",
-        }
-
-    # Check download-and-execute pipelines across the whole command first.
+        return {"mutating": True, "reason": "Mutating: unsupported shell syntax or nested execution (fail-closed)"}
     if re.search(r"\b(?:curl|wget|irm|invoke-webrequest|invoke-restmethod)\b.*\|\s*(?:sh|bash|pwsh|powershell|iex|invoke-expression)\b", raw, re.IGNORECASE):
-        return {
-            "tier": AutonomyTier.TIER_4_CLICK_ONLY,
-            "click_only": True,
-            "reason": "Tier 4 Click-Only: remote download piped into shell execution",
-        }
-
+        return {"mutating": True, "reason": "Mutating: remote download piped into shell execution"}
     segments = [s for s in _SEGMENT_SPLIT_RE.split(raw) if s.strip()]
-    highest_tier = AutonomyTier.TIER_0_AUTO_READ
-    highest_reason = "Tier 0 Auto Read: read-only inspection command"
-
     for seg in segments:
-        tier, reason = _classify_segment(seg)
-        if tier > highest_tier:
-            highest_tier = tier
-            highest_reason = reason
-
-    return {
-        "tier": highest_tier,
-        "click_only": requires_click_only(highest_tier),
-        "reason": highest_reason,
-    }
+        mutating, reason = _classify_segment(seg)
+        if mutating:
+            return {"mutating": True, "reason": reason}
+    return {"mutating": False, "reason": "Read-only inspection command"}
 
 
-def classify_shell_tier(cmd: str) -> AutonomyTier:
-    """Return the deterministic AutonomyTier (0..4) for *cmd*."""
-    return classify_shell_command(cmd)["tier"]
 
 
-# ── desktop actions ──────────────────────────────────────────────────────────────────────────────
-# A click is not one risk level: pressing Save and pressing Delete look identical to the model.
 _OUTBOUND_LABELS = ("send", "submit", "login", "sign in", "sign out", "logout", "confirm", "accept",
                     "ส่ง", "ยืนยัน", "เข้าสู่ระบบ", "ออกจากระบบ")
 _DESTRUCTIVE_LABELS = ("delete", "remove", "uninstall", "format", "shutdown", "restart", "pay",
@@ -371,14 +278,18 @@ _DESTRUCTIVE_LABELS = ("delete", "remove", "uninstall", "format", "shutdown", "r
 
 
 def classify_desktop_action(action: str, target: str = "") -> dict[str, Any]:
-    """Tier a desktop click by what it would do, not by the fact that it is a click."""
+    """Mark a desktop click mutating by what it would do, not by the fact that it is a click.
+
+    Binary result used everywhere after the tier removal: destructive/outbound
+    labels are mutating (park in confirm mode), everything else is not.
+    """
     text = f"{action} {target}".strip().lower()
     for word in _DESTRUCTIVE_LABELS:
         if word in text:
-            return {"tier": int(AutonomyTier.TIER_4_CLICK_ONLY), "risky": True,
-                    "click_only": True, "reason": f"Destructive control ({word})."}
+            return {"mutating": True, "risky": True,
+                    "reason": f"Destructive control ({word})."}
     for word in _OUTBOUND_LABELS:
         if word in text:
-            return {"tier": int(AutonomyTier.TIER_3_EXTERNAL_OR_WIDE), "risky": True,
-                    "click_only": False, "reason": f"Outbound control ({word})."}
-    return {"tier": int(AutonomyTier.TIER_1_AUTO_SAFE), "risky": False, "click_only": False, "reason": ""}
+            return {"mutating": True, "risky": True,
+                    "reason": f"Outbound control ({word})."}
+    return {"mutating": False, "risky": False, "reason": ""}

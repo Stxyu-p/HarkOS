@@ -70,6 +70,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "turn_detection": "balanced",
     "share_chat_context": True,
     "voice_approval": False,
+    "approval_mode": "confirm",
+    "browser_provider": "auto",
     "project_root": "",
     "memory_project": "default",
     "memory_provider": "auto",
@@ -138,6 +140,8 @@ PERSONA_PLAYFULNESS = ("serious", "subtle", "playful")
 PRIMARY_LANGUAGES = ("auto", "th", "en")
 DICTATE_DEFAULT_MODES = ("smart", "verbatim", "translate_en", "rewrite")
 APP_MODES = ("assistant", "dictate")
+APPROVAL_MODES = ("confirm", "yolo")
+BROWSER_PROVIDERS = ("auto", "playwright", "bsk")
 TTS_VOICES = (
     "auto",
     "th-TH-PremwadeeNeural",
@@ -160,6 +164,8 @@ _ENUM_SETTINGS: dict[str, tuple[str, ...]] = {
     "ui_language": ("th", "en"),
     "dictate_default_mode": DICTATE_DEFAULT_MODES,
     "app_mode": APP_MODES,
+    "approval_mode": APPROVAL_MODES,
+    "browser_provider": BROWSER_PROVIDERS,
     "tts_voice": TTS_VOICES,
     "visual_widgets_mode": ("off", "on_demand", "smart_auto"),
 }
@@ -175,14 +181,12 @@ WRITABLE = tuple(DEFAULT_SETTINGS)
 
 
 def _clean_identity(raw: Any) -> str:
-    """Sanitize a user or agent display name (Unicode/Thai safe, single-line, <= 60 chars)."""
     text = re.sub(r"[\r\n\t]+", " ", str(raw or "")).strip()
     text = re.sub(r"\s{2,}", " ", text)
     return text[:60]
 
 
 def _named(text: str, name: str) -> str:
-    """Put the agent's name into voice text without altering ``[System update]`` tags."""
     return text.replace("[System update]", "\0").replace("HarkOS", name).replace("\0", "[System update]")
 
 

@@ -30,7 +30,7 @@ def test_approval_pill_unified_and_i18n_modules_valid():
         proc = subprocess.run(["node", "--check", str(ROOT / rel)], capture_output=True, text=True)
         assert proc.returncode == 0, f"{rel}: {proc.stderr}"
     i18n_src = (ROOT / "src/standalone/js/i18n.js").read_text(encoding="utf-8")
-    for required_key in ("approve_confirm", "approve_scope", "approve_deny", "tier4_click_only"):
+    for required_key in ("approve_confirm", "approve_scope", "approve_deny", "mutating_click_only"):
         assert required_key in i18n_src
     # Critical #2 + Important #1/#3/#7 contracts
     main_js = (ROOT / "src/standalone/js/main.js").read_text(encoding="utf-8")

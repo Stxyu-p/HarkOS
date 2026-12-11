@@ -10,7 +10,7 @@ from typing import Any, Optional
 MAX_MANIFEST_CHARS = 880
 MAX_WORKSPACE_PROJECTS = 20
 
-TIER2_CONFIGURE_KEYS: frozenset[str] = frozenset({
+SAFE_CONFIGURE_KEYS: frozenset[str] = frozenset({
     "primary_language",
     "turn_detection",
     "model",
@@ -20,12 +20,12 @@ TIER2_CONFIGURE_KEYS: frozenset[str] = frozenset({
     "deep_think_voice",
     "visual_widgets_mode",
 })
-TIER4_PERIMETER_KEYS: frozenset[str] = frozenset({
+PERIMETER_CONFIGURE_KEYS: frozenset[str] = frozenset({
     "project_root",
     "voice_approval",
     "browser_tools",
 })
-ALLOWED_CONFIGURE_KEYS: frozenset[str] = TIER2_CONFIGURE_KEYS | TIER4_PERIMETER_KEYS
+ALLOWED_CONFIGURE_KEYS: frozenset[str] = SAFE_CONFIGURE_KEYS | PERIMETER_CONFIGURE_KEYS
 
 
 def _hark_core() -> Any:
@@ -200,18 +200,15 @@ def build_live_self_manifest(
     return text
 
 
-def self_inspect_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    """Tier self_inspect: status=0, non-perimeter configure=2, perimeter configure=4 (click-only)."""
+def self_inspect_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
+    """self_inspect: status is free; any configure (perimeter or not) is mutating."""
     action = str((args or {}).get("action") or "status").strip().lower()
     if action == "status":
-        return 0
+        return False
     if action == "configure":
         key = str((args or {}).get("key") or "").strip()
-        if key in TIER2_CONFIGURE_KEYS:
-            return 2
-        # Perimeter settings and any unknown/disallowed key stay Tier 4 (click-only)
-        return 4
-    return 0
+        return True
+    return False
 
 
 def run_self_inspect(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:

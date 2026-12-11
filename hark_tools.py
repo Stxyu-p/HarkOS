@@ -98,11 +98,9 @@ def _dictate_remove_term_sync(dict_obj: Any, spoken: str) -> dict[str, Any]:
         return data
 
 
-def _dictate_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
+def _dictate_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
     action = str((args or {}).get("action") or "").strip().lower()
-    if action in ("dictionary_add", "dictionary_remove"):
-        return 2
-    return 0
+    return action in ("dictionary_add", "dictionary_remove")
 
 
 def v3_dictate(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -192,7 +190,7 @@ def register_core_tools(core: Any) -> None:
             "limit": {"type": "INTEGER"},
         },
         required=("action",),
-        tier=_dictate_tier,
+        mutating=_dictate_mutating,
         handler=v3_dictate,
     ))
     REGISTRY.register(ToolSpec(
@@ -271,7 +269,7 @@ def register_core_tools(core: Any) -> None:
             "new": {**_S},
         },
         required=("path", "new"),
-        tier=2,
+        mutating=True,
         handler=lambda a, _ctx: _core().edit_project_file(a),
     ))
     REGISTRY.register(ToolSpec(
@@ -283,7 +281,7 @@ def register_core_tools(core: Any) -> None:
         description="Legacy alias for files(action='undo').",
         properties={"path": {**_S}},
         required=("path",),
-        tier=4,
+        mutating=True,
         handler=lambda a, _ctx: _core().undo_project_file(a),
     ))
 
@@ -391,7 +389,7 @@ class ToolRegistry(_BaseToolRegistry):
         return self.pipeline().execute(name, args, ctx)
 
     def pipeline(self) -> ToolPipeline:
-        """One ToolPipeline over this registry: enabled check, secret guard, tier, progress."""
+        """One ToolPipeline over this registry: enabled check, secret guard, approval gate, progress."""
         with self._pipeline_lock:
             if self._pipeline is None:
                 self._pipeline = ToolPipeline(
@@ -721,9 +719,9 @@ def _resolve_youtube_video_id(query: str) -> Optional[str]:
 
 
 
-def _local_mcp_tier(args: dict[str, Any], _context: dict[str, Any]) -> int:
+def _local_mcp_mutating(args: dict[str, Any], _context: dict[str, Any]) -> bool:
     """MCP calls can perform arbitrary actions; only listing is safe unattended."""
-    return 0 if str(args.get("action") or "list").strip().lower() == "list" else 4
+    return str(args.get("action") or "list").strip().lower() != "list"
 
 
 def local_mcp(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -791,18 +789,18 @@ def _uia() -> Any:
 
 from hark.tools import browser_dispatch as _browser_dispatch_mod  # noqa: E402
 from hark.tools import forge_dispatch as _forge_dispatch_mod  # noqa: E402
-from hark.tools import v3_ops as _v3_ops_mod  # noqa: E402
+from hark.tools import ops as _ops_mod  # noqa: E402
 
-_verify_written = _v3_ops_mod._verify_written
-_files_tier = _v3_ops_mod._files_tier
-_heal_into_project = _v3_ops_mod._heal_into_project
-_shell_tier = _v3_ops_mod._shell_tier
-_act_tier = _v3_ops_mod._act_tier
+_verify_written = _ops_mod._verify_written
+_files_mutating = _ops_mod._files_mutating
+_heal_into_project = _ops_mod._heal_into_project
+_shell_mutating = _ops_mod._shell_mutating
+_act_mutating = _ops_mod._act_mutating
 
 _BROWSER_PROVIDER_ATTR = _browser_dispatch_mod._BROWSER_PROVIDER_ATTR
 _BROWSER_PROVIDER_LOCK = _browser_dispatch_mod._BROWSER_PROVIDER_LOCK
 _BSK_ONLY_BROWSER_ACTIONS = _browser_dispatch_mod._BSK_ONLY_BROWSER_ACTIONS
-_browser_tier = _browser_dispatch_mod._browser_tier
+_browser_mutating = _browser_dispatch_mod._browser_mutating
 _use_live_bsk = _browser_dispatch_mod._use_live_bsk
 _serialize_browser_provider = _browser_dispatch_mod._serialize_browser_provider
 _open_instead = _browser_dispatch_mod._open_instead
@@ -811,11 +809,11 @@ _parse_forge_params = _forge_dispatch_mod._parse_forge_params
 
 
 def v3_files(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    return _v3_ops_mod.v3_files(args, context, core_resolver=_core, emit_progress_fn=_emit_progress)
+    return _ops_mod.v3_files(args, context, core_resolver=_core, emit_progress_fn=_emit_progress)
 
 
 def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    return _v3_ops_mod.v3_shell(args, context, core_resolver=_core, emit_progress_fn=_emit_progress)
+    return _ops_mod.v3_shell(args, context, core_resolver=_core, emit_progress_fn=_emit_progress)
 
 
 def _resolve_browser_provider(web_mod: Any, action: str) -> tuple[Any, Optional[dict[str, str]], bool]:
@@ -829,7 +827,7 @@ def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) 
 
 
 def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    return _v3_ops_mod.v3_act(
+    return _ops_mod.v3_act(
         args, context,
         desktop_open_fn=desktop_open, desktop_click_fn=desktop_click,
         media_control_fn=media_control, mouse_guard=MOUSE_GUARD,
@@ -838,22 +836,22 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
 
 
 def v3_screen(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    return _v3_ops_mod.v3_screen(
+    return _ops_mod.v3_screen(
         args, context,
         desktop_context_fn=desktop_context, read_clipboard_fn=read_clipboard, core_resolver=_core,
     )
 
 
 def v3_mission(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    return _v3_ops_mod.v3_mission(args, _context, core_resolver=_core)
+    return _ops_mod.v3_mission(args, _context, core_resolver=_core)
 
 
-def _step_tool_tier(tool_name: str, step_args: dict[str, Any]) -> int:
-    return _forge_dispatch_mod._step_tool_tier(tool_name, step_args, registry=REGISTRY)
+def _step_tool_mutating(tool_name: str, step_args: dict[str, Any]) -> bool:
+    return _forge_dispatch_mod._step_tool_mutating(tool_name, step_args, registry=REGISTRY)
 
 
-def _forge_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    return _forge_dispatch_mod._forge_tier(args, _ctx, registry=REGISTRY)
+def _forge_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
+    return _forge_dispatch_mod._forge_mutating(args, _ctx, registry=REGISTRY)
 
 
 def v3_forge(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -962,7 +960,7 @@ def _register_builtin_desktop_tools() -> None:
             "arguments": {**_S},
         },
         required=("action",),
-        tier=_local_mcp_tier,
+        mutating=_local_mcp_mutating,
         handler=local_mcp,
     ))
     REGISTRY.register(ToolSpec(
@@ -1005,7 +1003,7 @@ def _register_builtin_desktop_tools() -> None:
             "depth": {"type": "INTEGER"},
         },
         required=("action",),
-        tier=_files_tier,
+        mutating=_files_mutating,
         verify=_verify_written,
         handler=v3_files,
     ))
@@ -1025,7 +1023,7 @@ def _register_builtin_desktop_tools() -> None:
             "timeout": {"type": "INTEGER"},
         },
         required=("command",),
-        tier=_shell_tier,
+        mutating=_shell_mutating,
         handler=v3_shell,
     ))
     REGISTRY.register(ToolSpec(
@@ -1056,7 +1054,7 @@ def _register_builtin_desktop_tools() -> None:
             "x2": {"type": "INTEGER"}, "y2": {"type": "INTEGER"},
         },
         required=("action",),
-        tier=_act_tier,
+        mutating=_act_mutating,
         handler=v3_act,
     ))
     REGISTRY.register(ToolSpec(
@@ -1084,7 +1082,7 @@ def _register_builtin_desktop_tools() -> None:
             "limit": {"type": "INTEGER"},
         },
         required=("action",),
-        tier=_browser_tier,
+        mutating=_browser_mutating,
         handler=v3_browser,
     ))
     REGISTRY.register(ToolSpec(
@@ -1123,7 +1121,7 @@ def _register_builtin_desktop_tools() -> None:
         required=("action",),
         handler=v3_mission,
     ))
-    from hark.tools.self_inspect import run_self_inspect, self_inspect_tier
+    from hark.tools.self_inspect import run_self_inspect, self_inspect_mutating
     REGISTRY.register(ToolSpec(
         name="self_inspect",
         label="Checked hark status",
@@ -1136,7 +1134,7 @@ def _register_builtin_desktop_tools() -> None:
             "value": {**_S},
         },
         required=("action",),
-        tier=self_inspect_tier,
+        mutating=self_inspect_mutating,
         handler=run_self_inspect,
     ))
     REGISTRY.register(ToolSpec(
@@ -1155,7 +1153,7 @@ def _register_builtin_desktop_tools() -> None:
             "target_ids": {**_S},
         },
         required=("action",),
-        tier=_forge_tier,
+        mutating=_forge_mutating,
         handler=v3_forge,
     ))
 

@@ -7,22 +7,23 @@ import hark_api
 import hark_core
 
 
-def test_scope_store_click_only_and_never_tier4():
+def test_scope_store_requires_verified_ui_click_receipt():
     store = ApprovalScopeStore()
-    # Review Focus #3: voice cannot grant scope
+    # Voice cannot grant scope; ui_click without a verified receipt cannot either
     with pytest.raises(PermissionError):
-        store.grant("files:write:hark", tier=2, source="voice")
+        store.grant("files:write:hark", source="voice")
     with pytest.raises(PermissionError):
-        store.grant("shell:destructive", tier=4, source="ui_click")
+        store.grant("shell:destructive", source="ui_click")
     queue = ApprovalQueue()
-    item = queue.propose("files", "Write a file", tier=2, payload={"path": "a.py"})
+    item = queue.propose("files", "Write a file", payload={"path": "a.py"})
     proof = queue.issue_proof(item.id, session_id="ui-session")
     receipt_item = queue.answer(item.id, True, source="ui_click", proof=proof["proof"], session_id="ui-session")
-    store.grant("files:write:hark", tier=2, source="ui_click", approval_receipt=receipt_item.approval_receipt)
-    assert store.is_allowed("files:write:hark", tier=2) is True
-    assert store.is_allowed("files:write:hark", tier=4) is False
+    store.grant("files:write:hark", source="ui_click", approval_receipt=receipt_item.approval_receipt)
+    assert store.is_allowed("files:write:hark") is True
+    assert store.is_allowed("files:write:hark", mutating=False) is True
+    assert store.is_allowed("other:scope") is False
     assert store.clear() == 1
-    assert store.is_allowed("files:write:hark", tier=2) is False
+    assert store.is_allowed("files:write:hark") is False
 
 
 def test_direct_parked_tool_auto_resumes_and_emits_sse(monkeypatch):
@@ -35,7 +36,7 @@ def test_direct_parked_tool_auto_resumes_and_emits_sse(monkeypatch):
             name="demo_write",
             description="d",
             label="Wrote",
-            tier=2,
+            mutating=True,
             handler=lambda args, ctx: (executed.append(args), {"status": "applied", "path": args["path"]})[1],
         )
     )
@@ -67,7 +68,7 @@ def test_direct_parked_tool_auto_resumes_and_emits_sse(monkeypatch):
 def test_voice_scope_grant_rejected_by_answer_sync(monkeypatch):
     q = ApprovalQueue()
     scopes = ApprovalScopeStore()
-    item = q.propose("files", "Write a.py", tier=2, payload={"tool": "files", "args": {"action": "write"}, "scope_key": "files:write:hark"})
+    item = q.propose("files", "Write a.py", payload={"tool": "files", "args": {"action": "write"}, "scope_key": "files:write:hark"})
     monkeypatch.setattr(hark_core, "APPROVAL_QUEUE", q)
     monkeypatch.setattr(hark_core, "APPROVAL_SCOPES", scopes)
     with pytest.raises(PermissionError):

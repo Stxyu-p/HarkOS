@@ -1,8 +1,9 @@
 """Smart Model Routing powered by gemini-decision-1 with strict fail-closed fallback.
 
-- ``classify_browser_click``: preserves Tiers 0 | 2 | 3 | 4; runs deterministic policy first
-  (never downgrading Tier 3/4), keeps generic/empty labels at Tier 2, and bounds optional
-  ``gemini-decision-1`` calls to a single <= 1.8s wall-clock deadline (failing closed to Tier 2).
+- ``classify_browser_click``: binary mutating verdict; runs deterministic policy first
+  (destructive/outbound can never be downgraded to read-only), keeps generic/empty
+  labels fail-closed mutating, and bounds optional ``gemini-decision-1`` calls to a
+  single <= 1.8s wall-clock deadline (fail-closed mutating on timeout/offline).
 - ``select_widget``: selects a starter Forge widget according to ``visual_widgets_mode``
   (``off`` | ``on_demand`` | ``smart_auto``).
 """
@@ -96,26 +97,25 @@ class SmartRouter:
         url: str = "",
         *,
         use_llm: bool = True,
-    ) -> int:
-        """Return safe approval tier (0 | 2 | 3 | 4) for a browser click target."""
+    ) -> bool:
+        """Return True when clicking this target is mutating (needs confirm-mode approval)."""
         clean = str(label or "").strip()
-        # 1. Empty or generic synthetic labels always fail-closed to Tier 2 (no LLM call)
+        # 1. Empty or generic synthetic labels always fail-closed to mutating (no LLM call)
         if not clean or _GENERIC_LABEL_RE.match(clean) or clean.lower().startswith(("control ", "button ", "link ")):
-            return 2
+            return True
 
-        # 2. Deterministic safety policy ALWAYS runs first — Tier 3/4 can NEVER be downgraded
+        # 2. Deterministic safety policy ALWAYS runs first — risky clicks stay mutating
         classified = policy_mod.classify_desktop_action("click", clean)
-        tier = int(classified.get("tier", 2))
-        if tier >= 3 or classified.get("risky"):
-            return max(2, min(tier, 4))
+        if classified.get("mutating") or classified.get("risky"):
+            return True
 
-        # 3. Deterministic benign read/navigation controls -> Tier 0
+        # 3. Deterministic benign read/navigation controls -> not mutating
         if _BENIGN_NAV_RE.search(clean):
-            return 0
+            return False
 
-        # 4. Ambiguous natural-language label -> bounded gemini-decision-1 check (fail-closed Tier 2)
+        # 4. Ambiguous natural-language label -> bounded gemini-decision-1 check (fail-closed)
         if not use_llm:
-            return 2
+            return True
 
         answers = self._ask_decision(
             f"Browser click target: label={clean!r}, url={str(url or '')[:160]!r}",
@@ -130,12 +130,8 @@ class SmartRouter:
         ans = answers.get("risk") if isinstance(answers, dict) else None
         val = str(ans.get("value") if isinstance(ans, dict) else (ans or "")).strip().lower()
         if val == "safe_read":
-            return 0
-        if val == "outbound":
-            return 3
-        if val == "destructive":
-            return 4
-        return 2  # Fail-closed on unknown/timeout/offline
+            return False
+        return True  # Fail-closed on state_change/outbound/destructive/unknown/timeout/offline
 
     def select_widget(
         self,

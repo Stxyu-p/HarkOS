@@ -2,7 +2,7 @@
 
 Enforces:
 - Canonical routine step tool allowlist (forbids recursion/perimeter tools).
-- Upfront max-tier calculation and non-escalating per-step execution.
+- Upfront mutation check and non-escalating per-step execution.
 - Runtime-safe rejection of banned model ``gemma-4-31b-it`` (raises ``ValueError``, never ``assert``).
 - Overlap detection (>= 0.72) proposing merge over duplication.
 - Verify-Before-Activate smoke testing for all 4 Forge kinds.
@@ -74,25 +74,24 @@ def render_routine_steps(steps: list[dict[str, Any]], params: dict[str, Any] | N
     return rendered, None
 
 
-def compute_routine_max_tier(
+def compute_routine_mutating(
     steps: list[dict[str, Any]],
     params: dict[str, Any] | None,
     *,
-    tier_fn: Callable[[str, dict[str, Any]], int],
-) -> tuple[int, list[str]]:
-    """Compute maximum tier across all rendered routine steps upfront (fail-closed)."""
+    mutating_fn: Callable[[str, dict[str, Any]], bool],
+) -> tuple[bool, list[str]]:
+    """Whether any rendered routine step is mutating, computed upfront (fail-closed: true on error)."""
     rendered, err = render_routine_steps(steps, params)
     if err:
-        return 4, [err]
-    max_t = 0
+        return True, [err]
     mutating_notes: list[str] = []
+    any_mutating = False
     for step in rendered:
-        t = int(tier_fn(step["tool"], step["args"]))
-        if t > max_t:
-            max_t = t
-        if t >= 2:
-            mutating_notes.append(f"T{t} {step['tool']}({json.dumps(step['args'], ensure_ascii=False)[:80]})")
-    return max_t, mutating_notes
+        m = bool(mutating_fn(step["tool"], step["args"]))
+        if m:
+            any_mutating = True
+            mutating_notes.append(f"{step['tool']}({json.dumps(step['args'], ensure_ascii=False)[:80]})")
+    return any_mutating, mutating_notes
 
 
 def verify_forge_item(item: dict[str, Any]) -> tuple[bool, str]:
@@ -138,8 +137,8 @@ def execute_routine(
     params: dict[str, Any] | None,
     *,
     tool_runner: Callable[[str, dict[str, Any], dict[str, Any]], dict[str, Any]],
-    tier_fn: Callable[[str, dict[str, Any]], int],
-    outer_approved_tier: int = 0,
+    mutating_fn: Callable[[str, dict[str, Any]], bool],
+    outer_approved_mutating: bool = False,
     approval_source: str = "",
 ) -> dict[str, Any]:
     """Execute routine steps sequentially with strict non-escalating approval propagation."""
@@ -150,13 +149,12 @@ def execute_routine(
 
     results: list[dict[str, Any]] = []
     for idx, step in enumerate(rendered, start=1):
-        step_tier = int(tier_fn(step["tool"], step["args"]))
-        # NEVER escalate approval past outer_approved_tier and NEVER bypass Tier 4 ui_click
+        step_mutating = bool(mutating_fn(step["tool"], step["args"]))
+        # NEVER escalate: a mutating step runs only when the outer call was approved.
         step_ctx: dict[str, Any] = {}
-        if step_tier <= outer_approved_tier and (step_tier < 4 or approval_source == "ui_click"):
-            if step_tier >= 2:
-                step_ctx["approved"] = True
-                step_ctx["approval_source"] = approval_source or "ui_click"
+        if step_mutating and outer_approved_mutating:
+            step_ctx["approved"] = True
+            step_ctx["approval_source"] = approval_source or "ui_click"
         out = tool_runner(step["tool"], step["args"], step_ctx)
         results.append({"step": idx, "tool": step["tool"], "output": out})
         if isinstance(out, dict) and (out.get("error") or out.get("status") == "needs_approval"):

@@ -1,9 +1,10 @@
 """Unified declarative ToolSpec and ToolPipeline middleware for hark v3.
 
 Execution order in ToolPipeline.execute():
-  Enabled Check -> Secret Guard -> Tier Check (parks Tier 2/3/4 in ApprovalQueue;
-  Tier 4 click_only!) -> ProgressBus Emit (start) -> Handler -> Optional Verify-After-Act
-  -> Optional Trimtok Fold (fail-open) -> ProgressBus Emit (done/error) + Incident Callback.
+  Enabled Check -> Secret Guard -> Approval Gate (mode: confirm parks mutating
+  actions in ApprovalQueue; yolo runs everything) -> ProgressBus Emit (start)
+  -> Handler -> Optional Verify-After-Act -> Optional Trimtok Fold (fail-open)
+  -> ProgressBus Emit (done/error) + Incident Callback.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Any, Callable, Optional, Union
 
 from hark.core.policy import secret_block_reason as _policy_secret_reason
 
-TierResolver = Union[int, Callable[[dict[str, Any], dict[str, Any]], int]]
+MutatingResolver = Union[bool, Callable[[dict[str, Any], dict[str, Any]], bool]]
 ToolHandler = Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
 VerifyHook = Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], Optional[dict[str, Any]]]
 IncidentHook = Callable[[str, str, dict[str, Any], dict[str, Any]], None]
@@ -42,7 +43,7 @@ class ToolSpec:
     label: str
     properties: dict[str, Any] = field(default_factory=dict)
     required: tuple[str, ...] = ()
-    tier: TierResolver = 0
+    mutating: MutatingResolver = False
     progress_label: str = ""
     setting: Optional[str] = None
     default_enabled: bool = True
@@ -69,9 +70,9 @@ class ToolSpec:
             return False
         return True if self.setting is None else bool(settings.get(self.setting, self.default_enabled))
 
-    def resolve_tier(self, args: dict[str, Any], ctx: dict[str, Any]) -> int:
-        raw = self.tier(args, ctx) if callable(self.tier) else self.tier
-        return max(0, min(4, int(raw)))
+    def resolve_mutating(self, args: dict[str, Any], ctx: dict[str, Any]) -> bool:
+        raw = self.mutating(args, ctx) if callable(self.mutating) else self.mutating
+        return bool(raw)
 
 
 class ToolRegistry:
@@ -114,7 +115,6 @@ def _scan_value_for_secrets(val: Any, key: str, checker: Callable[[str], Optiona
         s = val.strip()
         if not s:
             return None
-        # Decode JSON object strings (e.g. forge.params / local_mcp.arguments) before secret scanning.
         if key.lower() in ("params", "arguments") and s.startswith("{") and s.endswith("}"):
             try:
                 import json as _json
@@ -161,7 +161,7 @@ def _emit(bus: Any, kind: str, step: str, detail: str, *, status: str = "working
 
 
 def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
-    """Derive a stable call-scoped permission key for Tier 2-3 approvals (zero subprocess spawns)."""
+    """Derive a stable call-scoped permission key for mutating approvals (zero subprocess spawns)."""
     name = str(tool_name or "").strip().lower()
     a = args if isinstance(args, dict) else {}
     if name == "files":
@@ -170,7 +170,6 @@ def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
         if not raw:
             return f"files:{action}:workspace"
         parts = [p for p in raw.split("/") if p and not re.fullmatch(r"[A-Za-z]:", p)]
-        # Scope to the file's own folder: one grant must never cover a whole drive.
         folder = "/".join(parts[:-1]) or "_root_"
         return f"files:{action}:{folder[-80:]}"
     if name == "browser":
@@ -207,11 +206,10 @@ def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
         return ""
     if name == "shell":
         return "shell:workspace"
-    return f"{name}:tier2"
+    return f"{name}:mutating"
 
 
 def _default_summary(spec: Any, args: dict[str, Any]) -> str:
-    """What the user is actually approving: the command or the path, not the tool's name."""
     name = str(getattr(spec, "name", "") or "")
     if name == "shell":
         cmd = " ".join(str(args.get("command") or "").split())[:120]
@@ -229,24 +227,51 @@ def _default_summary(spec: Any, args: dict[str, Any]) -> str:
     return f"{getattr(spec, 'progress_label', '') or getattr(spec, 'label', '')} ({name})"
 
 
-def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], tier: int,
+def _default_detail(spec: Any, args: dict[str, Any]) -> str:
+    """Approval detail for the pre-handler park: enough for the user to judge the change."""
+    name = str(getattr(spec, "name", "") or "")
+    if name == "files":
+        act = str(args.get("action") or "").strip().lower()
+        path = str(args.get("path") or "").strip()
+        old = str(args.get("old") or "")
+        new = str(args.get("new") or "")
+        parts = [f"{act} {path}".strip()]
+        if old:
+            parts.append(f"- {old[:400]}")
+        if new:
+            parts.append(f"+ {new[:400]}")
+        edits = args.get("edits")
+        if isinstance(edits, list) and edits:
+            for e in edits[:5]:
+                if isinstance(e, dict):
+                    if e.get("old"):
+                        parts.append(f"- {str(e.get('old'))[:200]}")
+                    if e.get("new"):
+                        parts.append(f"+ {str(e.get('new'))[:200]}")
+        return "\n".join(p for p in parts if p)[:1200]
+    if name == "shell":
+        cmd = " ".join(str(args.get("command") or "").split())[:400]
+        if cmd:
+            return f"Run: {cmd}"
+    return f"Mutating action requested for {name} (confirm mode)"
+
+
+def _propose(queue: Any, spec: ToolSpec, args: dict[str, Any], mutating: bool = True,
              retry: Optional[Callable[[Any, bool], Any]] = None,
              summary: str = "", detail: str = "") -> dict[str, Any]:
     summary = summary or _default_summary(spec, args)
-    detail = detail or f"Tier {tier} action requested for {spec.name}"
+    detail = detail or _default_detail(spec, args)
     scope_key = derive_scope_key(spec.name, args)
     payload = {"tool": spec.name, "args": dict(args), "scope_key": scope_key}
     if queue is not None and callable(getattr(queue, "propose", None)):
-        item = queue.propose(action=spec.name, summary=summary, detail=detail, tier=tier,
+        item = queue.propose(action=spec.name, summary=summary, detail=detail, mutating=mutating,
                              payload=payload, callback=retry)
         approval_id = str(item.get("id", "")) if isinstance(item, dict) else str(getattr(item, "id", ""))
-        click_only = bool(item.get("click_only", tier >= 4)) if isinstance(item, dict) else bool(getattr(item, "click_only", tier >= 4))
     else:
         approval_id = f"apr_{uuid.uuid4().hex[:10]}"
-        click_only = tier >= 4
     return {
         "status": "needs_approval", "approval_id": approval_id, "action": spec.name,
-        "summary": summary, "detail": detail, "tier": tier, "click_only": click_only,
+        "summary": summary, "detail": detail, "mutating": bool(mutating),
         "scope_key": scope_key,
     }
 
@@ -296,14 +321,14 @@ class ToolPipeline:
         self.incident_callback = incident_callback
         self._secret_checker = secret_checker or _policy_secret_check
 
-    def _scope_allows(self, scope_key: str, tier: int) -> bool:
-        if tier >= 4 or self.scope_store is None:
+    def _scope_allows(self, scope_key: str, mutating: bool = True) -> bool:
+        if self.scope_store is None:
             return False
         fn = getattr(self.scope_store, "is_allowed", None)
         if not callable(fn):
             return False
         try:
-            return bool(fn(scope_key, tier))
+            return bool(fn(scope_key, mutating))
         except Exception:
             return False
 
@@ -339,68 +364,64 @@ class ToolPipeline:
             self._notify_incident(name, err, call_args, call_ctx)
             return {"error": err, "code": "unknown_tool"}
 
-        # 1. Enabled Check
         if not spec.delegate_gate and not spec.is_enabled(self._load_settings(call_ctx)):
             return {"error": f"Tool '{spec.name}' is disabled ({spec.setting}).", "code": "disabled", "tool": spec.name}
 
-        # 2. Secret Guard
         if secret_reason := _scan_args_for_secrets(call_args, self._secret_checker):
             self._notify_incident(spec.name, secret_reason, call_args, call_ctx)
             return {"error": secret_reason, "code": "secret_blocked", "tool": spec.name}
 
-        # 3. Tier Check (parks Tier 2/3/4; Tier 4 requires UI click_only)
-        tier = spec.resolve_tier(call_args, call_ctx)
-        # Approval is trusted context supplied by the host/ApprovalQueue only.
-        # Never accept a model-controlled tool argument as authorization.
-        approved = bool(call_ctx.get("approved"))
-        source = str(call_ctx.get("approval_source") or ("ui_click" if approved else "unknown"))
+        mutating = spec.resolve_mutating(call_args, call_ctx)
+        approval_mode = str(self._load_settings(call_ctx).get("approval_mode") or "confirm").strip().lower()
+        if approval_mode not in ("confirm", "yolo"):
+            approval_mode = "confirm"
+        if approval_mode == "yolo" and mutating:
+            approved = True
+            call_ctx["approved"] = True
+            call_ctx["approval_source"] = "auto_yolo"
+            source = "auto_yolo"
+        else:
+            approved = bool(call_ctx.get("approved"))
+            source = str(call_ctx.get("approval_source") or ("ui_click" if approved else approval_mode))
         scope_key = derive_scope_key(spec.name, call_args)
-        if not approved and 2 <= tier < 4 and self._scope_allows(scope_key, tier):
+        if mutating and not approved and self._scope_allows(scope_key, mutating):
             approved = True
             source = "scope_grant"
             call_ctx["approved"] = True
             call_ctx["approval_source"] = source
-        if tier >= 4 and approved and source != "ui_click":
-            err = "Tier 4 approvals require explicit UI click; voice approval is forbidden."
-            self._notify_incident(spec.name, err, call_args, call_ctx)
-            return {"error": err, "code": "click_only_required", "tier": tier, "click_only": True, "tool": spec.name}
-        if tier >= 2 and not approved:
+        if mutating and not approved:
             if call_ctx.get("mission"):
-                # MissionRunner parks its own approval (it needs mission_id) and re-runs the
-                # tool itself; a callback here would execute the same action twice.
-                return {"status": "needs_approval", "tier": tier, "click_only": tier >= 4,
+                return {"status": "needs_approval", "mutating": True, "approval_mode": approval_mode,
                         "summary": f"{spec.progress_label or spec.label} ({spec.name})",
-                        "detail": f"Tier {tier} action requested for {spec.name}"}
-            retry = lambda item, ok: ok and self.execute(  # noqa: E731 - one closure, no helper needed
+                        "detail": f"Mutating action requested for {spec.name}"}
+            retry = lambda item, ok: ok and self.execute(                                              
                 spec.name, args, {**call_ctx, "approved": True, "approval_source": getattr(item, "decision_source", None) or "ui_click"})
-            parked = _propose(self.approval_queue, spec, call_args, tier, retry)
+            parked = _propose(self.approval_queue, spec, call_args, mutating, retry)
+            parked["approval_mode"] = approval_mode
             _emit(self.progress_bus, "approval", spec.progress_label or spec.label,
-                  f"Waiting for Tier {tier} approval", status="waiting_approval",
-                  meta={"tool": spec.name, "tier": tier, "click_only": parked["click_only"]})
+                  "Waiting for approval (confirm mode)", status="waiting_approval",
+                  meta={"tool": spec.name, "mutating": True, "approval_mode": approval_mode})
             return parked
 
-        # 4. ProgressBus Emit (start)
         step = spec.progress_label or spec.label
         t0 = time.monotonic()
         _emit(self.progress_bus, "tool", step, f"Running {spec.name}", status="working", pct=0,
-              meta={"tool": spec.name, "tier": tier})
+              meta={"tool": spec.name, "mutating": mutating})
 
-        # 5. Handler
         try:
             result = spec.handler(call_args, call_ctx)
             if not isinstance(result, dict):
                 result = {"result": result}
         except Exception as exc:
             err = f"{type(exc).__name__}: {exc}"
-            _emit(self.progress_bus, "tool", step, err, status="error", meta={"tool": spec.name, "tier": tier})
+            _emit(self.progress_bus, "tool", step, err, status="error", meta={"tool": spec.name, "mutating": mutating})
             self._notify_incident(spec.name, err, call_args, call_ctx)
             return {"error": err, "code": "handler_exception", "tool": spec.name}
 
-        # 5b. A handler that previews its own change parks through the same gate
-        if result.get("status") == "needs_approval" and not call_ctx.get("approved"):
-            handler_tier = int(result.get("tier") or 2)
+        if result.get("status") == "needs_approval" and not approved:
+            handler_mutating = bool(result.get("mutating", mutating))
             carry = dict(result.get("approval_ctx") or {})
-            if 2 <= handler_tier < 4 and self._scope_allows(scope_key, handler_tier):
+            if handler_mutating and self._scope_allows(scope_key, handler_mutating):
                 return self.execute(
                     spec.name, call_args,
                     {**call_ctx, "approved": True, "approval_source": "scope_grant", **carry},
@@ -414,24 +435,21 @@ class ToolPipeline:
                 return self.execute(spec.name, call_args,
                                     {**call_ctx, "approved": True, "approval_source": getattr(item, "decision_source", None) or "ui_click", **_carry})
 
-            parked = _propose(self.approval_queue, spec, call_args, handler_tier, retry_handler,
+            parked = _propose(self.approval_queue, spec, call_args, handler_mutating, retry_handler,
                               summary=str(result.get("summary") or ""),
                               detail=str(result.get("detail") or result.get("diff") or ""))
-            parked["click_only"] = bool(result.get("click_only", handler_tier >= 4))
+            parked["approval_mode"] = approval_mode
             _emit(self.progress_bus, "approval", spec.progress_label or spec.label,
-                  f"Waiting for Tier {handler_tier} approval", status="waiting_approval",
-                  meta={"tool": spec.name, "tier": handler_tier, "click_only": parked["click_only"]})
+                  "Waiting for approval (confirm mode)", status="waiting_approval",
+                  meta={"tool": spec.name, "mutating": handler_mutating, "approval_mode": approval_mode})
             return parked
 
-        # 6. Optional Verify-After-Act
         verify_hook = spec.verify or call_ctx.get("verify_after_act")
         if callable(verify_hook) and not result.get("error"):
             try:
                 if (vres := verify_hook(call_args, result, call_ctx)) is not None:
                     result = {**result, "verification": vres}
                     # A failed postcondition is a failed tool call, not a successful
-                    # action with an informational warning. Propagate it to callers
-                    # and the progress bus so missions cannot report false success.
                     if isinstance(vres, dict) and vres.get("ok") is False and not result.get("error"):
                         result["error"] = str(vres.get("error") or "Post-action verification failed.")
                         result["code"] = "verification_failed"
@@ -442,13 +460,11 @@ class ToolPipeline:
                     result["error"] = verify_error
                     result["code"] = "verification_failed"
 
-        # 7. Optional Trimtok Fold (fail-open)
         tk_kind = spec.trimtok_kind or call_ctx.get("trimtok_kind")
         if tk_kind and self.trimtok_bridge is not None:
             result = _fold_trimtok(self.trimtok_bridge, result, str(tk_kind))
 
         elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
-        # 8. ProgressBus Emit (done/error) + Incident Callback on errors and failed postconditions.
         verification = result.get("verification")
         verification_failed = isinstance(verification, dict) and verification.get("ok") is False
         if result.get("error") or result.get("ok") is False or verification_failed:
@@ -456,9 +472,9 @@ class ToolPipeline:
                 verification.get("error") if verification_failed else ""
             ) or "tool returned ok=False")
             _emit(self.progress_bus, "tool", step, err_msg[:200], status="error",
-                  meta={"tool": spec.name, "tier": tier, "elapsed_ms": elapsed_ms})
+                  meta={"tool": spec.name, "mutating": mutating, "elapsed_ms": elapsed_ms})
             self._notify_incident(spec.name, err_msg, call_args, call_ctx)
         else:
             _emit(self.progress_bus, "tool", step, f"Finished {spec.name}", status="done", pct=100,
-                  meta={"tool": spec.name, "tier": tier, "elapsed_ms": elapsed_ms})
+                  meta={"tool": spec.name, "mutating": mutating, "elapsed_ms": elapsed_ms})
         return result

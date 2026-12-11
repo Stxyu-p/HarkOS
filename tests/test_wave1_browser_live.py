@@ -32,19 +32,19 @@ def test_browser_open_refusal_names_the_tool_to_use_instead():
         assert needle in res["error"], res["error"]
 
 
-def test_browser_tiers_read_tier0_unlabeled_tier2_destructive_tier4(monkeypatch):
+def test_browser_mutating_reads_free_unlabeled_and_destructive_mutating(monkeypatch):
     assert hark_core.DEFAULT_SETTINGS["browser_tools"] is True
     for act in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot"):
-        assert hark_tools._browser_tier({"action": act}, {}) == 0
-    assert hark_tools._browser_tier({"action": "media_tab", "media_action": "seek", "seek": "+30"}, {}) == 1
+        assert hark_tools._browser_mutating({"action": act}, {}) is False
+    assert hark_tools._browser_mutating({"action": "media_tab", "media_action": "seek", "seek": "+30"}, {}) is False
 
     monkeypatch.setattr(
         "hark.tools.browser.SESSION.label_for_ref",
         lambda ref: {1: "Next chapter", 2: "", 3: "Delete account"}.get(int(ref), ""),
     )
-    assert hark_tools._browser_tier({"action": "click", "ref": 1}, {}) == 0
-    assert hark_tools._browser_tier({"action": "click", "ref": 2}, {}) == 2
-    assert hark_tools._browser_tier({"action": "click", "ref": 3}, {}) == 4
+    assert hark_tools._browser_mutating({"action": "click", "ref": 1}, {}) is False
+    assert hark_tools._browser_mutating({"action": "click", "ref": 2}, {}) is True
+    assert hark_tools._browser_mutating({"action": "click", "ref": 3}, {}) is True
 
 
 def test_bsk_driver_media_tab_and_playwright_fallback_error():
@@ -938,7 +938,7 @@ def test_browser_open_is_explicit_recovery_from_unavailable_pinned_bsk(monkeypat
     assert invalidations == [True]
 
 
-def test_browser_tier_does_not_use_stale_bsk_labels_when_playwright_is_pinned(monkeypatch):
+def test_browser_mutating_does_not_use_stale_bsk_labels_when_playwright_is_pinned(monkeypatch):
     from hark.llm import router
     from hark.tools import browser as web
     from hark.tools.browser import BrowserSession
@@ -948,7 +948,7 @@ def test_browser_tier_does_not_use_stale_bsk_labels_when_playwright_is_pinned(mo
         def classify_browser_click(self, label, url):
             assert label == ""
             assert url == ""
-            return 2
+            return True
 
     session = BrowserSession()
     setattr(session, "_hark_browser_provider", "playwright")
@@ -958,7 +958,7 @@ def test_browser_tier_does_not_use_stale_bsk_labels_when_playwright_is_pinned(mo
     monkeypatch.setattr(type(BSK_DRIVER), "active_tab_url", property(lambda self: "https://bank.example"))
     monkeypatch.setattr(router, "SMART_ROUTER", Router())
 
-    assert hark_tools._browser_tier({"action": "click", "ref": 1}, {}) == 2
+    assert hark_tools._browser_mutating({"action": "click", "ref": 1}, {}) is True
 
 
 def test_bsk_only_actions_do_not_switch_a_pinned_playwright_session(monkeypatch):

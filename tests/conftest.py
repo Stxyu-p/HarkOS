@@ -62,7 +62,18 @@ def home(tmp_path, monkeypatch):
 @pytest.fixture
 def core():
     import hark_core
-    return importlib.reload(hark_core)
+    mod = importlib.reload(hark_core)
+    # Scope grants are process-global singletons; clear them so a grant from
+    # one test cannot silently approve a mutating tool in the next.
+    try:
+        mod.APPROVAL_SCOPES.clear()
+    except Exception:
+        pass
+    try:
+        mod.APPROVAL_QUEUE.clear()
+    except Exception:
+        pass
+    return mod
 
 
 # ---------------------------------------------------------------------------

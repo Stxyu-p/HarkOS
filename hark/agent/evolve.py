@@ -2,7 +2,7 @@
 
 Logs tool failures/corrections, learns personal dictionary & aliases with
 anti-junk gating, maintains an append-only Evolution Ledger, and verifies
-code patches before submitting Tier 4 click-only approvals with 1-click undo.
+code patches before submitting mutating approvals with 1-click undo.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ def _now_iso() -> str:
 
 
 def _default_base_dir() -> Path:
-    """Use the same per-user root as config, MCP, and other HARK-owned state."""
     return resolve_user_paths().root
 
 
@@ -52,7 +51,6 @@ _SECRET_BARE_ASSIGNMENT_RE = re.compile(
 
 
 def _redact_text(value: Any, limit: int = 1000) -> str:
-    """Remove common credential forms and home-directory usernames from persisted text."""
     text = str(value or "").strip()
     if not text:
         return ""
@@ -75,20 +73,10 @@ def _redact_text(value: Any, limit: int = 1000) -> str:
 
 
 def _incident_signature(error: Any) -> str:
-    """Reduce an error to the signal that identifies its root cause.
-
-    Fingerprints must not split one recurring failure into a new row every
-    time a producer appends a hint after the first sentence.  The browser
-    URL guard is the observed case: the same ``open`` refusal is emitted
-    with different schemes, with no hint, and with long 'use act(...)'
-    guidance attached to the same first sentence.
-    """
     text = _norm_key(error)
     text = re.sub(r"\(scheme '[^']+' is not allowed\)", "", text)
     text = re.sub(r"\s+([.!?])", r"\1", text)
     head = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0].strip()
-    # Keep a one-sentence browser refusal whole; generic messages collapse
-    # to their first sentence so trailing advice cannot fork the group.
     return head or text
 
 
@@ -98,7 +86,6 @@ def _incident_fingerprint(tool: Any, error: Any) -> str:
 
 
 def _sanitize_context(value: Any, key: str = "", depth: int = 0) -> Any:
-    """Bound context size and redact credential-like fields recursively."""
     if _SECRET_FIELD_RE.search(str(key or "")):
         return "[REDACTED]"
     if depth >= 4:
@@ -190,8 +177,6 @@ class EvolutionEngine:
         now = _now_iso()
         with self._lock:
             rows = _read_jsonl(self.incidents_path)
-            # Match a canonical fingerprint first, then legacy stored
-            # fingerprints that normalize to the same root-cause signature.
             aliases = {
                 str(row.get("fingerprint") or "")
                 for row in rows
@@ -213,10 +198,6 @@ class EvolutionEngine:
                 return dict(entry, deduplicated=False)
 
             stored_fp = str(first.get("fingerprint") or fingerprint)
-            # Running total per stored alias: base + occurrence rows are
-            # separate physical events, so count rows per alias and sum
-            # aliases.  `count` on a row is a historical running total for
-            # whichever alias was merged last and must NOT be summed —
             # doing so double-counts after every merge.
             per_alias: dict[str, int] = {a: 0 for a in aliases}
             for row in rows:
@@ -241,8 +222,6 @@ class EvolutionEngine:
             rows = _read_jsonl(self.incidents_path)
         legacy: list[dict[str, Any]] = []
         grouped: dict[str, dict[str, Any]] = {}
-        # Physical events per canonical signature: every base/occurrence row
-        # is one event.  Row-level `count` values are historical running
         # totals and must never be summed (that double-counts merges).
         event_counts: dict[str, int] = {}
         last_seen_by_key: dict[str, str] = {}
@@ -253,8 +232,6 @@ class EvolutionEngine:
                 continue
             key = _incident_fingerprint(row.get("tool", ""), row.get("error", "")) if row.get("kind") != "occurrence" else ""
             if row.get("kind") == "occurrence":
-                # Occurrence rows carry no tool/error of their own; resolve
-                # them through the base row that shares their fingerprint.
                 base = next((r for r in rows if str(r.get("fingerprint") or "") == fingerprint and r.get("kind") != "occurrence"), None)
                 if base is None:
                     continue
@@ -465,7 +442,6 @@ class EvolutionEngine:
     })
 
     def _run_test_cmd(self, test_cmd: str | Sequence[str], cwd: Path, timeout: int) -> tuple[bool, str]:
-        """Run pytest only, without a shell, inside the isolated verification workspace."""
         try:
             argv = self._split_test_cmd(test_cmd)
             if not argv:
@@ -573,9 +549,9 @@ class EvolutionEngine:
         if approval_queue is not None:
             item = approval_queue.propose(
                 action="dev_evolution_patch", summary=f"Apply verified evolution patch to {target.name}",
-                detail=diff_str, tier=4,
+                detail=diff_str, mutating=True,
                 payload={"entry_id": entry_id, "incident_id": str(incident_id or ""), "target_file": str(target),
-                         "diff": diff_str, "test_output": output[:1200], "click_only": True},
+                         "diff": diff_str, "test_output": output[:1200]},
             )
             approval_id = str(item.get("id") if isinstance(item, dict) else getattr(item, "id", ""))
 
@@ -585,7 +561,7 @@ class EvolutionEngine:
             "test_output": output, "snapshot_path": str(snap_path), "patch_path": str(patch_path),
             "project_root": str(project_root), "relative_target": relative_target.as_posix(),
             "baseline_sha256": baseline_sha, "patch_sha256": patch_sha,
-            "tier": 4, "click_only": True, "approval_id": approval_id,
+            "mutating": True, "approval_id": approval_id,
         }
         with self._lock:
             _append_jsonl(self.ledger_path, rec)
@@ -594,7 +570,7 @@ class EvolutionEngine:
     def apply_evolution(self, entry_id: str, *, approved_source: str = "ui_click") -> dict[str, Any]:
         """Apply a verified patch only if the live file still matches the tested baseline."""
         if approved_source != "ui_click":
-            raise PermissionError("Tier 4 dev evolution patches require explicit UI click approval.")
+            raise PermissionError("Dev evolution patches require explicit UI click approval.")
         entry = self.get_entry(entry_id)
         if not entry:
             raise KeyError(f"Unknown evolution entry '{entry_id}'")

@@ -2,7 +2,7 @@
 
 from .registry import ToolPipeline, ToolRegistry, ToolSpec
 from .files import (
-    classify_write_tier,
+    write_is_mutating,
     fs_find,
     fs_grep,
     fs_list,
@@ -12,7 +12,7 @@ from .files import (
     is_secret_path,
     resolve_scoped_path,
 )
-from .shell import classify_shell_tier, win_run
+from .shell import classify_shell, win_run
 from .desktop import (
     MouseGuard,
     _UiaWorker,
@@ -41,9 +41,9 @@ from .vision import (
 
 __all__ = [
     "ToolSpec", "ToolRegistry", "ToolPipeline",
-    "is_secret_path", "resolve_scoped_path", "classify_write_tier",
+    "is_secret_path", "resolve_scoped_path", "write_is_mutating",
     "fs_list", "fs_find", "fs_read", "fs_grep", "fs_write", "fs_undo",
-    "classify_shell_tier", "win_run",
+    "classify_shell", "win_run",
     "MouseGuard", "_UiaWorker", "verify_uia_diff", "parse_hotkey",
     "list_windows", "focus_window", "desktop_scroll", "desktop_click_point",
     "desktop_drag", "desktop_type", "desktop_hotkey",

@@ -77,7 +77,6 @@ def project_file(relative: Any) -> Path:
 
 
 def _near_miss(raw: Any) -> str:
-    """Same file name elsewhere in the project, so a wrong path fixes itself in one turn."""
     root = project_root()
     want = str(raw or "").strip().replace("\\", "/").split("/")[-1].lower()
     if root is None or not want:
@@ -148,7 +147,6 @@ def read_project_file(args: dict[str, Any]) -> dict[str, Any]:
                 "to": offset + len(window) - 1,
                 "text": "\n".join(f"{offset + i:>5}  {line}" for i, line in enumerate(window))}
 
-    # Large file (>200 KB): stream only the requested line window instead of rejecting the file.
     offset = _int_arg(args.get("offset"), 1, 1, 10_000_000)
     end_line = offset + limit - 1
     window_lines: list[str] = []
@@ -244,7 +242,6 @@ def grep_project(args: dict[str, Any]) -> dict[str, Any]:
             "truncated": len(hits) >= limit}
 
 
-# ── one narrow edit, held for approval ──────────────────────────────────────────────────────────
 
 _EDIT_TTL = 120.0
 _EDIT_LOCK = threading.Lock()
@@ -310,11 +307,11 @@ def edit_project_file(args: dict[str, Any]) -> dict[str, Any]:
         _EDIT_PENDING[scope] = {
             "id": token, "path": path, "rel": str(args.get("path")), "op": op,
             "before": before, "after": after, "line": line, "text": updated,
-            "digest": digest, "tier": 2, "click_only": False, "at": time.time(),
+            "digest": digest, "mutating": True, "at": time.time(),
         }
     change = {
         "id": token, "path": str(args.get("path")), "op": op, "line": line,
-        "before": before[:400], "after": after[:400], "tier": 2, "click_only": False,
+        "before": before[:400], "after": after[:400], "mutating": True,
     }
     return {"status": "needs_approval", **change, "edit_approval": change,
             "note": "Nothing was written. Say what will change in one sentence and ask the user to "
@@ -322,13 +319,24 @@ def edit_project_file(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def edit_requires_click(edit_id: str = "") -> bool:
-    """Whether the current parked edit is explicitly classified as click-only Tier 4."""
+    """Whether the current parked edit requires a verified UI click.
+
+    No tier exists anymore: a parked edit is mutating. Confirm mode answers
+    by UI click with proof, unless voice_approval is on — then voice (this
+    session's own recognized approval utterance) may answer too.
+    """
     scope = edit_scope_key()
     with _EDIT_LOCK:
         pending = _EDIT_PENDING.get(scope)
         if not pending or (edit_id and edit_id != pending["id"]):
             return False
-        return bool(pending.get("click_only") or int(pending.get("tier") or 0) >= 4)
+    if not pending.get("mutating"):
+        return False
+    try:
+        settings = _core().load_settings()
+    except Exception:
+        settings = {}
+    return not bool(settings.get("voice_approval"))
 
 
 def issue_edit_proof(edit_id: str, *, session_id: str, approve: bool = True, ttl: float = 60.0) -> dict[str, Any]:
@@ -347,8 +355,7 @@ def issue_edit_proof(edit_id: str, *, session_id: str, approve: bool = True, ttl
             "path": pending["rel"],
             "op": pending["op"],
             "digest": pending["digest"],
-            "tier": int(pending.get("tier") or 0),
-            "click_only": bool(pending.get("click_only")),
+            "mutating": bool(pending.get("mutating")),
             "__approval_decision__": bool(approve),
         }
         tid = str(pending["id"])
@@ -368,8 +375,7 @@ def verify_edit_proof(edit_id: str, proof: Optional[str], *, session_id: Optiona
             "path": pending["rel"],
             "op": pending["op"],
             "digest": pending["digest"],
-            "tier": int(pending.get("tier") or 0),
-            "click_only": bool(pending.get("click_only")),
+            "mutating": bool(pending.get("mutating")),
             "__approval_decision__": bool(approve),
         }
         tid = str(pending["id"])
@@ -433,7 +439,7 @@ def undo_project_file(args: dict[str, Any]) -> dict[str, Any]:
 def capture_windows(out: Path, max_width: int) -> None:
     """Capture primary screen to JPEG using PIL.ImageGrab or ffmpeg gdigrab (avoids PowerShell AMSI blocks)."""
     try:
-        from PIL import ImageGrab  # type: ignore[import-not-found]
+        from PIL import ImageGrab                                  
         img = ImageGrab.grab()
         if img.width > max_width:
             ratio = max_width / float(img.width)

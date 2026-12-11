@@ -17,7 +17,7 @@ from hark.core.approvals import ApprovalQueue
 from hark.core.events import ProgressBus
 from hark.tools.registry import ToolPipeline, ToolRegistry, ToolSpec
 from hark.tools.files import (
-    classify_write_tier,
+    write_is_mutating,
     fs_find,
     fs_grep,
     fs_list,
@@ -26,7 +26,7 @@ from hark.tools.files import (
     fs_write,
     is_secret_path,
 )
-from hark.tools.shell import classify_shell_tier, win_run
+from hark.tools.shell import classify_shell, win_run
 from hark.tools import desktop
 from hark.tools.desktop import MouseGuard, _UiaWorker, parse_hotkey, verify_uia_diff
 from hark.tools import vision
@@ -51,7 +51,7 @@ from hark.plugins.trinity import (
 # 1. ToolPipeline & ToolRegistry
 # ---------------------------------------------------------------------------
 
-def test_tool_pipeline_middleware_order_and_tier_gates() -> None:
+def test_tool_pipeline_middleware_order_and_approval_gates() -> None:
     reg = ToolRegistry()
     bus = ProgressBus()
     queue = ApprovalQueue()
@@ -63,7 +63,7 @@ def test_tool_pipeline_middleware_order_and_tier_gates() -> None:
         progress_label="Reading document",
         description="Read a doc",
         setting="file_tools",
-        tier=0,
+        mutating=False,
         trimtok_kind="tool",
         verify=lambda args, res, ctx: {"ok": True, "checked": args.get("path")},
         handler=lambda args, ctx: {"text": "x" * 1000, "path": args.get("path")},
@@ -72,14 +72,14 @@ def test_tool_pipeline_middleware_order_and_tier_gates() -> None:
         name="edit_doc",
         label="Edit document",
         description="Edit a doc",
-        tier=lambda args, ctx: 4 if args.get("destructive") else 2,
+        mutating=lambda args, ctx: bool(args.get("destructive")),
         handler=lambda args, ctx: {"status": "edited", "path": args.get("path")},
     ))
     reg.register(ToolSpec(
         name="boom_tool",
         label="Boom",
         description="Always raises",
-        tier=0,
+        mutating=False,
         handler=lambda args, ctx: (_ for _ in ()).throw(RuntimeError("kaboom")),
     ))
 
@@ -105,7 +105,7 @@ def test_tool_pipeline_middleware_order_and_tier_gates() -> None:
     assert secret["code"] == "secret_blocked"
     assert any(name == "read_doc" for name, _ in incidents)
 
-    # Tier 0 runs -> progress start/done -> verify-after-act -> trimtok fold
+    # Free (non-mutating) action runs -> progress start/done -> verify-after-act -> trimtok fold
     ok = pipe.execute("read_doc", {"path": "README.md"})
     assert ok["verification"] == {"ok": True, "checked": "README.md"}
     assert ok["_trimtok_folded"] is True
@@ -114,33 +114,21 @@ def test_tool_pipeline_middleware_order_and_tier_gates() -> None:
     assert any(e["status"] == "working" for e in events)
     assert any(e["status"] == "done" for e in events)
 
-    # Tier 2 parks in ApprovalQueue (not click_only)
-    parked2 = pipe.execute("edit_doc", {"path": "a.py"})
-    assert parked2["status"] == "needs_approval"
-    assert parked2["tier"] == 2
-    assert parked2["click_only"] is False
-    assert parked2["approval_id"]
+    # Non-mutating edit runs without parking
+    free_edit = pipe.execute("edit_doc", {"path": "a.py"})
+    assert free_edit["status"] == "edited"
 
-    # Tier 4 parks as click_only=True
-    parked4 = pipe.execute("edit_doc", {"path": "a.py", "destructive": True})
-    assert parked4["status"] == "needs_approval"
-    assert parked4["tier"] == 4
-    assert parked4["click_only"] is True
+    # Mutating edit parks in ApprovalQueue
+    parked = pipe.execute("edit_doc", {"path": "a.py", "destructive": True})
+    assert parked["status"] == "needs_approval"
+    assert parked["mutating"] is True
+    assert parked["approval_id"]
 
-    # Tier 4 forbids voice approval
-    denied_voice = pipe.execute(
-        "edit_doc",
-        {"path": "a.py", "destructive": True},
-        ctx={"approved": True, "approval_source": "voice"},
-    )
-    assert denied_voice["code"] == "click_only_required"
-    assert denied_voice["click_only"] is True
-
-    # Tier 4 succeeds with explicit UI click approval
+    # Mutating succeeds with explicit approval (voice or UI click)
     ok4 = pipe.execute(
         "edit_doc",
         {"path": "a.py", "destructive": True},
-        ctx={"approved": True, "approval_source": "ui_click"},
+        ctx={"approved": True, "approval_source": "voice"},
     )
     assert ok4["status"] == "edited"
 
@@ -153,7 +141,7 @@ def test_tool_pipeline_middleware_order_and_tier_gates() -> None:
 def test_tool_pipeline_trimtok_fail_open() -> None:
     reg = ToolRegistry()
     reg.register(ToolSpec(
-        name="noisy", label="Noisy", description="Noisy", tier=0, trimtok_kind="terminal",
+        name="noisy", label="Noisy", description="Noisy", mutating=False, trimtok_kind="terminal",
         handler=lambda a, c: {"stdout": "important output"},
     ))
 
@@ -264,10 +252,10 @@ def test_files_multi_root_discovery_docx_and_secret_blocklist(tmp_path: Path) ->
     assert grep_res["count"] == 1
     assert grep_res["hits"][0]["line"] == 2
 
-    # Write tier classification: workspace=2, user_home outside workspace=3, outside home=4
-    assert classify_write_tier(str(project / "main.py"), ctx) == 2
-    assert classify_write_tier(str(docs / "note.md"), ctx) == 3
-    assert classify_write_tier(str(tmp_path / "outside.txt"), ctx) == 4
+    # Writes are always mutating under the binary approval gate
+    assert write_is_mutating(str(project / "main.py"), ctx) is True
+    assert write_is_mutating(str(docs / "note.md"), ctx) is True
+    assert write_is_mutating(str(tmp_path / "outside.txt"), ctx) is True
 
 
 def test_files_write_multi_hunk_toctou_backup_and_undo(tmp_path: Path) -> None:
@@ -278,7 +266,7 @@ def test_files_write_multi_hunk_toctou_backup_and_undo(tmp_path: Path) -> None:
     # Create new file (unapproved -> preview only)
     preview = fs_write("hello.py", mode="create", new="a = 1\nb = 2\n", ctx=ctx_base)
     assert preview["status"] == "needs_approval"
-    assert preview["tier"] == 2
+    assert preview["mutating"] is True
     assert not (project / "hello.py").exists()
 
     # Create approved
@@ -326,22 +314,22 @@ def test_files_write_multi_hunk_toctou_backup_and_undo(tmp_path: Path) -> None:
 # 3. Native Windows Shell Runner (shell.py)
 # ---------------------------------------------------------------------------
 
-def test_shell_tier_classification() -> None:
-    # Tier 0/1 safe read & check commands
-    assert classify_shell_tier("git status") <= 1
-    assert classify_shell_tier("git diff --stat") <= 1
-    assert classify_shell_tier("git log -n 5") <= 1
-    assert classify_shell_tier("pytest tests/test_v3_tools_body.py -q") <= 1
-    assert classify_shell_tier("python scripts/build.py --check") <= 1
-    assert classify_shell_tier("node --check dashboard/app.js") <= 1
-    assert classify_shell_tier("Get-ChildItem") <= 1
-    assert classify_shell_tier("tasklist") <= 1
-    assert classify_shell_tier("where python") <= 1
+def test_shell_classification_binary() -> None:
+    # Read-only / safe check commands are free
+    assert classify_shell("git status")["mutating"] is False
+    assert classify_shell("git diff --stat")["mutating"] is False
+    assert classify_shell("git log -n 5")["mutating"] is False
+    assert classify_shell("pytest tests/test_v3_tools_body.py -q")["mutating"] is False
+    assert classify_shell("python scripts/build.py --check")["mutating"] is False
+    assert classify_shell("node --check dashboard/app.js")["mutating"] is False
+    assert classify_shell("Get-ChildItem")["mutating"] is False
+    assert classify_shell("tasklist")["mutating"] is False
+    assert classify_shell("where python")["mutating"] is False
 
-    # Tier 2 workspace non-destructive scripts
-    assert classify_shell_tier("python scripts/generate_index.py") == 2
+    # Non-read workspace scripts are mutating
+    assert classify_shell("python scripts/generate_index.py")["mutating"] is True
 
-    # Tier 4 Click-Only destructive/install/system commands
+    # Destructive/install/system commands are mutating
     for danger in (
         "rm -rf build/",
         "del temp.txt",
@@ -353,7 +341,7 @@ def test_shell_tier_classification() -> None:
         "reg add HKCU\\Software\\Test",
         "git status; Remove-Item important.py",
     ):
-        assert classify_shell_tier(danger) == 4, f"Expected Tier 4 for: {danger}"
+        assert classify_shell(danger)["mutating"] is True, f"Expected mutating for: {danger}"
 
 
 def test_win_run_execution_utf8_and_secret_block(tmp_path: Path) -> None:
@@ -373,11 +361,10 @@ def test_win_run_execution_utf8_and_secret_block(tmp_path: Path) -> None:
     assert blocked["ok"] is False
     assert blocked["code"] == "secret_blocked"
 
-    # Tier enforcement when ctx.enforce_tier=True
-    gated = win_run("git push origin main", ctx={"enforce_tier": True})
+    # Approval gate enforcement when ctx.enforce_approval_gate=True
+    gated = win_run("git push origin main", ctx={"enforce_approval_gate": True})
     assert gated["status"] == "needs_approval"
-    assert gated["tier"] == 4
-    assert gated["click_only"] is True
+    assert gated["mutating"] is True
 
 
 # ---------------------------------------------------------------------------

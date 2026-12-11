@@ -1,4 +1,4 @@
-"""Unified Reusable Forge tier classification and dispatcher."""
+"""Unified Reusable Forge mutation classification and dispatcher."""
 
 from __future__ import annotations
 
@@ -31,41 +31,35 @@ def _parse_forge_params(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _step_tool_tier(tool_name: str, step_args: dict[str, Any], *, registry: Any = None) -> int:
+def _step_tool_mutating(tool_name: str, step_args: dict[str, Any], *, registry: Any = None) -> bool:
     if tool_name == "files":
         act = str(step_args.get("action") or "list").strip().lower()
-        if act in ("write", "edit", "create", "append"):
-            try:
-                from hark.core.policy import classify_file_write_tier
-                return max(2, int(classify_file_write_tier(str(step_args.get("path") or ""))))
-            except Exception:
-                return 2
-        if act == "undo":
-            return 4
-        return 0
+        if act in ("write", "edit", "create", "append", "undo"):
+            return True
+        return False
     reg = _resolve_registry(registry)
     spec = reg.get(tool_name) if reg is not None else None
     if spec is None:
-        return 4
-    if callable(spec.tier):
+        return True
+    if callable(spec.mutating):
         try:
-            return int(spec.tier(step_args, {}))
+            return bool(spec.mutating(step_args, {}))
         except Exception:
-            return 2
-    return int(spec.tier or 0)
+            return True
+    return bool(spec.mutating)
 
 
-def _forge_tier(args: dict[str, Any], _ctx: dict[str, Any], *, registry: Any = None) -> int:
-    from hark.forge.evolver import compute_routine_max_tier
+def _forge_mutating(args: dict[str, Any], _ctx: dict[str, Any], *, registry: Any = None) -> bool:
+    from hark.forge.evolver import compute_routine_mutating
     from hark.forge.router import resolve_forge_item
     from hark.forge.store import FORGE_STORE
 
     reg = _resolve_registry(registry)
-    tier_lookup = lambda tn, sa: _step_tool_tier(tn, sa, registry=reg)
+    mut_lookup = lambda tn, sa: _step_tool_mutating(tn, sa, registry=reg)
     store = (_ctx or {}).get("forge_store") or FORGE_STORE
     action = str(args.get("action") or "list").strip().lower()
     if action in ("list", "show", "health", "watch_start", "watch_stop"):
-        return 0
+        return False
     params = _parse_forge_params(args.get("params"))
     item_id = str(args.get("id") or params.get("id") or "").strip().lower()
     existing = store.get_item(item_id) if item_id else None
@@ -77,11 +71,11 @@ def _forge_tier(args: dict[str, Any], _ctx: dict[str, Any], *, registry: Any = N
     ).strip().lower()
 
     if action in ("prune", "rollback"):
-        return 4 if kind == "script" else 2
+        return True
 
     if action in ("create", "update", "merge"):
         if kind == "script":
-            return 4
+            return True
         if action == "merge":
             raw_tids = args.get("target_ids") or params.get("target_ids") or ""
             tids = (
@@ -92,41 +86,41 @@ def _forge_tier(args: dict[str, Any], _ctx: dict[str, Any], *, registry: Any = N
             for sid in tids:
                 src = store.get_item(sid)
                 if isinstance(src, dict) and src.get("kind") == "script":
-                    return 4
+                    return True
         if kind == "adapter":
             new_spec = params.get("spec") if isinstance(params.get("spec"), dict) else {}
             if existing is not None and "url_patterns" in new_spec:
                 old_pats = (existing.get("spec") or {}).get("url_patterns")
                 if new_spec.get("url_patterns") != old_pats:
-                    return 2
-            return 0
+                    return True
+            return False
         if kind == "widget":
-            return 0
+            return False
         if kind == "routine":
             steps = (params.get("spec") or {}).get("steps") if isinstance(params.get("spec"), dict) else []
             if not steps and isinstance(existing, dict):
                 steps = (existing.get("spec") or {}).get("steps") or []
-            max_t, _ = compute_routine_max_tier(
-                steps if isinstance(steps, list) else [], params.get("smoke_input"), tier_fn=tier_lookup,
+            mut, _ = compute_routine_mutating(
+                steps if isinstance(steps, list) else [], params.get("smoke_input"), mutating_fn=mut_lookup,
             )
-            return max_t
-        return 2
+            return mut
+        return True
 
     if action == "run":
         target = str(args.get("id") or args.get("query") or "").strip()
         item = store.get_item(target) or resolve_forge_item(target, store.list_items(), kind=kind or None)
         if item is None:
-            return 0
+            return False
         ikind = str(item.get("kind") or "")
         if ikind in ("widget", "adapter"):
-            return 0
+            return False
         if ikind == "script":
-            return 2
+            return True
         if ikind == "routine":
             steps = (item.get("spec") or {}).get("steps") or []
-            max_t, _ = compute_routine_max_tier(steps, params, tier_fn=tier_lookup)
-            return max_t
-    return 2
+            mut, _ = compute_routine_mutating(steps, params, mutating_fn=mut_lookup)
+            return mut
+    return True
 
 
 def v3_forge(
@@ -149,7 +143,7 @@ def v3_forge(
     core = core_resolver() if callable(core_resolver) else sys.modules.get("hark_core")
     emit = emit_progress_fn if callable(emit_progress_fn) else _noop_emit
     reg = _resolve_registry(registry)
-    tier_lookup = lambda tn, sa: _step_tool_tier(tn, sa, registry=reg)
+    mut_lookup = lambda tn, sa: _step_tool_mutating(tn, sa, registry=reg)
 
     ctx = context if isinstance(context, dict) else {}
     store = ctx.get("forge_store") or FORGE_STORE
@@ -224,14 +218,14 @@ def v3_forge(
                 out["auto_rolled_back"] = rb["restored_version"]
             return out
         if ikind == "routine":
-            outer_tier = _forge_tier(args, ctx, registry=reg) if ctx.get("approved") else 0
+            outer_mutating = _forge_mutating(args, ctx, registry=reg) if ctx.get("approved") else False
             approval_src = str(ctx.get("approval_source") or "")
             out = execute_routine(
                 item,
                 params,
                 tool_runner=lambda tn, ta, sc: core.run_server_tool(tn, ta, sc),
-                tier_fn=tier_lookup,
-                outer_approved_tier=outer_tier,
+                mutating_fn=mut_lookup,
+                outer_approved_mutating=outer_mutating,
                 approval_source=approval_src,
             )
             elapsed = round((time.monotonic() - t0) * 1000.0, 1)

@@ -120,23 +120,23 @@ def test_a_disabled_tool_never_reaches_the_handler(home, core, monkeypatch):
     assert "turned off" in out.get("error", "") and called == []
 
 
-def test_a_tiered_tool_parks_at_the_pipeline_not_in_its_handler(home, core, monkeypatch):
+def test_a_mutating_tool_parks_at_the_pipeline_not_in_its_handler(home, core, monkeypatch):
     """shell used to propose its own approval; the pipeline owns that gate now."""
     tools = core._tools()
     parked: list[dict] = []
 
     class Queue:
-        def propose(self, action, summary, detail="", tier=2, payload=None, *, callback=None, test_proof=None):
-            parked.append({"action": action, "tier": tier, "callback": callback, "payload": payload,
+        def propose(self, action, summary, detail="", mutating=True, payload=None, *, callback=None, test_proof=None):
+            parked.append({"action": action, "mutating": mutating, "callback": callback, "payload": payload,
                            "summary": summary})
-            return type("Item", (), {"id": "a1", "click_only": tier >= 4, "summary": summary,
+            return type("Item", (), {"id": "a1", "mutating": mutating, "summary": summary,
                                      "to_dict": lambda self: {"id": "a1"}})()
 
     monkeypatch.setattr(tools.REGISTRY.pipeline(), "approval_queue", Queue())
 
     out = core.run_server_tool("shell", {"command": "rm -rf /tmp/x"})
 
-    assert out["status"] == "needs_approval" and out["tier"] >= 2
+    assert out["status"] == "needs_approval" and out["mutating"] is True
     assert parked and parked[0]["action"] == "shell", "the pipeline must park it"
     assert parked[0]["callback"], "an approval that cannot re-run the command is theatre"
     assert "rm -rf /tmp/x" in parked[0]["summary"], "the card must show the command, not the tool name"
@@ -149,7 +149,7 @@ def test_an_approved_shell_command_runs(home, core, monkeypatch):
     seen: list[dict] = []
     spec = tools.REGISTRY.get("shell")
     monkeypatch.setitem(tools.REGISTRY._tools, "shell", replace(
-        spec, tier=lambda a, c: 3, handler=lambda args, ctx: seen.append(ctx.get("approved")) or {"ok": True}))
+        spec, mutating=True, handler=lambda args, ctx: seen.append(ctx.get("approved")) or {"ok": True}))
 
     out = core.run_server_tool("shell", {"command": "deploy"},
                                {"approved": True, "approval_source": "ui_click"})
@@ -193,9 +193,9 @@ def test_files_write_parks_with_its_diff_and_the_digest(home, core, monkeypatch)
     parked: list[dict] = []
 
     class Queue:
-        def propose(self, action, summary, detail="", tier=2, payload=None, *, callback=None, test_proof=None):
+        def propose(self, action, summary, detail="", mutating=True, payload=None, *, callback=None, test_proof=None):
             parked.append({"action": action, "summary": summary, "detail": detail, "callback": callback})
-            return type("Item", (), {"id": "w1", "click_only": tier >= 4, "summary": summary,
+            return type("Item", (), {"id": "w1", "mutating": mutating, "summary": summary,
                                      "to_dict": lambda self: {"id": "w1"}})()
 
     monkeypatch.setattr(tools.REGISTRY.pipeline(), "approval_queue", Queue())
@@ -230,16 +230,16 @@ def test_a_mission_parks_its_own_approval_so_nothing_runs_twice(home, core, monk
     assert used == [], "the runner owns the queue for a mission"
 
 
-def test_an_act_tier_follows_the_effect_not_the_name(home, core):
+def test_an_act_mutating_follows_the_effect_not_the_name(home, core):
     tools = core._tools()
-    tier = tools._act_tier
+    mutating = tools._act_mutating
 
-    assert tier({"action": "click", "name": "Save"}, {}) == 1
-    assert tier({"action": "click", "name": "Delete all"}, {}) == 4
-    assert tier({"action": "click", "x": 10, "y": 20}, {}) == 2, "a blind point click must ask"
-    assert tier({"action": "hotkey", "keys": "ctrl+enter"}, {}) == 3, "ctrl+enter submits"
-    assert tier({"action": "hotkey", "keys": "ctrl+c"}, {}) == 1
-    assert tier({"action": "drag"}, {}) == 2
+    assert mutating({"action": "click", "name": "Save"}, {}) is False
+    assert mutating({"action": "click", "name": "Delete all"}, {}) is True
+    assert mutating({"action": "click", "x": 10, "y": 20}, {}) is True, "a blind point click must ask"
+    assert mutating({"action": "hotkey", "keys": "ctrl+enter"}, {}) is True, "ctrl+enter submits"
+    assert mutating({"action": "hotkey", "keys": "ctrl+c"}, {}) is False
+    assert mutating({"action": "drag"}, {}) is True
 
 
 def test_a_mission_that_ends_on_a_failure_is_not_done(home, core):

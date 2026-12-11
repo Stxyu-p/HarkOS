@@ -62,7 +62,7 @@ class DummyApprovalQueue:
         self.items: dict[str, dict[str, Any]] = {}
         self.counter = 0
 
-    def propose(self, action: str, summary: str, detail: str, tier: int, payload: dict[str, Any], ttl: float = 180.0):
+    def propose(self, action: str, summary: str, detail: str = "", mutating: bool = True, payload: dict[str, Any] | None = None, ttl: float = 180.0, **_kw):
         self.counter += 1
         aid = f"apr-{self.counter}"
         item = {
@@ -70,9 +70,8 @@ class DummyApprovalQueue:
             "action": action,
             "summary": summary,
             "detail": detail,
-            "tier": tier,
-            "click_only": tier >= 4,
-            "payload": payload,
+            "mutating": bool(mutating),
+            "payload": payload or {},
             "status": "pending",
         }
         self.items[aid] = item
@@ -86,10 +85,10 @@ class DummyApprovalQueue:
         *, proof: str | None = None, session_id: str | None = None,
     ):
         item = self.items[approval_id]
-        if item["tier"] >= 4:
+        if proof:
             expected = f"{approval_id}:{session_id}:{int(bool(approve))}"
             if source != "ui_click" or not session_id or proof != expected:
-                raise PermissionError("Tier 4 approvals require a server-verifiable UI click proof.")
+                raise PermissionError("Forged proof: mutating approvals require a server-verifiable UI click proof.")
         item["status"] = "approved" if approve else "denied"
         item["source"] = source
         return item
@@ -239,7 +238,7 @@ def test_mission_runner_async_return_playbook_steer_and_multistep(tmp_path: Path
     assert any(ev["step"] == "done" for ev in bus.events)
 
 
-def test_mission_runner_tier4_approval_pause_resume_and_voice_rejection(tmp_path: Path):
+def test_mission_runner_mutating_approval_pause_resume_and_voice_rejection(tmp_path: Path):
     aq = DummyApprovalQueue()
     runner = MissionRunner(snapshot_root=tmp_path / "snaps")
     turns = {"n": 0}
@@ -254,7 +253,7 @@ def test_mission_runner_tier4_approval_pause_resume_and_voice_rejection(tmp_path
     def tool_executor(name: str, args: dict[str, Any], approved: bool = False) -> dict[str, Any]:
         approved_calls.append(approved)
         if not approved:
-            return {"needs_approval": True, "tier": 4, "summary": "Push to main"}
+            return {"needs_approval": True, "mutating": True, "summary": "Push to main"}
         return {"ok": True, "pushed": True}
 
     mid = runner.start_mission("Push release", brain, tool_executor, approval_queue=aq)
@@ -270,12 +269,11 @@ def test_mission_runner_tier4_approval_pause_resume_and_voice_rejection(tmp_path
     m = runner.get_mission(mid)
     assert m is not None and m.state == MissionState.WAITING_APPROVAL
     assert m.pending_approval is not None
-    assert m.pending_approval["tier"] == 4
-    assert m.pending_approval["click_only"] is True
+    assert m.pending_approval["mutating"] is True
 
-    # Voice approval MUST be forbidden for Tier 4!
+    # Forged proof MUST fail (queue verifies any supplied proof)
     with pytest.raises(PermissionError):
-        runner.resume(mid, approved=True, source="voice")
+        runner.resume(mid, approved=True, source="voice", proof="forged-proof", session_id="test-ui-session")
 
     # Explicit UI click proof resumes and executes the approved tool
     aid = m.pending_approval["approval_id"]
@@ -344,7 +342,7 @@ def test_mission_runner_captures_failure_after_approval(tmp_path: Path):
 
     def tool_executor(name: str, args: dict[str, Any], approved: bool = False) -> dict[str, Any]:
         if not approved:
-            return {"needs_approval": True, "tier": 2, "summary": "Run deploy check"}
+            return {"needs_approval": True, "mutating": True, "summary": "Run deploy check"}
         return {"error": "remote command failed", "code": "remote_error"}
 
     mid = runner.start_mission(
@@ -613,7 +611,7 @@ def test_evolution_test_runner_rejects_shell_commands(tmp_path: Path):
     assert "only pytest" in output
 
 
-def test_evolution_verified_tier4_patch_pipeline_and_rollback(tmp_path: Path):
+def test_evolution_verified_mutating_patch_pipeline_and_rollback(tmp_path: Path):
     evo = EvolutionEngine(base_dir=tmp_path / ".hark")
     aq = DummyApprovalQueue()
 
@@ -641,11 +639,9 @@ def test_evolution_verified_tier4_patch_pipeline_and_rollback(tmp_path: Path):
     )
     assert res_ok["status"] == "verified"
     assert res_ok["test_passed"] is True
-    assert res_ok["tier"] == 4
-    assert res_ok["click_only"] is True
+    assert res_ok["mutating"] is True
     assert res_ok["approval_id"] in aq.items
-    assert aq.items[res_ok["approval_id"]]["tier"] == 4
-    assert aq.items[res_ok["approval_id"]]["click_only"] is True
+    assert aq.items[res_ok["approval_id"]]["mutating"] is True
     assert "return a - b" in target.read_text(encoding="utf-8")  # NOT mutated before click!
 
     # 3) Applying via voice MUST fail; applying via ui_click succeeds; rollback restores original!
@@ -1318,7 +1314,7 @@ def test_cancelling_a_parked_mission_leaves_no_live_approval(tmp_path: Path):
         return {"text": "writing", "tool_calls": [{"name": "files", "args": {"path": "a.md"}}]}
 
     def tool_executor(name: str, args: dict[str, Any]) -> dict[str, Any]:
-        return {"status": "needs_approval", "tier": 2}
+        return {"status": "needs_approval", "mutating": True}
 
     mid = runner.start_mission("write a file", brain, tool_executor, approval_queue=aq, max_steps=4)
     for _ in range(50):

@@ -16,7 +16,6 @@ from hark.forge.evolver import (
     BANNED_MODELS,
     ForgeEvolver,
     check_model_allowed,
-    compute_routine_max_tier,
     execute_routine,
     verify_forge_item,
 )
@@ -30,7 +29,6 @@ __all__ = [
     "STRICT_WIDGET_CSP",
     "VALID_KINDS",
     "check_model_allowed",
-    "compute_routine_max_tier",
     "execute_routine",
     "find_overlap",
     "render_widget",

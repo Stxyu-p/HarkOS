@@ -194,8 +194,9 @@ export function normalizeApprovals(payload) {
   return list.filter(item => item && (!item.status || item.status === 'pending'))
 }
 
-export function hasTier4Pending() {
+export function hasMutatingPending() {
   const engineAppr = state.snap && state.snap.editApproval
-  if (engineAppr && (Number(engineAppr.tier) >= 4 || engineAppr.click_only)) return true
-  return (state.approvals || []).some(a => Number(a.tier) >= 4 || a.click_only)
+  if (engineAppr && engineAppr.mutating) return true
+  return (state.approvals || []).some(a => a.mutating)
 }
+export const hasTier4Pending = hasMutatingPending  // legacy alias

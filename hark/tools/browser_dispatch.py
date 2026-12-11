@@ -1,4 +1,4 @@
-"""Browser provider selection, tiering, and dispatch for hark v3 tools."""
+"""Browser provider selection, mutating classification, and dispatch for hark tools."""
 
 from __future__ import annotations
 
@@ -16,17 +16,15 @@ def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
-def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
-    """Tier browser actions: read-only navigation=0, media_tab=1, unlabeled/fill=2, destructive/outbound=3-4."""
+def _browser_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
+    """Classify browser actions: reads/navigation/media control are free; fill and state-changing clicks park in confirm mode."""
     action = str(args.get("action") or "snapshot").strip().lower()
     if action == "media_action":
         action = "media_tab"
-    if action in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot", "close"):
-        return 0
-    if action == "media_tab":
-        return 1
+    if action in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot", "close", "media_tab"):
+        return False
     if action == "fill":
-        return 2
+        return True
     if action == "click":
         try:
             from hark.llm.router import SMART_ROUTER
@@ -41,10 +39,10 @@ def _browser_tier(args: dict[str, Any], _ctx: dict[str, Any]) -> int:
             if not label and provider != "playwright":
                 label = str(BSK_DRIVER.label_for_ref(ref) or "").strip()
                 url = BSK_DRIVER.active_tab_url
-            return SMART_ROUTER.classify_browser_click(label, url)
+            return bool(SMART_ROUTER.classify_browser_click(label, url))
         except Exception:
-            return 2
-    return 1
+            return True
+    return False
 
 
 def _use_live_bsk(web_mod: Any) -> Any:

@@ -1,10 +1,9 @@
 """Thread-safe multi-item ApprovalQueue enforcing server-verifiable UI click proofs.
 
-Hard Security Invariant:
-    Any approval item with ``tier >= 4`` ALWAYS has ``click_only=True`` and MUST ONLY be
-    answered with ``source="ui_click"`` backed by a server-issued, single-use, session-bound
-    proof. Answering a Tier 4 item from voice, missing source, forged ``source="ui_click"``,
-    or an invalid/replayed/expired/cross-session proof raises ``PermissionError`` (HTTP 403).
+In confirm mode a mutating proposal parks here until answered (UI click with a
+server-issued single-use proof, or voice when voice_approval is on). If a proof
+is supplied it is always verified; forged/replayed/expired proofs raise
+``PermissionError`` (HTTP 403).
 """
 
 from __future__ import annotations
@@ -20,12 +19,8 @@ import time
 from typing import Any, Callable, Optional
 import uuid
 
-TIER4_FORBIDDEN_MSG = "Tier 4 approvals require explicit UI click; voice approval is forbidden."
-TIER4_PROOF_REQUIRED_MSG = (
-    "Tier 4 approvals require a server-verifiable UI click proof; forged source='ui_click' is forbidden."
-)
 SCOPE_GRANT_FORBIDDEN_MSG = (
-    "Scope approval grants require a verified explicit UI click proof and are forbidden for Tier 4."
+    "Scope approval grants require a verified explicit UI click proof."
 )
 
 
@@ -221,8 +216,7 @@ class ApprovalItem:
     action: str
     summary: str
     detail: str
-    tier: int
-    click_only: bool
+    mutating: bool = True
     payload: dict[str, Any] = field(default_factory=dict)
     status: str = "pending"
     created_at: float = 0.0
@@ -235,9 +229,7 @@ class ApprovalItem:
     callback_result: Any = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        self.tier = int(self.tier)
-        # Hard invariant: tier >= 4 is unconditionally click_only.
-        self.click_only = bool(self.click_only or self.tier >= 4)
+        self.mutating = bool(self.mutating)
 
     def to_dict(self, now: Optional[float] = None) -> dict[str, Any]:
         ts_now = time.time() if now is None else now
@@ -247,8 +239,7 @@ class ApprovalItem:
             "action": self.action,
             "summary": self.summary,
             "detail": self.detail,
-            "tier": self.tier,
-            "click_only": self.click_only,
+            "mutating": self.mutating,
             "payload": dict(self.payload),
             "status": self.status,
             "created_at": self.created_at,
@@ -262,7 +253,7 @@ class ApprovalItem:
 
 
 class ApprovalQueue:
-    """Thread-safe multi-item approval queue supporting Tiers 2, 3, and 4 (proof-locked click-only)."""
+    """Thread-safe multi-item approval queue for mutating proposals in confirm mode."""
 
     def __init__(self, *, clock: Optional[Callable[[], float]] = None) -> None:
         self._lock = threading.Lock()
@@ -290,7 +281,7 @@ class ApprovalQueue:
         action: str,
         summary: str,
         detail: str = "",
-        tier: int = 2,
+        mutating: bool = True,
         payload: Optional[dict[str, Any]] = None,
         ttl: float = 180.0,
         *,
@@ -298,7 +289,6 @@ class ApprovalQueue:
         test_proof: Any = None,
     ) -> ApprovalItem:
         """Create and enqueue a new approval item."""
-        tier_int = int(tier)
         now = self._now()
         ttl_s = max(0.01, float(ttl))
         item = ApprovalItem(
@@ -306,8 +296,7 @@ class ApprovalQueue:
             action=str(action or ""),
             summary=str(summary or ""),
             detail=str(detail or ""),
-            tier=tier_int,
-            click_only=tier_int >= 4,
+            mutating=bool(mutating),
             payload=dict(payload) if isinstance(payload, dict) else {},
             status="pending",
             created_at=now,
@@ -359,7 +348,7 @@ class ApprovalQueue:
         proof: Optional[str] = None,
         session_id: Optional[str] = None,
     ) -> ApprovalItem:
-        """Approve or reject a pending item, enforcing server-verifiable Tier 4 click-only proofs."""
+        """Approve or reject a pending item, verifying any supplied UI click proof."""
         cb: Optional[Callable[[ApprovalItem, bool], Any]] = None
         approved = bool(approve)
         receipt: Optional[ApprovalReceipt] = None
@@ -371,18 +360,7 @@ class ApprovalQueue:
             if item is None:
                 raise KeyError(f"Unknown approval id: {approval_id}")
 
-            # HARD INVARIANT: check Tier 4 source & cryptographic proof BEFORE any state mutation.
-            if item.tier >= 4:
-                if source != "ui_click":
-                    raise PermissionError(TIER4_FORBIDDEN_MSG)
-                if not proof or not session_id:
-                    raise PermissionError(TIER4_PROOF_REQUIRED_MSG)
-                proof_payload = dict(item.payload) if isinstance(item.payload, dict) else {}
-                proof_payload["__approval_decision__"] = approved
-                receipt = self._proofs.verify_and_consume(
-                    item.id, item.action, proof_payload, proof, session_id=session_id
-                )
-            elif proof:
+            if proof:
                 proof_payload = dict(item.payload) if isinstance(item.payload, dict) else {}
                 proof_payload["__approval_decision__"] = approved
                 receipt = self._proofs.verify_and_consume(
@@ -462,25 +440,23 @@ class ApprovalQueue:
 
 
 class ApprovalScopeStore:
-    """In-memory call-scoped permission grants for Tier 2-3 actions (verified UI click proof only)."""
+    """In-memory call-scoped permission grants for mutating actions (verified UI click proof only)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._scopes: dict[str, int] = {}
+        self._scopes: set[str] = set()
 
     def grant(
         self,
         scope_key: str,
         *,
-        tier: int = 2,
         source: str = "ui_click",
         approval_receipt: Optional[ApprovalReceipt] = None,
     ) -> str:
         key = str(scope_key or "").strip()
         if not key:
             raise ValueError("scope_key is required.")
-        tier_int = int(tier)
-        if tier_int >= 4 or str(source or "") != "ui_click":
+        if str(source or "") != "ui_click":
             raise PermissionError(SCOPE_GRANT_FORBIDDEN_MSG)
         if (
             not isinstance(approval_receipt, ApprovalReceipt)
@@ -490,24 +466,21 @@ class ApprovalScopeStore:
         ):
             raise PermissionError(SCOPE_GRANT_FORBIDDEN_MSG)
         with self._lock:
-            prev = self._scopes.get(key, 0)
-            self._scopes[key] = max(prev, tier_int)
+            self._scopes.add(key)
         return key
 
-    def is_allowed(self, scope_key: str, tier: int) -> bool:
-        tier_int = int(tier)
-        if tier_int >= 4:
-            return False
+    def is_allowed(self, scope_key: str, mutating: bool = True) -> bool:
+        if not mutating:
+            return True
         key = str(scope_key or "").strip()
         if not key:
             return False
         with self._lock:
-            granted_tier = self._scopes.get(key, 0)
-            return granted_tier >= tier_int
+            return key in self._scopes
 
     def list_scopes(self) -> list[str]:
         with self._lock:
-            return sorted(self._scopes.keys())
+            return sorted(self._scopes)
 
     def clear(self) -> int:
         with self._lock:

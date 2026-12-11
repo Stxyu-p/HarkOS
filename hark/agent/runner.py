@@ -1,7 +1,7 @@
 """Autonomous Long-Running Mission Runner for hark v3.
 
 Background daemon-thread mission loop (<300ms return) with Playbook injection,
-mid-flight steering, Tier 2/4 approval pause/resume, 3-strike guard, and
+mid-flight steering, approval pause/resume, 3-strike guard, and
 1-click multi-file rollback (MissionSnapshot).
 """
 
@@ -34,7 +34,6 @@ from hark.agent.mission_state import (
 )
 
 _PATH_KEYS = ("path", "file_path", "target_file", "filename", "filepath")
-# These mutate without a path argument, so a snapshot cannot cover them.
 _UNCOVERED_TOOLS = frozenset({"shell", "act", "browser", "mission"})
 
 def _emit(bus: Any, kind: str, step: str, detail: str, pct: Optional[int] = None, status: str = "working", meta: Optional[dict[str, Any]] = None) -> None:
@@ -119,7 +118,6 @@ class MissionRunner:
         self, rec: MissionRecord, tool_name: str, error: str,
         args: dict[str, Any], step_idx: int, call_idx: int,
     ) -> None:
-        """Forward failed mission tool calls using metadata only; callback failures stay fail-open."""
         if self._incident_callback is None:
             return
         context = {
@@ -140,7 +138,6 @@ class MissionRunner:
         self, rec: MissionRecord, tool_name: str, args: dict[str, Any],
         step_idx: int, call_idx: int, call_id: str = "",
     ) -> dict[str, Any]:
-        """Persist an in-flight marker before dispatch; store digests, never raw call data."""
         now = time.time()
         safe_args = args if isinstance(args, dict) else {}
         args_digest = _canonical_digest(safe_args)
@@ -183,7 +180,6 @@ class MissionRunner:
         self, rec: MissionRecord, invocation: dict[str, Any], state: str,
         output: Any = None, *, increment_attempt: bool = False,
     ) -> None:
-        """Durably record a tool-call transition without duplicating sensitive payloads."""
         now = time.time()
         invocation["state"] = str(state)
         invocation["updated_at"] = now
@@ -204,7 +200,6 @@ class MissionRunner:
         self._persist(rec)
 
     def _restore_missions(self) -> None:
-        """Restore durable history; any non-terminal mission is interrupted, never auto-resumed."""
         for payload in self._journal.load_all():
             mission_id = str(payload.get("id") or "")
             if not mission_id:
@@ -277,7 +272,6 @@ class MissionRunner:
         with self._lock:
             self._missions[mid] = rec
         try:
-            # The durable record must exist before a worker can perform any action.
             self._persist(rec)
         except Exception:
             with self._lock:
@@ -329,7 +323,7 @@ class MissionRunner:
             rec._resume_ev.clear()
             rec.state, rec.pending_approval, rec.updated_at = (
                 MissionState.PAUSED_HUMAN,
-                {"reason": reason, "tier": 0, "click_only": False},
+                {"reason": reason, "mutating": False},
                 time.time(),
             )
         self._persist(rec)
@@ -339,18 +333,12 @@ class MissionRunner:
         self, mission_id: str, approved: bool = True, source: str = "ui_click", note: str = "",
         *, proof: Optional[str] = None, session_id: Optional[str] = None,
     ) -> bool:
-        """Resume a mission waiting on Tier 2/4 approval or human pause."""
+        """Resume a mission waiting on approval or human pause."""
         rec = self.get_mission(mission_id)
         if rec is None or rec.state not in (MissionState.WAITING_APPROVAL, MissionState.PAUSED_HUMAN):
             return False
         pending = rec.pending_approval or {}
-        tier = int(pending.get("tier") or 0)
         approval_id = str(pending.get("approval_id") or "").strip()
-        if tier >= 4:
-            if source != "ui_click":
-                raise PermissionError("Tier 4 approvals require explicit UI click; voice approval is forbidden.")
-            if not approval_id or not proof or not session_id:
-                raise PermissionError("Tier 4 mission approvals require a server-verifiable UI click proof.")
         if approval_id:
             if rec._approval_queue is None:
                 raise PermissionError("Approval requires its server-verifiable approval queue.")
@@ -373,8 +361,6 @@ class MissionRunner:
             rec._cancel_flag = True
             rec._resume_decision = {"approved": False, "cancelled": True}
             rec.updated_at = time.time()
-        # Wake approval/pause waits. Never signal _done_ev here: an in-flight
-        # brain/tool call may still be mutating external state.
         self._persist(rec)
         rec._resume_ev.set()
         return True
@@ -386,8 +372,6 @@ class MissionRunner:
         if not rec._done_ev.is_set():
             return {"ok": False, "error": "Mission is still running; wait for worker completion before rollback"}
         result = rec.snapshot.rollback()
-        # A step that mutates outside a path argument (shell, act, browser) leaves no pre-state,
-        # so a green OK here would claim a revert nobody can prove.
         uncovered = sorted({
             str(step.get("tool") or "") for step in rec.steps
             if str(step.get("tool") or "") in _UNCOVERED_TOOLS
@@ -404,8 +388,6 @@ class MissionRunner:
 
     def _set_state(self, rec: MissionRecord, state: MissionState, bus: Any, detail: str = "", pct: Optional[int] = None) -> None:
         with rec._state_lock:
-            # Resolve the cancel-vs-completion race atomically: whichever
-            # transition acquires the lock first determines the terminal state.
             if rec._cancel_flag and state in TERMINAL_STATES and state != MissionState.CANCELLED:
                 state, detail = MissionState.CANCELLED, "Cancelled"
             rec.state, rec.updated_at = state, time.time()
@@ -416,33 +398,32 @@ class MissionRunner:
     def _handle_approval(self, rec: MissionRecord, t_name: str, t_args: dict[str, Any], out: dict[str, Any],
                          approval_queue: Any, bus: Any, pct: int, tool_executor: Callable[..., Any],
                          invocation: Optional[dict[str, Any]] = None) -> tuple[Any, str, list[dict[str, Any]]]:
-        tier, aid, click_only = int(out.get("tier") or 2), str(out.get("approval_id") or ""), bool(out.get("click_only", int(out.get("tier") or 2) >= 4))
-        if approval_queue is not None and not aid:
+        approval_id, mutating = str(out.get("approval_id") or ""), bool(out.get("mutating", True))
+        if approval_queue is not None and not approval_id:
             try:
                 from hark.tools.registry import derive_scope_key
                 scope_key = derive_scope_key(t_name, t_args)
             except Exception:
-                scope_key = f"{t_name}:tier{tier}"
+                scope_key = f"{t_name}:mutating"
             item = approval_queue.propose(
                 action=t_name, summary=str(out.get("summary") or f"Approve {t_name}"),
-                detail=str(out.get("detail") or t_args), tier=tier,
+                detail=str(out.get("detail") or t_args), mutating=mutating,
                 payload={"mission_id": rec.id, "tool": t_name, "args": t_args, "scope_key": scope_key},
             )
             g = item.get if isinstance(item, dict) else lambda k, d=None: getattr(item, k, d)
-            tier = int(g("tier", tier) or tier)
-            aid, click_only = str(g("id", "") or ""), bool(g("click_only", tier >= 4))
-        rec.pending_approval = {"approval_id": aid, "tool": t_name, "args": t_args, "tier": tier, "click_only": click_only}
+            mutating = bool(g("mutating", mutating))
+            approval_id = str(g("id", "") or "")
+        rec.pending_approval = {"approval_id": approval_id, "tool": t_name, "args": t_args, "mutating": mutating}
         rec._resume_ev.clear()
-        self._set_state(rec, MissionState.WAITING_APPROVAL, bus, f"Waiting Tier {tier} approval for {t_name}", pct=pct)
+        self._set_state(rec, MissionState.WAITING_APPROVAL, bus, f"Waiting approval for {t_name}", pct=pct)
         # Wake on explicit answer/cancel, but also observe queue TTL expiry.
-        # ApprovalQueue.get() lazily expires stale items and returns their status.
         while not rec._resume_ev.wait(timeout=0.1):
             if rec._cancel_flag:
                 break
-            if approval_queue is not None and aid:
+            if approval_queue is not None and approval_id:
                 getter = getattr(approval_queue, "get", None)
                 if callable(getter):
-                    item = getter(aid)
+                    item = getter(approval_id)
                     status = (item.get("status") if isinstance(item, dict)
                               else getattr(item, "status", None))
                     if status == "expired":
@@ -459,12 +440,11 @@ class MissionRunner:
         rec.pending_approval = None
         if rec._cancel_flag:
             # A cancelled mission must not leave a live card: answering it later would report
-            # 'approved' and run nothing.
-            if approval_queue is not None and aid:
+            if approval_queue is not None and approval_id:
                 answer_fn = getattr(approval_queue, "answer", None)
                 if callable(answer_fn):
                     try:
-                        answer_fn(aid, False, source="cancel")
+                        answer_fn(approval_id, False, source="cancel")
                     except Exception:
                         pass
             return {"cancelled": True}, "", []
@@ -646,14 +626,11 @@ class MissionRunner:
                         )
                         pre = approved_pre or pre
                         if invocation.get("state") == "needs_approval":
-                            # Rejected, expired, or cancelled before the approved dispatch.
                             self._set_tool_invocation_state(rec, invocation, "not_executed", output=out)
                         if isinstance(out, dict) and out.get("approval_expired"):
                             for ps in pre:
                                 rec.snapshot.commit_if_changed(ps)
                             rec.error = str(out.get("error") or f"Approval expired for {t_name}")
-                        # The approved re-dispatch happens inside _handle_approval, after the
-                        # initial needs_approval response. Capture its failure here, once.
                         approved_verification = out.get("verification") if isinstance(out, dict) else None
                         approved_verification_failed = (
                             isinstance(approved_verification, dict)
@@ -711,8 +688,6 @@ class MissionRunner:
             rec.error = str(exc)
             self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
         finally:
-            # The worker is the sole authority that publishes terminal
-            # cancellation and signals completion after all in-flight work ends.
             if rec._cancel_flag and rec.state not in TERMINAL_STATES:
                 self._set_state(rec, MissionState.CANCELLED, bus, "Cancelled")
             rec._done_ev.set()

@@ -356,7 +356,7 @@ export function bootApp(deps = {}) {
   function checkVoiceQueueApproval(snap) {
     const settingsObj = (state.status && state.status.settings) || {}
     if (!settingsObj.voice_approval || !snap || snap.phase !== 'live' || snap.modelSpeaking) return
-    const pending = (state.approvals || []).filter(a => a && a.id && Number(a.tier || 2) < 4 && !a.click_only)
+    const pending = (state.approvals || []).filter(a => a && a.id && a.mutating)
     if (!pending.length) return
     const rows = snap.transcript || []
     const idx = rows.length - 1
@@ -372,7 +372,7 @@ export function bootApp(deps = {}) {
     if (voiceApprovalTimer) window.clearTimeout(voiceApprovalTimer)
     voiceApprovalTimer = window.setTimeout(async () => {
       voiceApprovalTimer = 0
-      const stillPending = (state.approvals || []).find(a => a.id === item.id && Number(a.tier || 2) < 4 && !a.click_only)
+      const stillPending = (state.approvals || []).find(a => a.id === item.id && a.mutating)
       if (!stillPending) return
       try {
         await api.answerApproval(item.id, isApprove, { scopeGrant: false, source: 'voice' })

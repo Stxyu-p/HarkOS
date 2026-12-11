@@ -15,7 +15,6 @@ _PRIVILEGED_TOOL_CONTEXT_KEYS = frozenset({
 
 
 def _sanitize_tool_context(raw: Any) -> Optional[dict[str, Any]]:
-    """Strip host-only authorization/execution keys from client-supplied /tool context."""
     if not isinstance(raw, dict):
         return None
     return {k: v for k, v in raw.items() if str(k) not in _PRIVILEGED_TOOL_CONTEXT_KEYS}
@@ -50,12 +49,10 @@ def _answer_approval_sync(
     item = queue.get(approval_id)
     if item is None:
         raise KeyError(f"Unknown approval id: {approval_id}")
-    if item.tier >= 4 and source != "ui_click":
-        raise PermissionError("Tier 4 approvals require explicit UI click; voice approval is forbidden.")
-    if (item.tier >= 4 or scope_grant) and (not proof or not session_id):
+    if scope_grant and (not proof or not session_id):
         raise PermissionError("A server-verifiable UI click proof is required for this approval.")
-    if scope_grant and (item.tier >= 4 or source != "ui_click" or not approve):
-        raise PermissionError("Scope grants require an approved Tier 2–3 action and a verified UI click.")
+    if scope_grant and (source != "ui_click" or not approve):
+        raise PermissionError("Scope grants require an approved mutating action and a verified UI click.")
 
     scope_granted_key = ""
     payload = item.payload if isinstance(item.payload, dict) else {}
@@ -64,7 +61,7 @@ def _answer_approval_sync(
         raise PermissionError("Approval scope store is unavailable; the approval was not applied.")
     scope_key = ""
     if scope_grant:
-        raw_scope = payload.get("scope_key") if "scope_key" in payload else f"{item.action}:tier{item.tier}"
+        raw_scope = payload.get("scope_key") if "scope_key" in payload else f"{item.action}:mutating"
         scope_key = str(raw_scope or "").strip()
         if not scope_key:
             raise PermissionError("Scope approval grant is unavailable when target scope is unknown.")
@@ -90,7 +87,7 @@ def _answer_approval_sync(
         scopes = getattr(core, "APPROVAL_SCOPES", None)
         if scopes is not None:
             scope_granted_key = scopes.grant(
-                scope_key, tier=item.tier, source=source, approval_receipt=resolved.approval_receipt
+                scope_key, source=source, approval_receipt=resolved.approval_receipt
             )
 
     if mission_id and resolved is not None:
@@ -156,14 +153,13 @@ def build_approvals_router(
 
     @r.post("/edit/answer")
     async def post_edit_answer(body: dict[str, Any], request: Request) -> dict[str, Any]:
-        """Apply or deny the parked edit; Tier 2 keeps voice approval, click-only edits require proof."""
         core = core_fn()
         payload = body if isinstance(body, dict) else {}
         approve = bool(payload.get("approve"))
         edit_id = str(payload.get("id") or "")
         source = str(payload.get("source") or "").strip().lower()
-        click_only = await asyncio.to_thread(core.edit_requires_click, edit_id)
-        if click_only and source != "ui_click":
+        requires_click = await asyncio.to_thread(core.edit_requires_click, edit_id)
+        if requires_click and source != "ui_click":
             raise HttpError(403, "This file edit requires an explicit UI click.")
         if source == "ui_click":
             session_id = require_ui_session_fn(request, core)

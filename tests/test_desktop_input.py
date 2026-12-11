@@ -259,16 +259,16 @@ def test_a_destructive_click_parks_at_the_pipeline(core, monkeypatch):
 
     out = core.run_server_tool("act", {"action": "click", "name": "Delete all"})
 
-    assert out["status"] == "needs_approval" and out["click_only"] is True
+    assert out["status"] == "needs_approval" and out["mutating"] is True
     assert calls == [], "nothing may be clicked before the user approves"
 
 
-def test_an_outbound_click_parks_but_allows_voice(core, monkeypatch):
+def test_an_outbound_click_parks_at_the_pipeline(core, monkeypatch):
     _fake_click_path(core, monkeypatch)
 
     out = core.run_server_tool("act", {"action": "click", "name": "Send"})
 
-    assert out["status"] == "needs_approval" and out["click_only"] is False
+    assert out["status"] == "needs_approval" and out["mutating"] is True
 
 
 def test_a_safe_click_runs_without_asking(core, monkeypatch):

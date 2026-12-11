@@ -126,7 +126,7 @@ def test_a_click_on_a_page_parks_for_approval(browser, core):
 
     out = core.run_server_tool("browser", {"action": "click", "ref": 0})
 
-    assert out["status"] == "needs_approval" and out["tier"] == 2
+    assert out["status"] == "needs_approval" and out["mutating"] is True
 
 
 def test_open_needs_an_http_url(browser, core):
@@ -135,25 +135,25 @@ def test_open_needs_an_http_url(browser, core):
 
 
 
-def test_browser_click_tier_uses_the_snapshot_control_label(browser, core):
+def test_browser_click_mutating_uses_the_snapshot_control_label(browser, core):
     _tools, fake = browser
     fake.label_for_ref = lambda ref: "Delete all"
     out = core.run_server_tool("browser", {"action": "click", "ref": 0})
-    assert out["status"] == "needs_approval" and out["tier"] == 4 and out["click_only"] is True
+    assert out["status"] == "needs_approval" and out["mutating"] is True
 
 
 def test_browser_send_control_uses_outbound_approval(browser, core):
     _tools, fake = browser
     fake.label_for_ref = lambda ref: "Send message"
     out = core.run_server_tool("browser", {"action": "click", "ref": 0})
-    assert out["status"] == "needs_approval" and out["tier"] == 3
+    assert out["status"] == "needs_approval" and out["mutating"] is True
 
 
 def test_browser_unknown_control_keeps_conservative_approval(browser, core):
     _tools, fake = browser
     fake.label_for_ref = lambda ref: "Control 0"
     out = core.run_server_tool("browser", {"action": "click", "ref": 0})
-    assert out["status"] == "needs_approval" and out["tier"] == 2
+    assert out["status"] == "needs_approval" and out["mutating"] is True
 
 
 def test_browser_snapshot_refs_are_bound_to_captured_nodes():
@@ -244,13 +244,13 @@ def test_browser_requires_a_fresh_snapshot_after_an_action():
         session.click(0)
 
 
-def test_browser_click_tier_never_downgrades_below_tier_2(monkeypatch):
+def test_browser_click_mutating_never_downgrades(monkeypatch):
     import hark_tools
     from hark.tools import browser as web
 
     monkeypatch.setattr(web.SESSION, "label_for_ref", lambda ref: "Publish" if ref == 0 else "Delete account")
-    assert hark_tools._browser_tier({"action": "click", "ref": 0}, {}) == 2
-    assert hark_tools._browser_tier({"action": "click", "ref": 1}, {}) >= 4
+    assert hark_tools._browser_mutating({"action": "click", "ref": 0}, {}) is True
+    assert hark_tools._browser_mutating({"action": "click", "ref": 1}, {}) is True
 
 
 def test_browser_session_serializes_concurrent_page_operations():

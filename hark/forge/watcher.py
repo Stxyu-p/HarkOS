@@ -238,7 +238,6 @@ class WatchLearner:
             "description": f"Watch & Learn routine with {len(steps)} captured steps.",
             "triggers": triggers,
             "mutating": False,
-            "tier": 0,
             "spec": {"steps": steps},
             "smoke_input": {},
         }

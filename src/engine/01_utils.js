@@ -222,6 +222,10 @@ function harkSettingsSections(status) {
         id: 'access',
         title: 'What the voice may do',
         fields: [
+          {
+            key: 'approval_mode', kind: 'select', label: 'Approval mode', hint: 'Confirm parks changes for approval; YOLO auto-runs everything.', value: s.approval_mode || 'confirm',
+            choices: [{ id: 'confirm', label: 'Confirm' }, { id: 'yolo', label: 'YOLO' }]
+          },
           { key: 'mcp_tools', kind: 'toggle', label: 'MCP tools', hint: 'Use the servers connected to this profile.', value: on('mcp_tools') },
           { key: 'phone_tools', kind: 'toggle', label: 'iPhone tools', hint: 'Alarms, timers and reminders.', value: on('phone_tools') },
           { key: 'desktop_tools', kind: 'toggle', label: 'Desktop & media tools', hint: 'Open websites, control media playback, and read stories aloud.', value: on('desktop_tools') },
@@ -238,6 +242,10 @@ function harkSettingsSections(status) {
           { key: 'project_root', kind: 'text', label: 'Folder', hint: 'The only folder it can read or edit.', value: s.project_root || '' },
           { key: 'file_tools', kind: 'toggle', label: 'Read files and search', value: on('file_tools') },
           { key: 'browser_tools', kind: 'toggle', label: 'Web page control', hint: 'Open, read, click and fill a page in Chromium.', value: on('browser_tools') },
+          {
+            key: 'browser_provider', kind: 'select', label: 'Browser provider', hint: 'Auto picks the live provider; pin Playwright or BSK to force one.', value: s.browser_provider || 'auto',
+            choices: [{ id: 'auto', label: 'Auto' }, { id: 'playwright', label: 'Playwright' }, { id: 'bsk', label: 'BSK (live)' }]
+          },
           { key: 'file_edits', kind: 'toggle', label: 'Propose edits', hint: 'Nothing is written without your click.', value: on('file_edits') },
           { key: 'screen_look', kind: 'toggle', label: 'Look at the screen', hint: 'One compressed screenshot, only when visual context is needed.', value: on('screen_look') }
         ]
