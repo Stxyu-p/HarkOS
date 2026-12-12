@@ -211,6 +211,65 @@ def test_browser_snapshot_refs_are_bound_to_captured_nodes():
     assert result["verification"]["dispatched"] is True
 
 
+def test_browser_snapshot_skips_hidden_nodes_and_renumbers_refs():
+    """Round-6 gate: closed custom dropdowns must not advertise hidden options."""
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        def __init__(self, label):
+            self.label = label
+        def is_visible(self):
+            return True
+
+    class Node:
+        def __init__(self, label, visible):
+            self.label, self.visible = label, visible
+        def is_visible(self):
+            return self.visible
+        def get_attribute(self, name):
+            return self.label if name == "aria-label" else ""
+        def inner_text(self, timeout=500):
+            return self.label
+        def element_handle(self, timeout=500):
+            return Handle(self.label)
+        def evaluate(self, _js):
+            return "div"
+
+    class Locator:
+        def __init__(self, nodes):
+            self.nodes = nodes
+        def count(self):
+            return len(self.nodes)
+        def nth(self, i):
+            return self.nodes[i]
+
+    class Page:
+        url = "https://example.com/"
+        def __init__(self, nodes):
+            self.nodes = nodes
+        def title(self):
+            return "Example"
+        def locator(self, _selector):
+            return Locator(self.nodes)
+
+    session = BrowserSession()
+    session.page = Page([
+        Node("Combo", True),
+        Node("Hidden Bangkok", False),
+        Node("Hidden Chiang Mai", False),
+        Node("Confirm", True),
+    ])
+    result = session.snapshot()
+
+    assert result["count"] == 2
+    assert result["elements"] == [
+        {"ref": 0, "tag": "div", "name": "Combo"},
+        {"ref": 1, "tag": "div", "name": "Confirm"},
+    ]
+    assert set(session._snapshot_handles) == {0, 1}
+    assert session._snapshot_labels[1] == "Confirm"
+
+
 
 
 def test_playwright_tabs_switch_and_media_without_live_bsk():

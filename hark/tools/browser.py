@@ -17,7 +17,7 @@ from .browser_contract import (
     action_completed_result, action_rejected_result, action_unknown_result,
 )
 
-_ELEMENTS = "a, button, input, select, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [contenteditable=true]"
+_ELEMENTS = "a, button, input, select, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=combobox], [contenteditable=true]"
 _MAX_ELEMENTS = 80
 
 _DOMAIN_LIKE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9-]+)+(?:[:/?#].*)?$")
@@ -290,6 +290,15 @@ class BrowserSession:
         for i in range(count):
             node = nodes.nth(i)
             try:
+                # Visibility gate (round 6): hidden options/menus exist in
+                # the DOM, so a closed custom dropdown used to advertise
+                # refs the user cannot see or click. Skip invisible nodes;
+                # refs are the index into visible rows, not DOM order.
+                try:
+                    if not node.is_visible():
+                        continue
+                except Exception:
+                    pass
                 name = (node.get_attribute("aria-label") or node.inner_text(timeout=500) or "").strip()
                 if not name:
                     name = (node.get_attribute("placeholder") or node.get_attribute("name") or "").strip()
@@ -297,9 +306,10 @@ class BrowserSession:
                 if handle is None:
                     continue
                 label = name[:120]
-                self._snapshot_handles[i] = handle
-                self._snapshot_labels[i] = label
-                rows.append({"ref": i, "tag": node.evaluate("n => n.tagName.toLowerCase()"), "name": label})
+                ref = len(rows)
+                self._snapshot_handles[ref] = handle
+                self._snapshot_labels[ref] = label
+                rows.append({"ref": ref, "tag": node.evaluate("n => n.tagName.toLowerCase()"), "name": label})
             except Exception:
                 continue
         self._snapshot_url = page.url
