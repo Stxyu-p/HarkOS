@@ -7,14 +7,12 @@ import sys
 import time
 from typing import Any, Callable, Optional
 
+from hark.tools.registry import noop_emit as _noop_emit
+
 
 _KNOWN_FORGE_ACTIONS = frozenset({
     "run", "list", "show", "create", "update", "merge", "prune", "rollback", "health", "watch_start", "watch_stop",
 })
-
-
-def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
-    return None
 
 
 def _resolve_registry(registry: Any = None) -> Any:

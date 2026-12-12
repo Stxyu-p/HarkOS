@@ -7,9 +7,7 @@ from pathlib import Path
 import sys
 from typing import Any, Callable, Optional
 
-
-def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
-    return None
+from hark.tools.registry import noop_emit as _noop_emit
 
 
 def _resolve_core(core_resolver: Optional[Callable[[], Any]]) -> Any:

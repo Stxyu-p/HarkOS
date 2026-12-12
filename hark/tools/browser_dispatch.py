@@ -7,6 +7,8 @@ import re
 import threading
 from typing import Any, Callable, Optional
 
+from hark.tools.registry import noop_emit as _noop_emit
+
 _BROWSER_LOCK = threading.RLock()
 _INT_FIELDS: dict[str, tuple[str, str]] = {
     "limit": ("limit must be a whole number, for example 4000.", "read/snapshot limit"),
@@ -41,10 +43,6 @@ def _int_arg_error(field: str) -> dict[str, Any]:
     """Human-readable invalid-number result for one browser field."""
     message = _INT_FIELDS[field][0]
     return {"error": message, "code": "invalid_arg"}
-
-
-def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
-    return None
 
 
 def _ref_label_mutating(ref: Any) -> bool:

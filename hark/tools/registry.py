@@ -24,6 +24,11 @@ ToolHandler = Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
 VerifyHook = Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], Optional[dict[str, Any]]]
 IncidentHook = Callable[[str, str, dict[str, Any], dict[str, Any]], None]
 
+
+def noop_emit(*_args: Any, **_kwargs: Any) -> None:
+    """Shared no-op progress emitter for dispatchers without a progress bus."""
+    return None
+
 _PATH_KEYS = frozenset({"path", "root", "file", "target", "source", "dest", "dst", "src", "cwd", "command", "cmd"})
 
 
