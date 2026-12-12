@@ -279,6 +279,11 @@ class BrowserSession:
     def snapshot(self, limit: int = _MAX_ELEMENTS) -> dict[str, Any]:
         page = self._ensure()
         self._clear_snapshot()
+        if str(getattr(page, "url", "") or "") in ("", "about:blank"):
+            # Round 4: snapshot on a blank page used to return count=0 with
+            # no signal — indistinguishable from "empty page". Say it.
+            return {"status": "snapshot", "url": page.url, "title": page.title(),
+                    "count": 0, "elements": [], "note": "no page is open (about:blank); run browser action='open' with a URL first"}
         nodes = page.locator(_ELEMENTS)
         count = min(int(nodes.count()), max(1, min(int(limit), _MAX_ELEMENTS)))
         rows: list[dict[str, Any]] = []
@@ -344,6 +349,35 @@ class BrowserSession:
             handle, index = self._handle_for_ref(ref)
         except Exception as exc:
             raise BrowserActionRejected("fill", str(exc), target=ref) from exc
+        # Pre-dispatch capability check (round 4): a <select> can never be
+        # filled, and readonly/disabled/password controls stall Playwright
+        # for the full timeout before dying as "outcome unknown". Reject
+        # those BEFORE consuming the snapshot so the caller can adapt
+        # (e.g. click a select/radio/checkbox ref instead) without a
+        # burned snapshot or an 8-second hang.
+        try:
+            kind = str(handle.evaluate(
+                "el => el.tagName.toLowerCase() + '|' + (el.type||'') + '|' + (el.readOnly?'ro':'') + '|' + (el.disabled?'dis':'') + '|' + (el.isContentEditable?'ce':'')"
+            ) or "")
+        except Exception:
+            kind = ""
+        tag, etype, ro, dis, ce = (kind.split("|") + ["", "", "", "", ""])[:5]
+        if tag == "select":
+            raise BrowserActionRejected(
+                "fill",
+                "ref points to a <select>; fill cannot set dropdowns — click the select ref to open it, then click the option.",
+                target=index,
+            )
+        if dis == "dis":
+            raise BrowserActionRejected("fill", "ref points to a disabled element; it cannot be filled.", target=index)
+        if ro == "ro":
+            raise BrowserActionRejected("fill", "ref points to a readonly element; it cannot be filled.", target=index)
+        if etype == "password":
+            raise BrowserActionRejected(
+                "fill",
+                "ref points to a password field; browser fill refuses to type secrets. Ask the user to type it, or use press on visible fields only.",
+                target=index,
+            )
         # Consume the ref before dispatch so an ambiguous timeout cannot replay the action.
         self._clear_snapshot()
         try:

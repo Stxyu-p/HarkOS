@@ -652,3 +652,72 @@ def test_browser_tool_reports_stale_playwright_ref_as_pre_dispatch_rejection(mon
     assert result["action_dispatched"] is False
     assert result["driver"] == "playwright"
     assert result["recovery_action"] == "snapshot_and_inspect"
+
+
+def _fill_probe_session(kind: str):
+    """Round-4 probe session: Handle.evaluate returns the kind string."""
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        def __init__(self): self.filled = None
+        def fill(self, text, timeout=8000):
+            self.filled = text
+            raise AssertionError("fill must not dispatch for rejected kinds")
+        def input_value(self, timeout=2000): return self.filled or ""
+        def evaluate(self, _js): return kind
+
+    handle = Handle()
+
+    class Node:
+        def get_attribute(self, name): return "X" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "X"
+        def element_handle(self, timeout=500): return handle
+        def evaluate(self, _js): return kind
+
+    class Locator:
+        def count(self): return 1
+        def nth(self, index): return Node()
+
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def locator(self, _selector): return Locator()
+
+    session = BrowserSession()
+    session.page = Page()
+    session.snapshot()
+    return session, handle
+
+
+def test_browser_fill_rejects_select_password_readonly_disabled_before_dispatch():
+    from hark.tools.browser import BrowserActionRejected
+
+    cases = [
+        ("select|select-one|||", "select"),
+        ("input|password|||", "password"),
+        ("input|text|ro||", "readonly"),
+        ("input|text||dis|", "disabled"),
+    ]
+    for kind, needle in cases:
+        session, handle = _fill_probe_session(kind)
+        with pytest.raises(BrowserActionRejected, match=needle):
+            session.fill(0, "x")
+        assert handle.filled is None
+        # Rejection must NOT consume the snapshot: caller can swap action.
+        assert 0 in session._snapshot_handles
+
+
+def test_browser_snapshot_on_blank_page_says_no_page_open():
+    from hark.tools.browser import BrowserSession
+
+    class Page:
+        url = "about:blank"
+        def title(self): return ""
+        def locator(self, _selector): raise AssertionError("must short-circuit")
+
+    session = BrowserSession()
+    session.page = Page()
+    result = session.snapshot()
+
+    assert result["count"] == 0
+    assert "no page is open" in str(result.get("note") or "")
