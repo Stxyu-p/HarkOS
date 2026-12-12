@@ -68,3 +68,11 @@ def test_browser_session_import_does_not_load_playwright():
 
     assert web.SESSION.page is None
     assert "playwright" not in sys.modules or web.SESSION.page is None
+
+
+def test_media_actions_have_a_single_source_of_truth():
+    from hark.tools import browser as web
+    from hark.tools import browser_dispatch as bd
+
+    assert bd._valid_media_actions() is web._MEDIA_ACTIONS
+    assert not hasattr(bd, "_MEDIA_ACTIONS")

@@ -8,11 +8,6 @@ import threading
 from typing import Any, Callable, Optional
 
 _BROWSER_LOCK = threading.RLock()
-_MEDIA_ACTIONS: frozenset[str] = frozenset({
-    "play", "pause", "toggle", "seek", "next", "previous", "status",
-    "list_tracks", "pick_track", "search_in_tab", "mute", "unmute",
-    "volume_up", "volume_down",
-})
 _INT_FIELDS: dict[str, tuple[str, str]] = {
     "limit": ("limit must be a whole number, for example 4000.", "read/snapshot limit"),
     "amount": ("amount must be a whole number, for example 600.", "scroll amount"),
@@ -62,6 +57,12 @@ def _ref_label_mutating(ref: Any) -> bool:
         return bool(SMART_ROUTER.classify_browser_click(label, url))
     except Exception:
         return True
+
+
+def _valid_media_actions() -> Any:
+    """Single source of truth for media actions (defined in the browser engine)."""
+    from hark.tools.browser import _MEDIA_ACTIONS
+    return _MEDIA_ACTIONS
 
 
 def _browser_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
@@ -147,9 +148,10 @@ def v3_browser(
             res = web.SESSION.switch_tab(target)
         elif action == "media_tab":
             media_act = str(args.get("media_action") or "status").strip().lower()
-            if media_act not in _MEDIA_ACTIONS:
+            valid_media = _valid_media_actions()
+            if media_act not in valid_media:
                 return {
-                    "error": f"media_action must be one of: {', '.join(sorted(_MEDIA_ACTIONS))}.",
+                    "error": f"media_action must be one of: {', '.join(sorted(valid_media))}.",
                     "code": "invalid_arg",
                 }
             media_kwargs = {
