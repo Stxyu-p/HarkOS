@@ -15,12 +15,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
-
-def _core_from_resolver(core_resolver=None):
-    """Resolve the live hark_core module without importing hark_tools."""
-    if core_resolver is not None:
-        return core_resolver()
-    return sys.modules.get("hark_core")
+from hark.tools.registry import core_from_resolver as _core_from_resolver
+from hark.tools.registry import validate_http_url_fallback as _validate_http_url_fallback
 
 
 def _emit_progress_default(core_resolver, kind: str, step: str, detail: str = "", pct: Optional[float] = None,
@@ -32,14 +28,6 @@ def _emit_progress_default(core_resolver, kind: str, step: str, detail: str = ""
             bus.emit(kind, step, detail, pct=pct, status=status, meta=meta)
         except Exception:
             pass
-
-
-def _validate_http_url_fallback(raw: str) -> str:
-    from hark.tools.browser import normalize_http_url
-    clean, err = normalize_http_url(raw)
-    if err or not clean:
-        raise ValueError(f"Only http:// and https:// web URLs are allowed ({err or 'invalid url'}).")
-    return clean
 
 
 def _fetch_url_text_fallback(url: str) -> tuple[str, str]:

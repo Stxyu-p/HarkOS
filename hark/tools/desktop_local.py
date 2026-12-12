@@ -26,13 +26,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from hark.core.paths import resolve_user_paths
-
-
-def _core_from_resolver(core_resolver=None):
-    """Resolve the live hark_core module without importing hark_tools."""
-    if core_resolver is not None:
-        return core_resolver()
-    return sys.modules.get("hark_core")
+from hark.tools.registry import core_from_resolver as _core_from_resolver
 
 
 def _local_tts_voice_for_core(core=None) -> str:

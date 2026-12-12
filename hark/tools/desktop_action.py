@@ -29,13 +29,7 @@ import webbrowser
 from collections import deque
 from typing import Any, Optional
 
-
-def _validate_http_url_fallback(raw: str) -> str:
-    from hark.tools.browser import normalize_http_url
-    clean, err = normalize_http_url(raw)
-    if err or not clean:
-        raise ValueError(f"Only http:// and https:// web URLs are allowed ({err or 'invalid url'}).")
-    return clean
+from hark.tools.registry import validate_http_url_fallback as _validate_http_url_fallback
 
 
 # ── Desktop Action Pack: desktop_open, media_control, read_aloud ────────────────────────────────

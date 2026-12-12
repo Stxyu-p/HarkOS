@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -28,6 +29,21 @@ IncidentHook = Callable[[str, str, dict[str, Any], dict[str, Any]], None]
 def noop_emit(*_args: Any, **_kwargs: Any) -> None:
     """Shared no-op progress emitter for dispatchers without a progress bus."""
     return None
+
+
+def core_from_resolver(core_resolver: Any = None) -> Any:
+    """Resolve the live hark_core module without importing hark_tools."""
+    if core_resolver is not None:
+        return core_resolver()
+    return sys.modules.get("hark_core")
+
+
+def validate_http_url_fallback(raw: str) -> str:
+    from hark.tools.browser import normalize_http_url
+    clean, err = normalize_http_url(raw)
+    if err or not clean:
+        raise ValueError(f"Only http:// and https:// web URLs are allowed ({err or 'invalid url'}).")
+    return clean
 
 _PATH_KEYS = frozenset({"path", "root", "file", "target", "source", "dest", "dst", "src", "cwd", "command", "cmd"})
 
