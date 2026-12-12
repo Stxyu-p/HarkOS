@@ -84,6 +84,12 @@ def _browser_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
         if ref in (None, "") or text in (None, ""):
             return False
         return _int_arg(ref) is not None
+    if action == "select":
+        ref = args.get("ref")
+        text = args.get("text")
+        if ref in (None, "") or text in (None, ""):
+            return False
+        return _int_arg(ref) is not None
     if action in ("click", "press"):
         ref = args.get("ref")
         if ref in (None, ""):
@@ -208,6 +214,13 @@ def v3_browser(
             if ref_int is None:
                 return _int_arg_error("ref")
             res = web.SESSION.fill(ref_int, str(args.get("text") or ""))
+        elif action == "select":
+            if args.get("ref") is None:
+                return {"error": "ref is required: the number the last snapshot returned."}
+            ref_int = _int_arg(args.get("ref"))
+            if ref_int is None:
+                return _int_arg_error("ref")
+            res = web.SESSION.select(ref_int, str(args.get("text") or ""))
         elif action == "press":
             key = str(args.get("key") or "").strip()
             if not key:
@@ -237,7 +250,7 @@ def v3_browser(
         elif action == "close_tab":
             res = web.SESSION.close_tab(str(args.get("tab") or args.get("url") or args.get("query") or ""))
         else:
-            return {"error": "browser action must be open, read, scroll, tabs, switch_tab, snapshot, click, fill, press, back, forward, reload, new_tab, close_tab, media_tab, or close."}
+            return {"error": "browser action must be open, read, scroll, tabs, switch_tab, snapshot, click, fill, press, select, back, forward, reload, new_tab, close_tab, media_tab, or close."}
     except Exception as exc:
         if isinstance(exc, (web.BrowserActionRejected, web.BrowserActionOutcomeUnknown)):
             result = exc.as_result()

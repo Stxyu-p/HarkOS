@@ -721,3 +721,99 @@ def test_browser_snapshot_on_blank_page_says_no_page_open():
 
     assert result["count"] == 0
     assert "no page is open" in str(result.get("note") or "")
+
+
+def _select_probe_session(options):
+    """Round-5 probe session: one native-select handle with fixed options."""
+    from hark.tools.browser import BrowserSession
+
+    class Handle:
+        def __init__(self):
+            self.selected = None
+            self.value = ""
+        def select_option(self, value=None, timeout=8000):
+            self.selected = value
+            self.value = value or ""
+        def input_value(self, timeout=2000):
+            return self.value
+        def evaluate(self, _js):
+            return options
+
+    handle = Handle()
+
+    class Node:
+        def get_attribute(self, name): return "Pick" if name == "aria-label" else ""
+        def inner_text(self, timeout=500): return "Pick"
+        def element_handle(self, timeout=500): return handle
+        def evaluate(self, _js): return "select"
+
+    class Locator:
+        def count(self): return 1
+        def nth(self, index): return Node()
+
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def locator(self, _selector): return Locator()
+
+    session = BrowserSession()
+    session.page = Page()
+    session.snapshot()
+    return session, handle
+
+
+def test_browser_select_accepts_label_and_value_and_confirms_value():
+    options = [
+        {"value": "", "label": "--pick--", "disabled": False},
+        {"value": "a", "label": "Alpha", "disabled": False},
+        {"value": "b", "label": "Beta", "disabled": False},
+    ]
+    for wanted in ("Beta", "b", "beta"):
+        session, handle = _select_probe_session(options)
+        result = session.select(0, wanted)
+        assert handle.selected == "b"
+        assert result["outcome"] == "effect_confirmed"
+        assert result["verification"]["ok"] is True
+        assert result["verification"]["value"] == "b"
+        assert result["verification"]["label"] == "Beta"
+        assert result["snapshot_consumed"] is True
+
+
+def test_browser_select_rejects_unknown_disabled_and_non_select_before_dispatch():
+    from hark.tools.browser import BrowserActionRejected
+
+    options = [
+        {"value": "a", "label": "Alpha", "disabled": False},
+        {"value": "x", "label": "Locked", "disabled": True},
+    ]
+    session, handle = _select_probe_session(options)
+    with pytest.raises(BrowserActionRejected, match="no option matching 'nope'"):
+        session.select(0, "nope")
+    assert handle.selected is None
+    assert 0 in session._snapshot_handles
+
+    session, handle = _select_probe_session(options)
+    with pytest.raises(BrowserActionRejected, match="disabled"):
+        session.select(0, "Locked")
+    assert handle.selected is None
+    assert 0 in session._snapshot_handles
+
+    session, handle = _select_probe_session([])
+    with pytest.raises(BrowserActionRejected, match="does not point to a native"):
+        session.select(0, "Alpha")
+    assert handle.selected is None
+    assert 0 in session._snapshot_handles
+
+
+def test_browser_select_rejects_ambiguous_label_before_dispatch():
+    from hark.tools.browser import BrowserActionRejected
+
+    options = [
+        {"value": "a1", "label": "Same", "disabled": False},
+        {"value": "a2", "label": "Same", "disabled": False},
+    ]
+    session, handle = _select_probe_session(options)
+    with pytest.raises(BrowserActionRejected, match="ambiguous"):
+        session.select(0, "Same")
+    assert handle.selected is None
+    assert 0 in session._snapshot_handles

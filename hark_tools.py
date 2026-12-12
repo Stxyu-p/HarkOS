@@ -145,7 +145,7 @@ def _browser_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any
         media = str(args.get("media_action") or "status").strip().lower()
         if media not in _VALID_MEDIA_ACTIONS:
             return _invalid("browser", f"media_action must be one of: {', '.join(sorted(_VALID_MEDIA_ACTIONS))}.")
-    if action in ("click", "fill", "press"):
+    if action in ("click", "fill", "press", "select"):
         ref = args.get("ref")
         if ref in (None, ""):
             return _invalid("browser", f"browser {action} requires ref from the latest snapshot.")
@@ -157,8 +157,8 @@ def _browser_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any
             return _invalid("browser", "ref must be the integer ref number from the latest snapshot.")
         if n < 0:
             return _invalid("browser", "ref must be >= 0.")
-    if action == "fill" and args.get("text") in (None, ""):
-        return _invalid("browser", "browser fill requires text.")
+    if action in ("fill", "select") and args.get("text") in (None, ""):
+        return _invalid("browser", f"browser {action} requires text.")
     if action == "press":
         key = str(args.get("key") or "").strip()
         if not key:
@@ -1205,7 +1205,7 @@ def _register_builtin_desktop_tools() -> None:
         default_enabled=True,
         async_reply=True,
         group="web",
-        routing_hint="Read logged-in pages, switch tabs, click/fill/press refs, navigate back/forward/reload, or control in-tab media.",
+        routing_hint="Read logged-in pages, switch tabs, click/fill/select/press refs, navigate back/forward/reload, or control in-tab media.",
         description="Live browser & tab media; snapshot before retry if unverified.",
         properties={
             "action": {**_S, "enum": sorted(_VALID_BROWSER_ACTIONS)},

@@ -63,7 +63,7 @@ _MEDIA_ACTIONS: frozenset[str] = frozenset({
 })
 VALID_BROWSER_ACTIONS: frozenset[str] = frozenset({
     "open", "read", "scroll", "tabs", "switch_tab", "snapshot", "click", "fill",
-    "press", "back", "forward", "reload", "new_tab", "close_tab", "media_tab", "close",
+    "press", "select", "back", "forward", "reload", "new_tab", "close_tab", "media_tab", "close",
 })
 
 
@@ -365,7 +365,7 @@ class BrowserSession:
         if tag == "select":
             raise BrowserActionRejected(
                 "fill",
-                "ref points to a <select>; fill cannot set dropdowns — click the select ref to open it, then click the option.",
+                "ref points to a <select>; fill cannot set dropdowns — use browser action='select' with ref and text=<option label or value>.",
                 target=index,
             )
         if dis == "dis":
@@ -507,6 +507,87 @@ class BrowserSession:
             },
         )
         result["url"] = after_url
+        return self._consumed(result)
+
+    @_serialized
+    def select(self, ref: int, text: str, timeout_ms: int = 8000) -> dict[str, Any]:
+        """Choose one native <select> option by value or visible label."""
+        wanted = str(text or "").strip()
+        if not wanted:
+            raise BrowserActionRejected(
+                "select", "text is required: the option label or value shown in the snapshot.", target=ref
+            )
+        try:
+            page = self._ensure()
+            handle, index = self._handle_for_ref(ref)
+        except Exception as exc:
+            raise BrowserActionRejected("select", str(exc), target=ref) from exc
+        try:
+            raw_options = handle.evaluate(
+                "el => Array.from(el.options || []).map(o => ({value: String(o.value ?? ''), label: String(o.label ?? o.text ?? '').trim(), disabled: !!o.disabled}))"
+            ) or []
+        except Exception:
+            raw_options = []
+        options = [
+            {"value": str(o.get("value") or ""), "label": str(o.get("label") or ""), "disabled": bool(o.get("disabled"))}
+            for o in raw_options
+            if isinstance(o, dict)
+        ]
+        if not options:
+            raise BrowserActionRejected(
+                "select",
+                "ref does not point to a native <select> with options. Use fill for text inputs or click for checkboxes, radios, and custom dropdowns.",
+                target=index,
+            )
+        exact_value = [o for o in options if o["value"] == wanted]
+        exact_label = [o for o in options if o["label"] == wanted]
+        folded_label = [o for o in options if str(o["label"]).casefold() == wanted.casefold()]
+        matches = exact_value or exact_label or folded_label
+        available = ", ".join(f"{o['label']}={o['value']}" for o in options[:20])
+        if not matches:
+            raise BrowserActionRejected(
+                "select", f"no option matching '{wanted}'. Available: {available}.", target=index
+            )
+        if len({o["value"] for o in matches}) > 1:
+            raise BrowserActionRejected(
+                "select",
+                f"option '{wanted}' is ambiguous (more than one value matches). Available: {available}. "
+                "Use an exact option value.",
+                target=index,
+            )
+        chosen = matches[0]
+        if chosen["disabled"]:
+            raise BrowserActionRejected(
+                "select", f"option '{chosen['label']}' is disabled and cannot be selected.", target=index
+            )
+        # The browser may change value itself after dispatch; only a clean
+        # pre-dispatch failure can safely vanish without an outcome-unknown.
+        self._clear_snapshot()
+        try:
+            handle.select_option(value=chosen["value"], timeout=timeout_ms)
+        except Exception as exc:
+            self._clear_snapshot()
+            raise BrowserActionOutcomeUnknown("select", str(exc), target=index) from exc
+        try:
+            observed = str(handle.input_value(timeout=2000) or "")
+        except Exception:
+            try:
+                observed = str(handle.evaluate("el => String(el.value ?? '')") or "")
+            except Exception:
+                observed = ""
+        confirmed = observed == chosen["value"]
+        self._clear_snapshot()
+        result = action_completed_result(
+            "select", index, driver="playwright", reported_ok=confirmed,
+            effect_confirmed=confirmed,
+            verification={
+                "ok": confirmed,
+                "value": observed,
+                "label": chosen["label"],
+                "requested": wanted,
+                "value_observed": bool(observed or confirmed),
+            },
+        )
         return self._consumed(result)
 
     def _load_media_selectors(self, site: str) -> dict[str, str]:
