@@ -116,3 +116,25 @@ def test_files_find_accepts_glob(tmp_path):
     )
     assert not res.get("error"), res
     assert res.get("status") != "needs_approval"
+
+
+def test_files_grep_invalid_regex_notes_literal_fallback(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "a.txt").write_text("literal [text here\n", encoding="utf-8")
+    res = _run(
+        "files",
+        {"action": "grep", "pattern": "[text", "path": str(proj)},
+        {"approval_mode": "yolo"},
+    )
+    assert not res.get("error"), res
+    assert "invalid regex" in str(res.get("note") or "")
+    assert res.get("count") == 1  # literal "[text" matched once
+
+
+def test_files_read_directory_says_so(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    res = _run("files", {"action": "read", "path": str(proj)}, {"approval_mode": "yolo", "project_root": str(proj)})
+    assert res.get("error") and "directory" in res["error"]
+    assert "not found" not in res["error"]

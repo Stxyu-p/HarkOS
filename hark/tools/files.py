@@ -290,6 +290,8 @@ def fs_read(path: str, offset: int = 1, limit: int = 400,
     except PermissionError as exc:
         return {"error": str(exc)}
     if not target.is_file():
+        if target.is_dir():
+            return {"error": f"Path is a directory, not a file: {path}. Use files action='list' to inspect it."}
         near = _near_misses(target, ctx)
         err = {"error": f"File not found: {path} (resolved to {target})"}
         if near:
@@ -343,10 +345,14 @@ def fs_grep(pattern: str, root: str = "", glob: str = "*", ignore_case: bool = T
     if not base.is_file() and not base.is_dir():
         return {"error": f"Search root is not a directory: {root or base}"}
     flags = re.IGNORECASE if ignore_case else 0
+    regex_note = ""
     try:
         rx = re.compile(pattern, flags)
-    except re.error:
+    except re.error as exc:
+        # Invalid regex: search literally AND tell the caller it happened,
+        # so a typo'd pattern cannot masquerade as "no matches".
         rx = re.compile(re.escape(pattern), flags)
+        regex_note = f"invalid regex ({exc}); searched literally"
     max_hits, hits = _clamp(limit, 30, 1, 200), []
     files = [base] if base.is_file() else []
     if base.is_dir():
@@ -366,8 +372,14 @@ def fs_grep(pattern: str, root: str = "", glob: str = "*", ignore_case: bool = T
                 rel = fp.relative_to(base).as_posix() if base.is_dir() else fp.name
                 hits.append({"path": str(fp), "rel": rel, "line": lineno, "text": line[:240]})
                 if len(hits) >= max_hits:
-                    return {"root": str(base), "pattern": pattern, "count": len(hits), "truncated": True, "hits": hits}
-    return {"root": str(base), "pattern": pattern, "count": len(hits), "truncated": False, "hits": hits}
+                    out = {"root": str(base), "pattern": pattern, "count": len(hits), "truncated": True, "hits": hits}
+                    if regex_note:
+                        out["note"] = regex_note
+                    return out
+    out = {"root": str(base), "pattern": pattern, "count": len(hits), "truncated": False, "hits": hits}
+    if regex_note:
+        out["note"] = regex_note
+    return out
 
 
 def _sha256(text: str) -> str:
