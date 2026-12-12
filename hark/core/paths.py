@@ -5,11 +5,17 @@ legacy ~/.hark profile in place. It never moves, copies, or deletes data.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Union
+
+
+def now_iso() -> str:
+    """Current UTC time as an ISO-8601 string at second precision."""
+    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
 
 @dataclass(frozen=True)

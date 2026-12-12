@@ -19,14 +19,12 @@ from typing import Any, Callable, Optional
 import unicodedata
 import uuid
 
-from hark.core.paths import resolve_user_paths
+from hark.core.paths import now_iso, resolve_user_paths
 
 DEFAULT_MAX_DIGESTS = 200
 _SPLIT_RE = re.compile(r"[\s,.;:!?()\[\]{}\"'/\\|<>+=*&^%$#@~`\-]+", re.UNICODE)
 
 
-def _now_iso() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
 
 def _default_store_path() -> Path:
@@ -75,8 +73,8 @@ def score_unicode_match(haystack: str, query: str) -> int:
 @dataclass
 class CallDigest:
     id: str = field(default_factory=lambda: f"call-{uuid.uuid4().hex[:12]}")
-    started_at: str = field(default_factory=_now_iso)
-    ended_at: str = field(default_factory=_now_iso)
+    started_at: str = field(default_factory=now_iso)
+    ended_at: str = field(default_factory=now_iso)
     summary: str = ""
     open_tasks: list[str] = field(default_factory=list)
     files_touched: list[str] = field(default_factory=list)
@@ -159,7 +157,7 @@ class CallContinuityStore:
         tags: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         """Atomically persist a structured Call Digest and keep history bounded."""
-        now = _now_iso()
+        now = now_iso()
         digest = CallDigest(
             id=digest_id or f"call-{uuid.uuid4().hex[:12]}",
             started_at=started_at or now,

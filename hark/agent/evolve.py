@@ -22,11 +22,9 @@ import threading
 from typing import Any, Callable, Optional, Sequence
 import uuid
 
-from hark.core.paths import resolve_user_paths
+from hark.core.paths import now_iso, resolve_user_paths
 
 
-def _now_iso() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
 
 def _default_base_dir() -> Path:
@@ -160,7 +158,7 @@ class EvolutionEngine:
                 default=0,
             )
             entry = {
-                "id": f"inc-{uuid.uuid4().hex[:10]}", "ts": _now_iso(), "tool": tool_s, "error": err_s,
+                "id": f"inc-{uuid.uuid4().hex[:10]}", "ts": now_iso(), "tool": tool_s, "error": err_s,
                 "context": safe_context, "count": prev + 1, "kind": str(kind or "tool_error"),
             }
             _append_jsonl(self.incidents_path, entry)
@@ -174,7 +172,7 @@ class EvolutionEngine:
         err_s = _redact_text(error, 1000) or "Unknown error"
         safe_context = _sanitize_context(context)
         fingerprint = _incident_fingerprint(tool_s, err_s)
-        now = _now_iso()
+        now = now_iso()
         with self._lock:
             rows = _read_jsonl(self.incidents_path)
             aliases = {
@@ -312,7 +310,7 @@ class EvolutionEngine:
         err_s = _redact_text(incident.get("error") or "Unknown error", 1000)
         entry_id = self._lesson_entry_id(canonical_fp)
         rec = {
-            "entry_id": entry_id, "id": entry_id, "ts": _now_iso(),
+            "entry_id": entry_id, "id": entry_id, "ts": now_iso(),
             "kind": "incident_lesson", "status": "applied",
             "tool": tool_s, "error": err_s,
             "summary": f"{tool_s} failed repeatedly: {err_s[:180]}",
@@ -390,7 +388,7 @@ class EvolutionEngine:
                 dct["aliases"][sp] = tg
             _atomic_write_json(self.dictionary_path, dct)
             _append_jsonl(self.ledger_path, {
-                "entry_id": f"evo-{uuid.uuid4().hex[:10]}", "ts": _now_iso(), "kind": f"dictionary_{bucket}",
+                "entry_id": f"evo-{uuid.uuid4().hex[:10]}", "ts": now_iso(), "kind": f"dictionary_{bucket}",
                 "status": "applied", "spoken": sp, "target": tg, "explicit_fix": bool(explicit_fix), "count": count,
             })
         return {"promoted": True, "count": count, "spoken": sp, "target": tg, "bucket": bucket}
@@ -510,7 +508,7 @@ class EvolutionEngine:
         argv = self._split_test_cmd(test_cmd)
         with self._lock:
             _append_jsonl(self.ledger_path, {
-                "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
+                "entry_id": entry_id, "ts": now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
                 "status": "proposed", "target_file": str(target), "project_root": str(project_root),
                 "relative_target": relative_target.as_posix(), "diff": diff_str,
                 "snapshot_path": str(snap_path), "patch_path": str(patch_path),
@@ -536,7 +534,7 @@ class EvolutionEngine:
 
         if not passed:
             rec = {
-                "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
+                "entry_id": entry_id, "ts": now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
                 "status": "rejected", "target_file": str(target), "diff": diff_str, "test_passed": False,
                 "test_output": output, "snapshot_path": str(snap_path), "approval_id": None,
                 "baseline_sha256": baseline_sha, "patch_sha256": patch_sha,
@@ -556,7 +554,7 @@ class EvolutionEngine:
             approval_id = str(item.get("id") if isinstance(item, dict) else getattr(item, "id", ""))
 
         rec = {
-            "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
+            "entry_id": entry_id, "ts": now_iso(), "kind": "code_patch", "incident_id": str(incident_id or ""),
             "status": "verified", "target_file": str(target), "diff": diff_str, "test_passed": True,
             "test_output": output, "snapshot_path": str(snap_path), "patch_path": str(patch_path),
             "project_root": str(project_root), "relative_target": relative_target.as_posix(),
@@ -595,7 +593,7 @@ class EvolutionEngine:
             shutil.copy2(patch_path, tmp)
             os.replace(tmp, target)
             rec = {
-                "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch", "status": "applied",
+                "entry_id": entry_id, "ts": now_iso(), "kind": "code_patch", "status": "applied",
                 "target_file": str(target), "snapshot_path": str(snap_path),
                 "baseline_sha256": entry.get("baseline_sha256"), "patch_sha256": entry.get("patch_sha256"),
                 "approved_source": approved_source,
@@ -628,7 +626,7 @@ class EvolutionEngine:
             shutil.copy2(snap, tmp)
             os.replace(tmp, target)
             _append_jsonl(self.ledger_path, {
-                "entry_id": entry_id, "ts": _now_iso(), "kind": "code_patch",
+                "entry_id": entry_id, "ts": now_iso(), "kind": "code_patch",
                 "status": "rolled_back", "target_file": str(target), "snapshot_path": str(snap),
                 "baseline_sha256": entry.get("baseline_sha256"), "patch_sha256": entry.get("patch_sha256"),
             })

@@ -9,13 +9,11 @@ from pathlib import Path
 import threading
 from typing import Any, Optional
 
-from hark.core.paths import resolve_user_paths
+from hark.core.paths import now_iso, resolve_user_paths
 
 MAX_TELEMETRY_LINES = 2000
 
 
-def _now_iso() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -40,7 +38,7 @@ class LatencyStore:
         if not clean_kind:
             raise ValueError("kind is required")
         val = round(max(0.0, float(ms)), 1)
-        row: dict[str, Any] = {"ts": _now_iso(), "kind": clean_kind, "ms": val}
+        row: dict[str, Any] = {"ts": now_iso(), "kind": clean_kind, "ms": val}
         if isinstance(meta, dict) and meta:
             row["meta"] = {str(k)[:40]: v for k, v in list(meta.items())[:10] if isinstance(v, (str, int, float, bool))}
         with self._lock:

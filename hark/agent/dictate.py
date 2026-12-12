@@ -13,6 +13,8 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from hark.core.paths import now_iso
+
 from .continuity import score_unicode_match
 
 TRANSCRIBE_LADDER: tuple[str, ...] = ("gemini-3.5-transcribe", "gemini-3.5-flash-lite")
@@ -23,7 +25,7 @@ _EN_FILLERS = re.compile(r"\b(?:um+|uh+|er+|ah+)\b[, ]*", re.IGNORECASE)
 _CORRECTION_MARKERS = ("เอ้ย ไม่ใช่", "อ้าว ไม่ใช่", "ไม่ใช่สิ", "ไม่ๆ", "no wait", "actually no", "i mean")
 CF_UNICODETEXT, GMEM_MOVEABLE, INPUT_KEYBOARD, KEYEVENTF_KEYUP = 13, 0x0002, 1, 0x0002
 VK_CONTROL, VK_SHIFT, VK_C, VK_V = 0x11, 0x10, 0x43, 0x56
-_now_iso = lambda: _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")  # noqa: E731
+_now_iso = now_iso
 def _default_base_dir() -> Path:
     from hark.core.paths import resolve_user_paths
     return resolve_user_paths().root

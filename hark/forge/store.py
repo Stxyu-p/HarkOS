@@ -16,7 +16,7 @@ import threading
 from typing import Any, Optional
 import uuid
 
-from hark.core.paths import resolve_user_paths
+from hark.core.paths import now_iso, resolve_user_paths
 
 VALID_KINDS: tuple[str, ...] = ("routine", "script", "adapter", "widget")
 _SAFE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
@@ -26,8 +26,6 @@ _CSS_FORBIDDEN_RE = re.compile(
 )
 
 
-def _now_iso() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
 
 def validate_css_selector(selector: str) -> tuple[bool, str]:
@@ -61,7 +59,7 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 
 
 def _starter_items() -> list[dict[str, Any]]:
-    now = _now_iso()
+    now = now_iso()
     return [
         # 6 Starter Visual Widgets (zero <script>, pure escaped CSS + inline animated SVG)
         {
@@ -263,7 +261,7 @@ class ForgeStore:
             "version": int(item.get("version") or 1),
             "builtin": bool(item.get("builtin", False)),
             "mutating": bool(item.get("mutating", False)),
-            "updated_at": item.get("updated_at") or _now_iso(),
+            "updated_at": item.get("updated_at") or now_iso(),
         }
 
     def list_items(self, kind: Optional[str] = None) -> list[dict[str, Any]]:
@@ -355,7 +353,7 @@ class ForgeStore:
                 "mutating": bool(raw_item.get("mutating", kind == "script")),
                 "spec": copy.deepcopy(raw_item.get("spec") if isinstance(raw_item.get("spec"), dict) else {}),
                 "smoke_input": copy.deepcopy(raw_item.get("smoke_input") if isinstance(raw_item.get("smoke_input"), dict) else {}),
-                "updated_at": _now_iso(),
+                "updated_at": now_iso(),
             }
             _atomic_write_json(item_path, clean)
             reg = self._load_json(self.registry_path, {"items": {}})
@@ -384,7 +382,7 @@ class ForgeStore:
             health = self._load_json(self.health_path, {})
             hrow = health.setdefault(iid, {})
             hrow["consecutive_failures"] = 0
-            hrow["last_rollback_at"] = _now_iso()
+            hrow["last_rollback_at"] = now_iso()
             _atomic_write_json(self.health_path, health)
             return {"status": "rolled_back", "id": iid, "restored_version": target_v, "item": restored}
 
@@ -434,7 +432,7 @@ class ForgeStore:
             prev_avg = float(row.get("avg_ms") or 0.0)
             row["runs"] = runs
             row["avg_ms"] = round(((prev_avg * (runs - 1)) + float(elapsed_ms or 0.0)) / runs, 1)
-            row["last_used_at"] = _now_iso()
+            row["last_used_at"] = now_iso()
             if ok:
                 row["successes"] = int(row.get("successes") or 0) + 1
                 row["consecutive_failures"] = 0
