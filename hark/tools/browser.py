@@ -356,6 +356,109 @@ class BrowserSession:
             verification={"ok": value_matches, "value": value, "value_observed": value_observed},
         )
 
+    @_serialized
+    def back(self, timeout_ms: int = 20000) -> dict[str, Any]:
+        page = self._ensure()
+        self._clear_snapshot()
+        result = page.go_back(wait_until="domcontentloaded", timeout=timeout_ms)
+        return {"status": "back", "url": page.url, "navigated": result is not None}
+
+    @_serialized
+    def forward(self, timeout_ms: int = 20000) -> dict[str, Any]:
+        page = self._ensure()
+        self._clear_snapshot()
+        result = page.go_forward(wait_until="domcontentloaded", timeout=timeout_ms)
+        return {"status": "forward", "url": page.url, "navigated": result is not None}
+
+    @_serialized
+    def reload(self, timeout_ms: int = 20000) -> dict[str, Any]:
+        page = self._ensure()
+        self._clear_snapshot()
+        page.reload(wait_until="domcontentloaded", timeout=timeout_ms)
+        return {"status": "reloaded", "url": page.url, "title": page.title()}
+
+    @_serialized
+    def new_tab(self, url: str = "", timeout_ms: int = 20000) -> dict[str, Any]:
+        self._ensure()
+        if self._context is None:
+            return {"error": "browser context is unavailable; retry the open first."}
+        page = self._context.new_page()
+        self.page = page
+        self._clear_snapshot()
+        if str(url or "").strip():
+            page.goto(str(url), wait_until="domcontentloaded", timeout=timeout_ms)
+        return {"status": "opened_tab", "tab_id": self._tab_id_for(page), "url": page.url, "title": page.title()}
+
+    @_serialized
+    def close_tab(self, target: str = "") -> dict[str, Any]:
+        page = self._ensure()
+        pages = self._pages()
+        t = str(target or "").strip()
+        if not t:
+            chosen = page
+        else:
+            by_id = [p for p in pages if self._tab_id_for(p) == t]
+            needle = t.casefold()
+            matches = by_id or [
+                p for p in pages
+                if needle in str(getattr(p, "url", "") or "").casefold()
+            ]
+            if len(matches) > 1:
+                return {"error": "Tab target is ambiguous; use an exact tab id from tabs()."}
+            if not matches:
+                return {"error": f"No matching tab found for '{t}'. Refresh the tab list and choose an open tab."}
+            chosen = matches[0]
+        if len(pages) <= 1:
+            return {"error": "Cannot close the last tab; use browser action='close' to end the session."}
+        closed_id = self._tab_id_for(chosen)
+        closed_url = str(getattr(chosen, "url", "") or "")
+        was_active = chosen is page
+        chosen.close()
+        self._tab_ids.pop(id(chosen), None)
+        if was_active:
+            remaining = [p for p in self._pages() if p is not chosen]
+            self.page = remaining[0] if remaining else None
+            self._clear_snapshot()
+        return {"status": "closed_tab", "tab_id": closed_id, "url": closed_url}
+
+    @_serialized
+    def press(self, key: str, ref: Any = None, timeout_ms: int = 8000) -> dict[str, Any]:
+        pressed_key = str(key or "").strip()
+        if not pressed_key:
+            return {"error": "key is required for press, for example 'Enter' or 'Escape'."}
+        if ref is None:
+            page = self._ensure()
+            self._clear_snapshot()
+            page.keyboard.press(pressed_key)
+            return {"status": "pressed", "key": pressed_key, "url": page.url}
+        try:
+            page = self._ensure()
+            handle, index = self._handle_for_ref(ref)
+            before_url, before_title = page.url, page.title()
+        except Exception as exc:
+            raise BrowserActionRejected("press", str(exc), target=ref) from exc
+        self._clear_snapshot()
+        try:
+            handle.press(pressed_key, timeout=timeout_ms)
+            page.wait_for_timeout(150)
+            after_url, after_title = page.url, page.title()
+        except Exception as exc:
+            self._clear_snapshot()
+            raise BrowserActionOutcomeUnknown("press", str(exc), target=index) from exc
+        self._clear_snapshot()
+        result = action_completed_result(
+            "press", index, driver="playwright", reported_ok=True,
+            effect_confirmed=False,
+            verification={
+                "dispatched": True,
+                "key": pressed_key,
+                "url_changed": after_url != before_url,
+                "title_changed": after_title != before_title,
+            },
+        )
+        result["url"] = after_url
+        return result
+
     def _load_media_selectors(self, site: str) -> dict[str, str]:
         """Return media selectors for a site, merging validated Forge adapter overrides over defaults."""
         defaults = dict(_MEDIA_SELECTOR_DEFAULTS)

@@ -21,6 +21,8 @@ from hark.tools.files import (
     fs_find,
     fs_grep,
     fs_list,
+    fs_mkdir,
+    fs_move,
     fs_read,
     fs_undo,
     fs_write,
@@ -308,6 +310,46 @@ def test_files_write_multi_hunk_toctou_backup_and_undo(tmp_path: Path) -> None:
     undone = fs_undo("hello.py", ctx=ctx_base)
     assert undone["status"] == "restored"
     assert (project / "hello.py").read_text(encoding="utf-8") == "a = 1\nb = 2\n"
+
+
+def test_files_mkdir_preview_then_create(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    ctx_base = {"project_root": str(project), "workspace_root": str(project), "user_home": str(tmp_path)}
+
+    preview = fs_mkdir("pkg/sub", ctx=ctx_base)
+    assert preview["status"] == "needs_approval"
+    assert preview["mutating"] is True
+    assert not (project / "pkg" / "sub").exists()
+
+    created = fs_mkdir("pkg/sub", ctx={**ctx_base, "approved": True})
+    assert created["status"] == "created"
+    assert (project / "pkg" / "sub").is_dir()
+
+    again = fs_mkdir("pkg/sub", ctx={**ctx_base, "approved": True})
+    assert again["status"] == "exists"
+
+
+def test_files_move_preview_then_apply_and_refuse_overwrite(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "a.txt").write_text("hello\n", encoding="utf-8")
+    (project / "b.txt").write_text("old\n", encoding="utf-8")
+    ctx_base = {"project_root": str(project), "workspace_root": str(project), "user_home": str(tmp_path)}
+
+    preview = fs_move("a.txt", "c.txt", ctx=ctx_base)
+    assert preview["status"] == "needs_approval"
+    assert preview["mutating"] is True
+    assert (project / "a.txt").exists() and not (project / "c.txt").exists()
+
+    blocked = fs_move("a.txt", "b.txt", ctx={**ctx_base, "approved": True})
+    assert "error" in blocked
+    assert (project / "a.txt").exists() and (project / "b.txt").read_text(encoding="utf-8") == "old\n"
+
+    moved = fs_move("a.txt", "c.txt", ctx={**ctx_base, "approved": True})
+    assert moved["status"] == "moved"
+    assert not (project / "a.txt").exists()
+    assert (project / "c.txt").read_text(encoding="utf-8") == "hello\n"
 
 
 # ---------------------------------------------------------------------------

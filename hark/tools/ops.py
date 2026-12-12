@@ -29,8 +29,12 @@ def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[st
 
 def _files_mutating(args: dict[str, Any], _context: dict[str, Any]) -> bool:
     action = str(args.get("action") or "list").strip().lower()
-    if action not in {"list", "find", "read", "grep", "write", "undo", "edit"}:
+    if action not in {"list", "find", "read", "grep", "write", "undo", "edit", "mkdir", "move"}:
         return False
+    if action == "mkdir":
+        return bool(str(args.get("path") or "").strip())
+    if action == "move":
+        return bool(str(args.get("path") or "").strip() and str(args.get("dst") or "").strip())
     if action in {"write", "undo", "edit"} and not str(args.get("path") or "").strip():
         return False
     if action in {"write", "edit"}:
@@ -117,8 +121,10 @@ def v3_files(
         action = "write"
         args = {**args, "mode": str(args.get("mode") or "edit").strip().lower() or "edit"}
     raw_path = str(args.get("path") or "").strip()
-    if action in {"read", "write", "undo"} and not raw_path:
+    if action in {"read", "write", "undo", "mkdir"} and not raw_path:
         return {"error": f"files action='{action}' requires path.", "code": "missing_arg"}
+    if action == "move" and (not raw_path or not str(args.get("dst") or "").strip()):
+        return {"error": "files action='move' requires path and dst.", "code": "missing_arg"}
     healed_from: Optional[str] = None
     fuzzy_suggestions: list[str] = []
     if raw_path and action in {"list", "find", "read", "grep"} and ctx.get("project_root"):
@@ -193,8 +199,18 @@ def v3_files(
             }
     elif action == "undo":
         res = fs_mod.fs_undo(path=str(args.get("path") or ""), ctx=ctx)
+    elif action == "mkdir":
+        res = fs_mod.fs_mkdir(path=str(args.get("path") or ""), ctx=ctx)
+        if res.get("status") == "needs_approval":
+            res = {**res, "summary": f"Create folder {Path(str(res.get('path') or args.get('path') or '')).name}",
+                   "detail": f"Create directory: {res.get('path')}"}
+    elif action == "move":
+        res = fs_mod.fs_move(str(args.get("path") or ""), str(args.get("dst") or ""), ctx=ctx)
+        if res.get("status") == "needs_approval":
+            res = {**res, "summary": f"Move {Path(str(res.get('path') or '')).name} -> {Path(str(res.get('dst') or '')).name}",
+                   "detail": f"Move {res.get('path')} to {res.get('dst')}"}
     else:
-        return {"error": "files action must be list, find, read, grep, write, or undo (edit is accepted as write with mode=edit)."}
+        return {"error": "files action must be list, find, read, grep, write, undo, mkdir, or move (edit is accepted as write with mode=edit)."}
 
     if isinstance(res, dict):
         if healed_from and "error" not in res:

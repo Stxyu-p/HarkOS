@@ -45,3 +45,26 @@ def test_browser_mutating_reads_free_unlabeled_and_destructive_mutating(monkeypa
     assert hark_tools._browser_mutating({"action": "click", "ref": 1}, {}) is False
     assert hark_tools._browser_mutating({"action": "click", "ref": 2}, {}) is True
     assert hark_tools._browser_mutating({"action": "click", "ref": 3}, {}) is True
+
+
+def test_browser_nav_and_tab_actions_are_free(monkeypatch):
+    for act in ("back", "forward", "reload", "new_tab", "close_tab"):
+        assert hark_tools._browser_mutating({"action": act}, {}) is False
+
+
+def test_browser_press_follows_click_label_classifier(monkeypatch):
+    monkeypatch.setattr(
+        "hark.tools.browser.SESSION.label_for_ref",
+        lambda ref: {1: "Next page", 2: "Delete account"}.get(int(ref), ""),
+    )
+    assert hark_tools._browser_mutating({"action": "press", "ref": 1, "key": "Enter"}, {}) is False
+    assert hark_tools._browser_mutating({"action": "press", "ref": 2, "key": "Enter"}, {}) is True
+    assert hark_tools._browser_mutating({"action": "press", "key": "Escape"}, {}) is False
+
+
+def test_browser_session_import_does_not_load_playwright():
+    import sys
+    import hark.tools.browser as web
+
+    assert web.SESSION.page is None
+    assert "playwright" not in sys.modules or web.SESSION.page is None

@@ -52,12 +52,24 @@ def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
+def _ref_label_mutating(ref: Any) -> bool:
+    """Mutating when the snapshot label looks state-changing (Delete/Publish/...)."""
+    try:
+        from hark.llm.router import SMART_ROUTER
+        from hark.tools import browser as web
+        label = str(web.SESSION.label_for_ref(ref) or "").strip()
+        url = str(web.SESSION.active_tab_url or "")
+        return bool(SMART_ROUTER.classify_browser_click(label, url))
+    except Exception:
+        return True
+
+
 def _browser_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
     """Classify browser actions: reads/navigation/media control are free; fill and state-changing clicks park in confirm mode."""
     action = str(args.get("action") or "snapshot").strip().lower()
     if action == "media_action":
         action = "media_tab"
-    if action in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot", "close", "media_tab"):
+    if action in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot", "close", "media_tab", "back", "forward", "reload", "new_tab", "close_tab"):
         return False
     if action == "fill":
         ref = args.get("ref")
@@ -65,20 +77,13 @@ def _browser_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
         if ref in (None, "") or text in (None, ""):
             return False
         return _int_arg(ref) is not None
-    if action == "click":
+    if action in ("click", "press"):
         ref = args.get("ref")
         if ref in (None, ""):
             return False
         if _int_arg(ref) is None:
             return False
-        try:
-            from hark.llm.router import SMART_ROUTER
-            from hark.tools import browser as web
-            label = str(web.SESSION.label_for_ref(ref) or "").strip()
-            url = str(web.SESSION.active_tab_url or "")
-            return bool(SMART_ROUTER.classify_browser_click(label, url))
-        except Exception:
-            return True
+        return _ref_label_mutating(ref)
     return False
 
 
@@ -195,8 +200,36 @@ def v3_browser(
             if ref_int is None:
                 return _int_arg_error("ref")
             res = web.SESSION.fill(ref_int, str(args.get("text") or ""))
+        elif action == "press":
+            key = str(args.get("key") or "").strip()
+            if not key:
+                return {"error": "key is required for press, for example 'Enter' or 'Escape'."}
+            ref_raw = args.get("ref")
+            if ref_raw in (None, ""):
+                res = web.SESSION.press(key)
+            else:
+                ref_int = _int_arg(ref_raw)
+                if ref_int is None:
+                    return _int_arg_error("ref")
+                res = web.SESSION.press(key, ref=ref_int)
+        elif action == "back":
+            res = web.SESSION.back()
+        elif action == "forward":
+            res = web.SESSION.forward()
+        elif action == "reload":
+            res = web.SESSION.reload()
+        elif action == "new_tab":
+            raw = str(args.get("url") or "").strip()
+            tab_url = ""
+            if raw:
+                tab_url, uerr = normalize_http_url(raw)
+                if uerr or not tab_url:
+                    return {"error": (uerr or "new_tab url must be http(s).") + " " + _open_instead(raw)}
+            res = web.SESSION.new_tab(tab_url)
+        elif action == "close_tab":
+            res = web.SESSION.close_tab(str(args.get("tab") or args.get("url") or args.get("query") or ""))
         else:
-            return {"error": "browser action must be open, read, scroll, tabs, switch_tab, snapshot, click, fill, media_tab, or close."}
+            return {"error": "browser action must be open, read, scroll, tabs, switch_tab, snapshot, click, fill, press, back, forward, reload, new_tab, close_tab, media_tab, or close."}
     except Exception as exc:
         if isinstance(exc, (web.BrowserActionRejected, web.BrowserActionOutcomeUnknown)):
             result = exc.as_result()

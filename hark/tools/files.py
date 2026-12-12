@@ -434,6 +434,49 @@ def fs_write(path: str, mode: str = "edit", old: str = "", new: str = "",
             "digest": _sha256(updated), "diff": diff_text}
 
 
+def fs_mkdir(path: str, ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Create a directory (parents included) under the write-approved scope."""
+    c = ctx or {}
+    try:
+        target = resolve_scoped_path(path, c, for_write=True)
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    if target.is_file():
+        return {"error": f"Cannot create directory over existing file: {path}"}
+    if target.is_dir():
+        return {"status": "exists", "path": str(target)}
+    if not c.get("approved"):
+        return {"status": "needs_approval", "mutating": True, "path": str(target), "action": "mkdir"}
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"error": f"Could not create directory: {exc}"}
+    return {"status": "created", "path": str(target)}
+
+
+def fs_move(src_path: str, dst_path: str, ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Move/rename inside scope. Refuses overwrite; never crosses the secret blocklist."""
+    c = ctx or {}
+    try:
+        src = resolve_scoped_path(src_path, c, for_write=True)
+        dst = resolve_scoped_path(dst_path, c, for_write=True)
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    if not src.exists():
+        return {"error": f"Source not found: {src_path}"}
+    if dst.exists():
+        return {"error": f"Destination already exists (move will not overwrite): {dst_path}"}
+    if not c.get("approved"):
+        return {"status": "needs_approval", "mutating": True,
+                "path": str(src), "dst": str(dst), "action": "move"}
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.rename(dst)
+    except OSError as exc:
+        return {"error": f"Could not move: {exc}"}
+    return {"status": "moved", "path": str(src), "dst": str(dst)}
+
+
 def fs_undo(path: str, ctx: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Restore the newest unused .bak-* backup for ``path``."""
     try:
