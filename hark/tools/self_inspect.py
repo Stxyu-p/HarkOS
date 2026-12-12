@@ -211,6 +211,26 @@ def self_inspect_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
     return False
 
 
+def self_inspect_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    action = str((args or {}).get("action") or "status").strip().lower()
+    if action not in ("status", "configure"):
+        return {"error": "self_inspect action must be 'status' or 'configure'.", "code": "invalid_arg", "tool": "self_inspect"}
+    if action == "configure":
+        key = str((args or {}).get("key") or "").strip()
+        if not key:
+            return {"error": "self_inspect configure requires key.", "code": "missing_arg", "tool": "self_inspect"}
+        if key not in ALLOWED_CONFIGURE_KEYS:
+            return {
+                "error": f"Setting '{key}' cannot be changed via self_inspect (secrets and fs_access_mode are forbidden).",
+                "code": "invalid_arg",
+                "tool": "self_inspect",
+                "allowed_keys": sorted(ALLOWED_CONFIGURE_KEYS),
+            }
+        if "value" not in (args or {}):
+            return {"error": "self_inspect configure requires value.", "code": "missing_arg", "tool": "self_inspect"}
+    return None
+
+
 def run_self_inspect(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Inspect live hark runtime status or safely update one allowlisted non-secret setting."""
     action = str((args or {}).get("action") or "status").strip().lower()

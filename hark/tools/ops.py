@@ -152,8 +152,9 @@ def v3_files(
             offset=int(args.get("offset") or 0),
         )
     elif action == "find":
+        pat = str(args.get("pattern") or args.get("glob") or "")
         res = fs_mod.fs_find(
-            pattern=str(args.get("pattern") or ""),
+            pattern=pat,
             root=str(raw_path or args.get("root") or ""),
             limit=int(args.get("limit") or 40),
             ctx=ctx,

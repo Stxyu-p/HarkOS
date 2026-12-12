@@ -65,6 +65,7 @@ class ToolSpec:
     properties: dict[str, Any] = field(default_factory=dict)
     required: tuple[str, ...] = ()
     mutating: MutatingResolver = False
+    validate: Optional[Callable[[dict[str, Any], dict[str, Any]], Optional[dict[str, Any]]]] = None
     progress_label: str = ""
     setting: Optional[str] = None
     default_enabled: bool = True
@@ -393,9 +394,20 @@ class ToolPipeline:
             return {"error": err, "code": "missing_arg", "tool": spec.name}
 
         mutating = spec.resolve_mutating(call_args, call_ctx)
+        if spec.validate is not None:
+            try:
+                verr = spec.validate(call_args, call_ctx)
+            except Exception as exc:
+                verr = {"error": f"{spec.name} validation failed: {type(exc).__name__}", "code": "invalid_arg", "tool": spec.name}
+            if isinstance(verr, dict) and verr.get("error"):
+                self._notify_incident(spec.name, str(verr["error"]), call_args, call_ctx)
+                return verr
         approval_mode = str(self._load_settings(call_ctx).get("approval_mode") or "confirm").strip().lower()
         if approval_mode not in ("confirm", "yolo"):
             approval_mode = "confirm"
+        ctx_override = str(call_ctx.get("approval_mode") or "").strip().lower()
+        if ctx_override in ("confirm", "yolo"):
+            approval_mode = ctx_override
         if approval_mode == "yolo" and mutating:
             approved = True
             call_ctx["approved"] = True

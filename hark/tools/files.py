@@ -407,6 +407,8 @@ def fs_write(path: str, mode: str = "edit", old: str = "", new: str = "",
     existed = target.is_file()
     if op == "edit" and not existed:
         return {"error": f"Cannot edit missing file: {path}"}
+    if op == "create" and existed:
+        return {"error": f"File already exists: {path}. Use mode='edit' or 'append' to change it, or 'move' it aside first."}
     original = target.read_text(encoding="utf-8", errors="replace") if existed else ""
     digest = _sha256(original)
     updated, err = _apply_hunks(original, op, old, new, edits)

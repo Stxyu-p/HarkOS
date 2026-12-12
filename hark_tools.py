@@ -103,6 +103,177 @@ def _dictate_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
     return action in ("dictionary_add", "dictionary_remove")
 
 
+def _invalid(tool: str, msg: str) -> dict[str, Any]:
+    return {"error": msg, "code": "invalid_arg", "tool": tool}
+
+
+_MEMORY_TYPES = frozenset({"fact", "decision", "preference", "note", "lesson"})
+_VALID_DICTATE_ACTIONS = frozenset({"history", "dictionary_add", "dictionary_list", "dictionary_remove"})
+
+
+def _remember_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    kind = str((args or {}).get("type") or "").strip().lower()
+    if kind and kind not in _MEMORY_TYPES:
+        return _invalid("remember", f"type must be one of: {', '.join(sorted(_MEMORY_TYPES))}.")
+    text = str((args or {}).get("text") or "")
+    if len(text) > 8000:
+        return _invalid("remember", "text is too long (max 8000 characters).")
+    return None
+
+
+def _dictate_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    action = str((args or {}).get("action") or "").strip().lower()
+    if action not in _VALID_DICTATE_ACTIONS:
+        return _invalid("dictate", f"dictate action must be one of: {', '.join(sorted(_VALID_DICTATE_ACTIONS))}.")
+    if action == "dictionary_add":
+        if not str(args.get("spoken") or "").strip():
+            return _invalid("dictate", "dictionary_add requires spoken term.")
+        if not str(args.get("canonical") or "").strip():
+            return _invalid("dictate", "dictionary_add requires canonical term.")
+    if action == "dictionary_remove" and not str(args.get("spoken") or "").strip():
+        return _invalid("dictate", "dictionary_remove requires spoken term.")
+    return None
+
+
+def _browser_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    action = str((args or {}).get("action") or "").strip().lower()
+    if action == "media_action":
+        action = "media_tab"
+    if action not in _VALID_BROWSER_ACTIONS:
+        return _invalid("browser", f"browser action must be one of: {', '.join(sorted(_VALID_BROWSER_ACTIONS))}.")
+    if action == "media_tab":
+        media = str(args.get("media_action") or "status").strip().lower()
+        if media not in _VALID_MEDIA_ACTIONS:
+            return _invalid("browser", f"media_action must be one of: {', '.join(sorted(_VALID_MEDIA_ACTIONS))}.")
+    if action in ("click", "fill", "press"):
+        ref = args.get("ref")
+        if ref in (None, ""):
+            return _invalid("browser", f"browser {action} requires ref from the latest snapshot.")
+        try:
+            n = int(ref)
+        except (TypeError, ValueError):
+            return _invalid("browser", "ref must be the integer ref number from the latest snapshot.")
+        if isinstance(ref, bool) or (isinstance(ref, float) and not float(ref).is_integer()):
+            return _invalid("browser", "ref must be the integer ref number from the latest snapshot.")
+        if n < 0:
+            return _invalid("browser", "ref must be >= 0.")
+    if action == "fill" and args.get("text") in (None, ""):
+        return _invalid("browser", "browser fill requires text.")
+    if action == "press":
+        key = str(args.get("key") or "").strip()
+        if not key:
+            return _invalid("browser", "browser press requires key, for example 'Enter' or 'Escape'.")
+    if action == "scroll":
+        direction = str(args.get("direction") or "down").strip().lower()
+        if direction not in ("up", "down", "top", "bottom"):
+            return _invalid("browser", "scroll direction must be up, down, top, or bottom.")
+        amt = args.get("amount")
+        if amt not in (None, ""):
+            try:
+                n = int(amt)
+            except (TypeError, ValueError):
+                return _invalid("browser", "amount must be a whole number, for example 600.")
+            if n < 0:
+                return _invalid("browser", "amount must be >= 0.")
+    return None
+
+
+def _files_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    action = str((args or {}).get("action") or "").strip().lower()
+    if action == "edit":
+        action = "write"
+    valid = {"list", "find", "read", "grep", "write", "undo", "mkdir", "move"}
+    if action not in valid:
+        return _invalid("files", f"files action must be one of: {', '.join(sorted(valid))} (edit is accepted as write with mode=edit).")
+    path = str(args.get("path") or "").strip()
+    if action in ("read", "write", "undo", "mkdir", "move") and not path:
+        return {"error": f"files action='{action}' requires path.", "code": "missing_arg", "tool": "files"}
+    if action == "move" and not str(args.get("dst") or "").strip():
+        return {"error": "files action='move' requires path and dst.", "code": "missing_arg", "tool": "files"}
+    if action == "write":
+        mode = str(args.get("mode") or "edit").strip().lower()
+        if mode not in ("edit", "create", "append"):
+            return _invalid("files", f"Unsupported mode '{mode}'. Use edit, create, or append.")
+        if mode in ("create", "append") and args.get("new") in (None, "") and not args.get("edits"):
+            return _invalid("files", f"files write mode='{mode}' requires new content.")
+    if action == "grep" and not str(args.get("pattern") or "").strip():
+        return _invalid("files", "A search pattern is required.")
+    if action == "find" and not str(args.get("pattern") or args.get("glob") or "").strip():
+        return _invalid("files", "A search pattern is required (pattern or glob).")
+    return None
+
+
+def _shell_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    cmd = str(args.get("command") or "").strip()
+    if not cmd:
+        return {"error": "shell requires: command.", "code": "missing_arg", "tool": "shell"}
+    t = args.get("timeout")
+    if t not in (None, ""):
+        try:
+            n = float(t)
+        except (TypeError, ValueError):
+            return _invalid("shell", "timeout must be a number of seconds, for example 30.")
+        if n <= 0:
+            return _invalid("shell", "timeout must be > 0.")
+    return None
+
+
+def _act_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    action = str((args or {}).get("action") or "").strip().lower()
+    valid = {"open", "focus", "click", "double_click", "right_click", "drag", "scroll", "type", "hotkey", "media"}
+    if action not in valid:
+        return _invalid("act", f"act action must be one of: {', '.join(sorted(valid))}.")
+    if action in ("click", "double_click", "right_click"):
+        has_label = bool(str(args.get("name") or args.get("target") or "").strip())
+        x, y = args.get("x"), args.get("y")
+        if not has_label:
+            try:
+                int(x); int(y)
+            except (TypeError, ValueError):
+                return _invalid("act", "Give the control's visible name or id, or x and y to click a point.")
+    if action == "hotkey" and not str(args.get("keys") or args.get("target") or "").strip():
+        return _invalid("act", "Hotkey string is empty.")
+    if action == "type" and args.get("text") in (None, ""):
+        return _invalid("act", "Text is required.")
+    if action == "drag":
+        vals = [args.get(k) for k in ("x1", "y1", "x2", "y2")]
+        try:
+            nums = [int(v) for v in vals]
+        except (TypeError, ValueError):
+            return _invalid("act", "drag requires x1, y1, x2, y2 numbers.")
+        if nums[0] == nums[2] and nums[1] == nums[3]:
+            return _invalid("act", "drag start and end point are the same.")
+    return None
+
+
+def _screen_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    action = str((args or {}).get("action") or "").strip().lower()
+    valid = {"window", "list_windows", "ui", "clipboard", "time", "capture"}
+    if action not in valid:
+        return _invalid("screen", f"screen action must be one of: {', '.join(sorted(valid))}.")
+    if action == "capture":
+        mode = str(args.get("mode") or "window").strip().lower()
+        if mode not in ("window", "cursor", "desktop"):
+            return _invalid("screen", "mode must be window, cursor, or desktop.")
+    return None
+
+
+def _local_mcp_validate(args: dict[str, Any], _ctx: Any) -> Optional[dict[str, Any]]:
+    action = str((args or {}).get("action") or "list").strip().lower()
+    valid = {"list", "call", "add", "remove", "enable", "disable"}
+    if action not in valid:
+        return _invalid("local_mcp", f"local_mcp action must be one of: {', '.join(sorted(valid))}.")
+    if action in ("call", "remove", "enable", "disable") and not str(args.get("server") or args.get("name") or "").strip():
+        return {"error": f"local_mcp action='{action}' requires server.", "code": "missing_arg", "tool": "local_mcp"}
+    if action == "call" and not str(args.get("tool") or "").strip():
+        return {"error": "local_mcp action='call' requires tool.", "code": "missing_arg", "tool": "local_mcp"}
+    if action == "add" and not str(args.get("name") or args.get("server") or "").strip():
+        return {"error": "local_mcp action='add' requires name.", "code": "missing_arg", "tool": "local_mcp"}
+    if action == "add" and not str(args.get("command") or "").strip() and not str(args.get("url") or "").strip():
+        return {"error": "local_mcp action='add' requires command or url.", "code": "missing_arg", "tool": "local_mcp"}
+    return None
+
+
 def v3_dictate(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Voice surface for the dictate engine: history search + dictionary teach/list/remove."""
     action = str((args or {}).get("action") or "").strip().lower()
@@ -172,6 +343,7 @@ def register_core_tools(core: Any) -> None:
         },
         required=("text",),
         handler=lambda a, _ctx: _core().remember(a.get("text", ""), str(a.get("type") or "")),
+        validate=_remember_validate,
     ))
     REGISTRY.register(ToolSpec(
         name="dictate",
@@ -191,6 +363,7 @@ def register_core_tools(core: Any) -> None:
         },
         required=("action",),
         mutating=_dictate_mutating,
+        validate=_dictate_validate,
         handler=v3_dictate,
     ))
     REGISTRY.register(ToolSpec(
@@ -305,6 +478,13 @@ class _CoreAttr:
 
 def _core_attr(name: str) -> Any:
     return _CoreAttr(name)
+
+
+from hark.tools.browser import VALID_BROWSER_ACTIONS as _VALID_BROWSER_ACTIONS  # noqa: E402
+_VALID_MEDIA_ACTIONS: frozenset[str] = frozenset({
+    "play", "pause", "toggle", "seek", "next", "previous", "status", "list_tracks",
+    "pick_track", "search_in_tab", "mute", "unmute", "volume_up", "volume_down",
+})
 
 
 def _capture_evolution_incident(
@@ -917,6 +1097,7 @@ def _register_builtin_desktop_tools() -> None:
         },
         required=("action",),
         mutating=_local_mcp_mutating,
+        validate=_local_mcp_validate,
         handler=local_mcp,
     ))
     REGISTRY.register(ToolSpec(
@@ -961,6 +1142,7 @@ def _register_builtin_desktop_tools() -> None:
         },
         required=("action",),
         mutating=_files_mutating,
+        validate=_files_validate,
         verify=_verify_written,
         handler=v3_files,
     ))
@@ -981,6 +1163,7 @@ def _register_builtin_desktop_tools() -> None:
         },
         required=("command",),
         mutating=_shell_mutating,
+        validate=_shell_validate,
         handler=v3_shell,
     ))
     REGISTRY.register(ToolSpec(
@@ -1012,6 +1195,7 @@ def _register_builtin_desktop_tools() -> None:
         },
         required=("action",),
         mutating=_act_mutating,
+        validate=_act_validate,
         handler=v3_act,
     ))
     REGISTRY.register(ToolSpec(
@@ -1024,7 +1208,7 @@ def _register_builtin_desktop_tools() -> None:
         routing_hint="Read logged-in pages, switch tabs, click/fill/press refs, navigate back/forward/reload, or control in-tab media.",
         description="Live browser & tab media; snapshot before retry if unverified.",
         properties={
-            "action": {**_S, "enum": ["open", "read", "scroll", "tabs", "switch_tab", "snapshot", "click", "fill", "press", "back", "forward", "reload", "new_tab", "close_tab", "media_tab", "close"]},
+            "action": {**_S, "enum": sorted(_VALID_BROWSER_ACTIONS)},
             "url": {**_S},
             "tab": {**_S},
             "ref": {"type": "INTEGER"},
@@ -1032,7 +1216,7 @@ def _register_builtin_desktop_tools() -> None:
             "text": {**_S},
             "direction": {**_S, "enum": ["up", "down", "top", "bottom"]},
             "amount": {"type": "INTEGER"},
-            "media_action": {**_S, "enum": ["play", "pause", "toggle", "seek", "next", "previous", "status", "list_tracks", "pick_track", "search_in_tab", "mute", "unmute", "volume_up", "volume_down"]},
+            "media_action": {**_S, "enum": sorted(_VALID_MEDIA_ACTIONS)},
             "seek": {**_S},
             "query": {**_S},
             "index": {"type": "INTEGER"},
@@ -1041,6 +1225,7 @@ def _register_builtin_desktop_tools() -> None:
         },
         required=("action",),
         mutating=_browser_mutating,
+        validate=_browser_validate,
         handler=v3_browser,
     ))
     REGISTRY.register(ToolSpec(
@@ -1079,7 +1264,7 @@ def _register_builtin_desktop_tools() -> None:
         required=("action",),
         handler=v3_mission,
     ))
-    from hark.tools.self_inspect import run_self_inspect, self_inspect_mutating
+    from hark.tools.self_inspect import run_self_inspect, self_inspect_mutating, self_inspect_validate
     REGISTRY.register(ToolSpec(
         name="self_inspect",
         label="Checked hark status",
@@ -1093,6 +1278,7 @@ def _register_builtin_desktop_tools() -> None:
         },
         required=("action",),
         mutating=self_inspect_mutating,
+        validate=self_inspect_validate,
         handler=run_self_inspect,
     ))
     REGISTRY.register(ToolSpec(

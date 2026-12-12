@@ -61,6 +61,10 @@ _MEDIA_ACTIONS: frozenset[str] = frozenset({
     "list_tracks", "pick_track", "search_in_tab", "mute", "unmute",
     "volume_up", "volume_down",
 })
+VALID_BROWSER_ACTIONS: frozenset[str] = frozenset({
+    "open", "read", "scroll", "tabs", "switch_tab", "snapshot", "click", "fill",
+    "press", "back", "forward", "reload", "new_tab", "close_tab", "media_tab", "close",
+})
 
 
 def _parse_seek_delta(seek: str) -> tuple[str, float]:

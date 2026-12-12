@@ -63,11 +63,19 @@ def _valid_media_actions() -> Any:
     return _MEDIA_ACTIONS
 
 
+def _valid_actions() -> Any:
+    """Single source of truth for browser actions (defined in the browser engine)."""
+    from hark.tools.browser import VALID_BROWSER_ACTIONS
+    return VALID_BROWSER_ACTIONS
+
+
 def _browser_mutating(args: dict[str, Any], _ctx: dict[str, Any]) -> bool:
     """Classify browser actions: reads/navigation/media control are free; fill and state-changing clicks park in confirm mode."""
     action = str(args.get("action") or "snapshot").strip().lower()
     if action == "media_action":
         action = "media_tab"
+    if action not in _valid_actions():
+        return True
     if action in ("open", "read", "scroll", "tabs", "switch_tab", "snapshot", "close", "media_tab", "back", "forward", "reload", "new_tab", "close_tab"):
         return False
     if action == "fill":
