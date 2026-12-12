@@ -31,7 +31,7 @@ from typing import Any, Optional
 
 
 def _validate_http_url_fallback(raw: str) -> str:
-    from hark.tools.bsk_driver import normalize_http_url
+    from hark.tools.browser import normalize_http_url
     clean, err = normalize_http_url(raw)
     if err or not clean:
         raise ValueError(f"Only http:// and https:// web URLs are allowed ({err or 'invalid url'}).")
@@ -49,7 +49,7 @@ _SEARCH_TEMPLATES = {
 
 
 def _validate_http_url(raw: str) -> str:
-    from hark.tools.bsk_driver import normalize_http_url
+    from hark.tools.browser import normalize_http_url
     clean, err = normalize_http_url(raw)
     if err or not clean:
         raise ValueError(f"Only http:// and https:// web URLs are allowed ({err or 'invalid url'}).")
@@ -186,11 +186,11 @@ def media_control(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
     action = str(args.get("action") or "").strip().lower()
     send_media_key = send_media_key_fn if callable(send_media_key_fn) else _send_media_key
     if action not in _WIN_MEDIA_KEYS:
-        return {"error": f"Unknown action. Choose one of: {', '.join(sorted(_WIN_MEDIA_KEYS))}."}
+        return {"error": f"Unknown action. Choose one of: {', '.join(sorted(_WIN_MEDIA_KEYS))}.", "code": "invalid_arg"}
     try:
         steps = int(args.get("steps") or 1)
     except (TypeError, ValueError):
-        steps = 1
+        return {"error": "steps must be a whole number of key presses, for example 3.", "code": "invalid_arg"}
     steps = max(1, min(steps, 10))
     if action not in ("volume_up", "volume_down"):
         steps = 1

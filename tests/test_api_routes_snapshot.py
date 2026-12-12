@@ -44,6 +44,7 @@ EXPECTED_ROUTES = [
     ("GET", "/hotkeys"),
     ("GET", "/journal"),
     ("GET", "/look"),
+    ("GET", "/log"),
     ("GET", "/mcp"),
     ("GET", "/mcp/{name}/auth"),
     ("GET", "/memory"),
@@ -125,7 +126,7 @@ def test_hark_api_route_surface_is_pinned():
         "If this is an intentional route change, update EXPECTED_ROUTES "
         "in tests/test_api_routes_snapshot.py in the same commit."
     )
-    assert len(actual) == 70
+    assert len(actual) == 71
 
 
 @pytest.mark.parametrize("method,path", EXPECTED_ROUTES)

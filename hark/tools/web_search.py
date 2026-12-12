@@ -1,14 +1,9 @@
-"""Web search / ask_web internals for hark tools.
+"""Web search and URL summarisation internals for hark tools.
 
-Extracted mechanically from ``hark_tools.py`` (ask_web cluster,
-lines 1211-1342 at rev e1627c8) — pure code motion, with the deliberate
-seam change required for the facade contract: ``_core`` and the
-progress/fetch/search providers are passed in by ``hark_tools``
-wrappers at call time (``core_resolver``, ``emit_progress_fn``,
-``validate_http_url_fn``, ``fetch_url_text_fn``, ``search_snippets_fn``),
-so tests patching ``hark_tools`` still reach the real consumers.
-``_emit_progress`` itself stays in ``hark_tools`` because the v3 tool
-families also emit through it.
+The facade in ``hark_tools`` forwards through its live globals at call
+time (``_core``, ``_fetch_url_text``, ``_search_snippets``,
+``_validate_http_url``, ``_emit_progress``), so replacements of those
+globals still reach the consumers in this module.
 """
 
 from __future__ import annotations
@@ -40,7 +35,7 @@ def _emit_progress_default(core_resolver, kind: str, step: str, detail: str = ""
 
 
 def _validate_http_url_fallback(raw: str) -> str:
-    from hark.tools.bsk_driver import normalize_http_url
+    from hark.tools.browser import normalize_http_url
     clean, err = normalize_http_url(raw)
     if err or not clean:
         raise ValueError(f"Only http:// and https:// web URLs are allowed ({err or 'invalid url'}).")
@@ -64,7 +59,7 @@ def ask_web(args: dict[str, Any], _context: Optional[dict[str, Any]] = None, cor
     query = str(args.get("query") or "").strip()[:500]
     raw_url = str(args.get("url") or "").strip()
     if not query and not raw_url:
-        return {"error": "query or url is required"}
+        return {"error": "query or url is required.", "code": "missing_arg"}
     emit_progress = emit_progress_fn if callable(emit_progress_fn) else lambda *a, **k: _emit_progress_default(core_resolver, *a, **k)
     validate_http_url = validate_http_url_fn if callable(validate_http_url_fn) else _validate_http_url_fallback
     fetch_url_text = fetch_url_text_fn if callable(fetch_url_text_fn) else _fetch_url_text_fallback

@@ -136,6 +136,10 @@ def read_aloud(
     action = str(args.get("action") or ("start" if source else "next")).strip().lower()
     mode = str(args.get("mode") or "verbatim").strip().lower()
     speak = str(args.get("speak") or "voice").strip().lower()
+    if mode not in ("verbatim", "summary"):
+        return {"error": "mode must be verbatim or summary.", "code": "invalid_arg"}
+    if speak not in ("voice", "local"):
+        return {"error": "speak must be voice or local.", "code": "invalid_arg"}
     if action == "stop":
         core = core_resolver()
         return core._tts().SPEAKER.stop() if core is not None else {"status": "idle"}
@@ -156,7 +160,7 @@ def read_aloud(
     try:
         chunk_chars = int(args.get("chars") or default_chunk)
     except (TypeError, ValueError):
-        chunk_chars = default_chunk
+        return {"error": "chars must be a whole number of characters per passage, for example 3500.", "code": "invalid_arg"}
     chunk_chars = max(300, min(chunk_chars, max_chunk))
 
     if source and action in ("start", "next", "resume"):

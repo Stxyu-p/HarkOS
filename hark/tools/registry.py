@@ -176,12 +176,6 @@ def derive_scope_key(tool_name: str, args: dict[str, Any]) -> str:
         url = str(a.get("url") or "").strip()
         if not url:
             try:
-                from hark.tools.bsk_driver import BSK_DRIVER
-                url = str(getattr(BSK_DRIVER, "active_tab_url", "") or "").strip()
-            except Exception:
-                url = ""
-        if not url:
-            try:
                 from hark.tools import browser as web
                 cur_fn = getattr(web.SESSION, "current_url", None)
                 if callable(cur_fn):
@@ -371,6 +365,12 @@ class ToolPipeline:
             self._notify_incident(spec.name, secret_reason, call_args, call_ctx)
             return {"error": secret_reason, "code": "secret_blocked", "tool": spec.name}
 
+        missing = [key for key in spec.required if call_args.get(key) in (None, "")]
+        if missing:
+            err = f"{spec.name} requires: {', '.join(missing)}."
+            self._notify_incident(spec.name, err, call_args, call_ctx)
+            return {"error": err, "code": "missing_arg", "tool": spec.name}
+
         mutating = spec.resolve_mutating(call_args, call_ctx)
         approval_mode = str(self._load_settings(call_ctx).get("approval_mode") or "confirm").strip().lower()
         if approval_mode not in ("confirm", "yolo"):
@@ -419,7 +419,7 @@ class ToolPipeline:
             return {"error": err, "code": "handler_exception", "tool": spec.name}
 
         if result.get("status") == "needs_approval" and not approved:
-            handler_mutating = bool(result.get("mutating", mutating))
+            handler_mutating = mutating
             carry = dict(result.get("approval_ctx") or {})
             if handler_mutating and self._scope_allows(scope_key, handler_mutating):
                 return self.execute(

@@ -38,6 +38,61 @@ def _event_code(code: Any, detail: Any, status: str) -> str:
     return policy_mod.error_code(str(detail or ""))
 
 
+def _event_detail(detail: Any, status: str, code: str = "") -> str:
+    """Human-readable sentence for the on-screen log. The file log never stores caller text."""
+    if status == "ok":
+        return ""
+    from hark.core import policy as policy_mod
+    from hark.tools.registry import _scan_args_for_secrets
+
+    text = str(detail or "").strip()
+    if text and not _scan_args_for_secrets({"detail": text}, policy_mod.secret_block_reason) and not policy_mod.secret_block_reason(text):
+        text = re.sub(r"\S+://\S+", "<url>", text)
+        text = re.sub(r"(?<![\w.-])((?:[A-Za-z]:[\\/]|/(?:home|Users|private|tmp|var|etc)/)[^\s'\"<>]*)", "<path>", text)
+        return " ".join(text.split())[:200]
+    return policy_mod.ERROR_CODE_LABELS.get(str(code or "").strip(), "error")
+
+
+def _read_recent_events(core: Any, limit: int) -> list[dict[str, Any]]:
+    """Most recent log rows with a closed-set label added. Caller text is never read back."""
+    path = Path(core._home()) / "hark" / "events.jsonl"
+    if path.is_symlink() or not path.is_file():
+        return []
+    take = max(1, min(int(limit or 50), 500))
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-take:]
+    except OSError:
+        return []
+    from hark.core import policy as policy_mod
+
+    out: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("status") or "")[:40]
+        code = _event_code(row.get("code"), "", status)
+        event = {
+            "ts": str(row.get("ts") or "")[:64],
+            "event": str(row.get("event") or "")[:40],
+            "tool": str(row.get("tool") or "")[:60],
+            "status": status,
+            "code": code,
+            "detail": "" if status == "ok" else policy_mod.ERROR_CODE_LABELS.get(code, "error"),
+            "ms": _event_ms(row.get("ms")),
+            "first_audio_ms": _event_ms(row.get("first_audio_ms")),
+            "tool_wait_ms": _event_ms(row.get("tool_wait_ms")),
+            "job": str(row.get("job") or "")[:40],
+            "session": str(row.get("session") or "")[:80],
+            "verified": row.get("verified") if isinstance(row.get("verified"), bool) else None,
+        }
+        out.append({k: v for k, v in event.items() if v not in ("", None)})
+    return out
+
+
 def _privacy_activity_files(core: Any) -> list[tuple[str, Path]]:
     home = Path(core._home())
     continuity_path = Path(core._memory()._continuity_store_path())
@@ -55,7 +110,8 @@ def _append_events(core: Any, events: list[dict[str, Any]]) -> None:
         _privacy().sanitize_event_log(path)
         with path.open("a", encoding="utf-8") as handle:
             for event in events:
-                handle.write(json.dumps({k: v for k, v in event.items() if v not in ("", None)},
+                file_event = {k: v for k, v in event.items() if k != "detail"}
+                handle.write(json.dumps({k: v for k, v in file_event.items() if v not in ("", None)},
                                         ensure_ascii=False) + "\n")
         try:
             path.chmod(0o600)
@@ -134,12 +190,15 @@ def build_telemetry_router(core_fn: Callable[[], Any]) -> Router:
             row = row if isinstance(row, dict) else {}
             name = str(row.get("tool") or row.get("name") or "")[:60]
             status = str(row.get("status") or "")[:40]
+            row_code = _event_code(row.get("code"), row.get("detail"), status)
             events.append({
                 "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                 "event": str(row.get("event") or ("tool.call" if name else "log"))[:40],
                 "tool": name,
                 "status": status,
-                "code": _event_code(row.get("code"), row.get("detail"), status),
+                "code": row_code,
+                "detail": _event_detail(row.get("detail"), status, row_code),
+                "verified": row.get("verified") if isinstance(row.get("verified"), bool) else None,
                 "ms": _event_ms(row.get("ms")),
                 "first_audio_ms": _event_ms(row.get("first_audio_ms")),
                 "tool_wait_ms": _event_ms(row.get("tool_wait_ms")),
@@ -151,6 +210,11 @@ def build_telemetry_router(core_fn: Callable[[], Any]) -> Router:
             if event["tool"]:
                 core.logger.info("%s: tool call %s", core.PLUGIN_ID, event["tool"])
         return {"ok": True, "count": len(events)}
+
+    @r.get("/log")
+    async def get_log(limit: int = 50) -> dict[str, Any]:
+        """Recent call events for the on-screen log. Detail comes only from the closed code set."""
+        return {"ok": True, "events": await asyncio.to_thread(_read_recent_events, core_fn(), limit)}
 
     @r.get("/telemetry")
     async def get_telemetry(limit: int = 200) -> dict[str, Any]:

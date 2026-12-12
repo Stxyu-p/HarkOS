@@ -29,6 +29,34 @@ def _verify_written(_args: dict[str, Any], result: dict[str, Any], _ctx: dict[st
 
 def _files_mutating(args: dict[str, Any], _context: dict[str, Any]) -> bool:
     action = str(args.get("action") or "list").strip().lower()
+    if action not in {"list", "find", "read", "grep", "write", "undo", "edit"}:
+        return False
+    if action in {"write", "undo", "edit"} and not str(args.get("path") or "").strip():
+        return False
+    if action in {"write", "edit"}:
+        mode = str(args.get("mode") or "edit").strip().lower()
+        if mode not in {"edit", "create", "append"}:
+            return False
+        try:
+            from hark.tools.files import _apply_hunks, resolve_scoped_path
+
+            target = resolve_scoped_path(str(args.get("path") or ""), _context, for_write=True)
+        except Exception:
+            return False
+        if mode == "edit":
+            if not target.is_file():
+                return False
+            try:
+                original = target.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False
+            edits = args.get("edits") if isinstance(args.get("edits"), list) else None
+            _updated, err = _apply_hunks(
+                original, mode,
+                str(args.get("old") or ""), str(args.get("new") or ""), edits,
+            )
+            if err:
+                return False
     return action not in {"list", "find", "read", "grep"}
 
 
@@ -89,6 +117,8 @@ def v3_files(
         action = "write"
         args = {**args, "mode": str(args.get("mode") or "edit").strip().lower() or "edit"}
     raw_path = str(args.get("path") or "").strip()
+    if action in {"read", "write", "undo"} and not raw_path:
+        return {"error": f"files action='{action}' requires path.", "code": "missing_arg"}
     healed_from: Optional[str] = None
     fuzzy_suggestions: list[str] = []
     if raw_path and action in {"list", "find", "read", "grep"} and ctx.get("project_root"):
@@ -209,7 +239,7 @@ def v3_shell(
     try:
         timeout = float(str(args.get("timeout") or shell_mod.DEFAULT_TIMEOUT_S).strip().rstrip("s"))
     except (TypeError, ValueError):
-        return {"error": "timeout must be a number of seconds, for example 30."}
+        return {"error": "timeout must be a number of seconds, for example 30.", "code": "invalid_arg"}
     emit("shell", "shell.run", cmd[:100], pct=25)
 
     res = shell_mod.win_run(cmd, cwd=cwd, shell=sh_name, timeout=timeout, ctx=ctx)
@@ -259,7 +289,6 @@ def v3_act(
     desktop_click_fn: Callable[[dict[str, Any], Optional[dict[str, Any]]], dict[str, Any]],
     media_control_fn: Callable[[dict[str, Any], Optional[dict[str, Any]]], dict[str, Any]],
     mouse_guard: Any,
-    use_live_bsk_fn: Callable[[Any], Any],
     emit_progress_fn: Optional[Callable[..., None]] = None,
 ) -> dict[str, Any]:
     """Canonical v3 desktop action tool: open, focus, click, double_click, right_click, drag, scroll, type, hotkey, media."""
@@ -272,11 +301,7 @@ def v3_act(
     if action == "open":
         if str(args.get("kind") or "").strip().lower() == "music":
             from hark.tools import browser as web
-            bsk = use_live_bsk_fn(web)
-            if bsk is not None:
-                res = bsk.media_tab("search_in_tab", query=str(args.get("target") or ""), site=str(args.get("site") or "youtube"))
-            else:
-                res = desktop_open_fn(args, context)
+            res = web.SESSION.media_tab("search_in_tab", query=str(args.get("target") or ""), site=str(args.get("site") or "youtube"))
         else:
             res = desktop_open_fn(args, context)
     elif action == "media":

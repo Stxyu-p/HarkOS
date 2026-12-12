@@ -19,11 +19,30 @@ from typing import Any, Optional
 _ERROR_CODES: tuple[tuple[str, str], ...] = (
     ("path_refused", r"outside the (allowed|project|workspace|perimeter)|refused|not permitted|denied|blocked path"),
     ("missing_arg", r"is required|needs |must be provided|missing |pass a "),
+    ("invalid_arg", r"must be a whole number|must be an integer|must be a number|must be one of|must be a time|choose one of|unknown .*action"),
     ("not_found", r"no such file|not found|no visible window|does not exist|unknown or stale|not in the file|no match"),
     ("unavailable", r"requires live browser|not available|no local tts|no api key|unavailable|no engine"),
     ("timeout", r"timed out|timeout|took too long"),
     ("needs_approval", r"needs_approval|requires approval|ui click"),
 )
+
+
+ERROR_CODE_LABELS: dict[str, str] = {
+    "path_refused": "path refused",
+    "missing_arg": "missing argument",
+    "invalid_arg": "invalid argument",
+    "not_found": "not found",
+    "unavailable": "unavailable",
+    "unsupported": "unsupported request",
+    "timeout": "timed out",
+    "needs_approval": "awaiting approval",
+    "refused": "refused",
+    "tool_error": "tool error",
+    "unknown": "error",
+}
+
+OK_RETURN_KEYS = frozenset({"refused", "approval_pending"})
+CODE_RETURN_KEYS = frozenset({"error", "code", "ok", "refused", "reason"})
 
 
 def error_code(message: str) -> str:

@@ -4,16 +4,18 @@ function harkToolOutcome(result) {
     ? Boolean(result.verification.changed)
     : undefined
   if (!result) {
-    return { status: 'ok', detail: undefined, verified }
+    return { status: 'ok', detail: undefined, code: undefined, verified }
   }
   if (result.refused) {
-    return { status: 'refused', detail: harkClip(String(result.reason || result.note || 'refused'), 200), verified }
+    return { status: 'refused', detail: harkClip(String(result.reason || result.note || 'refused'), 200), code: String(result.code || 'refused').slice(0, 40), verified }
   }
   if (result.error) {
-    return { status: 'error', detail: harkClip(String(result.error), 200), verified }
+    return { status: 'error', detail: harkClip(String(result.error), 200), code: String(result.code || '').slice(0, 40) || undefined, verified }
   }
-
-  return { status: 'ok', detail: undefined, verified }
+  if (result.ok === false) {
+    return { status: 'error', detail: harkClip(String(result.error || result.reason || result.note || 'tool failed'), 200), code: String(result.code || '').slice(0, 40) || undefined, verified }
+  }
+  return { status: 'ok', detail: undefined, code: undefined, verified }
 }
 
 function harkTools(env, store, link, wire) {
@@ -239,6 +241,7 @@ function harkTools(env, store, link, wire) {
                 event: 'tool.end',
                 tool: name,
                 status: outcome.status,
+                code: outcome.code,
                 detail: outcome.detail,
                 verified: outcome.verified,
                 ms: harkNow() - startedAt
@@ -291,6 +294,7 @@ function harkTools(env, store, link, wire) {
       event: 'tool.end',
       tool: name,
       status: outcome.status,
+      code: outcome.code,
       detail: outcome.detail,
       verified: outcome.verified,
       ms: harkNow() - startedAt
