@@ -213,6 +213,18 @@ class BrowserSession:
         self._snapshot_labels.clear()
         self._snapshot_url = None
 
+    def _consumed(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Tell the caller refs are dead and a fresh snapshot is required.
+
+        Every mutating page action discards the snapshot (so an ambiguous
+        timeout cannot replay it), but the result said nothing — callers
+        learned only via a second failed call. Mutating results now carry
+        ``snapshot_consumed: True`` so the loop is snapshot → action →
+        snapshot without a wasted round-trip.
+        """
+        result["snapshot_consumed"] = True
+        return result
+
     def label_for_ref(self, ref: Any) -> str:
         """Return the label captured for a ref in the most recent snapshot."""
         with self._operation_lock:
@@ -323,7 +335,7 @@ class BrowserSession:
             },
         )
         result["url"] = after_url
-        return result
+        return self._consumed(result)
 
     @_serialized
     def fill(self, ref: int, text: str, timeout_ms: int = 8000) -> dict[str, Any]:
@@ -354,32 +366,32 @@ class BrowserSession:
                 value, value_observed = "", False
         self._clear_snapshot()
         value_matches = value_observed and value == str(text)
-        return action_completed_result(
+        return self._consumed(action_completed_result(
             "fill", index, driver="playwright", reported_ok=value_matches,
             effect_confirmed=value_matches,
             verification={"ok": value_matches, "value": value, "value_observed": value_observed},
-        )
+        ))
 
     @_serialized
     def back(self, timeout_ms: int = 20000) -> dict[str, Any]:
         page = self._ensure()
         self._clear_snapshot()
         result = page.go_back(wait_until="domcontentloaded", timeout=timeout_ms)
-        return {"status": "back", "url": page.url, "navigated": result is not None}
+        return self._consumed({"status": "back", "url": page.url, "navigated": result is not None})
 
     @_serialized
     def forward(self, timeout_ms: int = 20000) -> dict[str, Any]:
         page = self._ensure()
         self._clear_snapshot()
         result = page.go_forward(wait_until="domcontentloaded", timeout=timeout_ms)
-        return {"status": "forward", "url": page.url, "navigated": result is not None}
+        return self._consumed({"status": "forward", "url": page.url, "navigated": result is not None})
 
     @_serialized
     def reload(self, timeout_ms: int = 20000) -> dict[str, Any]:
         page = self._ensure()
         self._clear_snapshot()
         page.reload(wait_until="domcontentloaded", timeout=timeout_ms)
-        return {"status": "reloaded", "url": page.url, "title": page.title()}
+        return self._consumed({"status": "reloaded", "url": page.url, "title": page.title()})
 
     @_serialized
     def new_tab(self, url: str = "", timeout_ms: int = 20000) -> dict[str, Any]:
@@ -434,7 +446,7 @@ class BrowserSession:
             page = self._ensure()
             self._clear_snapshot()
             page.keyboard.press(pressed_key)
-            return {"status": "pressed", "key": pressed_key, "url": page.url}
+            return self._consumed({"status": "pressed", "key": pressed_key, "url": page.url})
         try:
             page = self._ensure()
             handle, index = self._handle_for_ref(ref)
@@ -461,7 +473,7 @@ class BrowserSession:
             },
         )
         result["url"] = after_url
-        return result
+        return self._consumed(result)
 
     def _load_media_selectors(self, site: str) -> dict[str, str]:
         """Return media selectors for a site, merging validated Forge adapter overrides over defaults."""

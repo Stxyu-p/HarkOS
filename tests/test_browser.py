@@ -543,6 +543,26 @@ def test_browser_session_completed_click_uses_shared_action_contract():
     assert result["verification"]["command_completed"] is True
     assert result["verification"]["effect_confirmed"] is False
     assert result["verification"]["dispatched"] is True
+    # Round-3 chaos finding: the click consumed the snapshot but the result
+    # never said so — callers burned a second call to learn refs were dead.
+    assert result.get("snapshot_consumed") is True
+
+
+def test_browser_session_back_and_reload_report_consumed_snapshot():
+    from hark.tools.browser import BrowserSession
+
+    class Page:
+        url = "https://example.com/"
+        def title(self): return "Example"
+        def go_back(self, wait_until=None, timeout=None): return object()
+        def go_forward(self, wait_until=None, timeout=None): return object()
+        def reload(self, wait_until=None, timeout=None): pass
+
+    session = BrowserSession()
+    session.page = Page()
+    assert session.back().get("snapshot_consumed") is True
+    assert session.forward().get("snapshot_consumed") is True
+    assert session.reload().get("snapshot_consumed") is True
 
 
 def test_browser_session_completed_fill_confirms_observed_value():
