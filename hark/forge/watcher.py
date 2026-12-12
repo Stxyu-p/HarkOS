@@ -88,19 +88,10 @@ def _default_window_probe() -> dict[str, str]:
 
 def _default_tab_probe() -> str:
     try:
-        from hark.tools.bsk_driver import BSK_DRIVER
-        if not BSK_DRIVER.available(timeout=0.5):
-            return ""
-        listed = BSK_DRIVER.tabs()
-        tabs = listed.get("tabs") if isinstance(listed, dict) else []
-        for tab in (tabs or []):
-            if isinstance(tab, dict) and (tab.get("active") or tab.get("focused")):
-                return str(tab.get("url") or "")
-        if tabs and isinstance(tabs[0], dict):
-            return str(tabs[0].get("url") or "")
+        from hark.tools import browser as web
+        return str(getattr(web.SESSION, "active_tab_url", "") or "")
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 class WatchLearner:

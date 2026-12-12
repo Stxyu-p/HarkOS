@@ -3,7 +3,7 @@
 Provides a single governed, versioned, self-healing user-space store for:
 - ``routine``: declarative multi-step recipes & Voice Routines
 - ``script``:  Tier-4 fail-closed sandboxed Python micro-tools
-- ``adapter``: CSS-validated site/app selector maps for ``bsk_driver``
+- ``adapter``: CSS-validated site/app selector maps for the browser tool
 - ``widget``:  pure HTML-escaped CSS + inline animated SVG Visual Widgets (zero ``<script>``)
 """
 

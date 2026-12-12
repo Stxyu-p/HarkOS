@@ -269,12 +269,6 @@ def run_self_inspect(args: dict[str, Any], _context: Optional[dict[str, Any]] = 
         pass
 
     bsk_backend = "playwright"
-    try:
-        from hark.tools.bsk_driver import BSK_DRIVER
-        if BSK_DRIVER.available(timeout=0.5):
-            bsk_backend = "bsk_live"
-    except Exception:
-        pass
 
     return {
         "status": "ok",

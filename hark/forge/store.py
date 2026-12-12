@@ -118,7 +118,7 @@ def _starter_items() -> list[dict[str, Any]]:
             "smoke_input": {"title": "Orbit", "subtitle": "Live loop"},
             "updated_at": now,
         },
-        # 2 Starter Site Adapters for bsk_driver
+        # 2 Starter Site Adapters for the browser tool
         {
             "id": "youtube_media", "kind": "adapter", "name": "YouTube Live Media Adapter",
             "description": "DOM selectors for same-tab YouTube / YouTube Music playback and track picking.",

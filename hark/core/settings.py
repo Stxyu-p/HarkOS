@@ -71,7 +71,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "share_chat_context": True,
     "voice_approval": False,
     "approval_mode": "confirm",
-    "browser_provider": "auto",
     "project_root": "",
     "memory_project": "default",
     "memory_provider": "auto",
@@ -141,7 +140,6 @@ PRIMARY_LANGUAGES = ("auto", "th", "en")
 DICTATE_DEFAULT_MODES = ("smart", "verbatim", "translate_en", "rewrite")
 APP_MODES = ("assistant", "dictate")
 APPROVAL_MODES = ("confirm", "yolo")
-BROWSER_PROVIDERS = ("auto", "playwright", "bsk")
 TTS_VOICES = (
     "auto",
     "th-TH-PremwadeeNeural",
@@ -165,7 +163,6 @@ _ENUM_SETTINGS: dict[str, tuple[str, ...]] = {
     "dictate_default_mode": DICTATE_DEFAULT_MODES,
     "app_mode": APP_MODES,
     "approval_mode": APPROVAL_MODES,
-    "browser_provider": BROWSER_PROVIDERS,
     "tts_voice": TTS_VOICES,
     "visual_widgets_mode": ("off", "on_demand", "smart_auto"),
 }

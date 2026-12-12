@@ -406,11 +406,6 @@ class ToolRegistry(_BaseToolRegistry):
 REGISTRY = ToolRegistry()
 
 
-# -- Desktop Action Pack: desktop_open, media_control, read_aloud --
-# Implementation lives in hark.tools.desktop_action (pure code motion). Facade
-# wrappers forward through live hark_tools globals at call time, so tests that
-# monkeypatch _open_browser_url, _launch_app, _resolve_youtube_video_id,
-# _send_media_key, or _validate_http_url still reach the real consumers.
 from hark.tools import desktop_action as _desktop_action_mod  # noqa: E402
 
 _SEARCH_TEMPLATES = _desktop_action_mod._SEARCH_TEMPLATES
@@ -449,11 +444,6 @@ def media_control(args: dict[str, Any], _context: Optional[dict[str, Any]] = Non
 
 # ── Story / Document Aloud Reader (chunked + bookmarked per profile) ────────────────────────────
 
-# ── Reader / web-fetch cluster lives in hark.tools.reader (pure code motion) ──────
-# Facade re-exports keep every name tests import through hark_tools working;
-# wrappers below forward through the live module globals so monkeypatching
-# hark_tools._fetch_url_text / _core (see tests/test_pool.py) still reaches
-# the real consumers.
 from hark.tools import reader as _reader_mod  # noqa: E402
 
 _READER_LOCK = _reader_mod._READER_LOCK
@@ -507,13 +497,6 @@ def _summarise_for_reading(text: str, title: str) -> Optional[str]:
 
 
 
-# -- Story / Document Aloud Reader --
-# Implementation lives in hark.tools.aloud (pure code motion). Facade wrapper
-# forwards through live hark_tools globals at call time, so tests that
-# monkeypatch _core, _local_tts_voice, read_clipboard, _load_story_source,
-# _load_bookmarks, _save_bookmark, _bookmark_match, _list_readable_files, or
-# _summarise_for_reading still reach the real consumer. _READER_LOCK /
-# _READER_STATE stay the shared instances from hark.tools.reader.
 from hark.tools import aloud as _aloud_mod  # noqa: E402
 
 
@@ -532,11 +515,6 @@ def read_aloud(
 
 
 
-# ── Clipboard, Active Window & Local Desktop Timers ─────────────────────────────────────────────
-# Implementation lives in hark.tools.desktop_local (pure code motion). Facade
-# wrappers forward through live hark_tools globals at call time, so tests that
-# monkeypatch _core, _TIMERS, _TIMER_FILE, _notify_timer, _tts_muted,
-# _get_clipboard_text, or _get_active_window_title still reach the real code.
 from hark.tools import desktop_local as _desktop_local_mod  # noqa: E402
 
 _SECRET_CLIP_RE = _desktop_local_mod._SECRET_CLIP_RE
@@ -609,13 +587,6 @@ def set_timer(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -
         local_tts_voice_fn=_local_tts_voice)
 
 
-# -- Desktop input / UI Automation --
-# Implementation lives in hark.tools.desktop_input (pure code motion). Facade
-# wrappers forward through live hark_tools globals at call time, so tests that
-# monkeypatch _ps_file, _uia, _get_active_window_title, _get_active_ui_tree,
-# active_window, read_clipboard, or _SECRET_CLIP_RE still reach the real
-# consumers. _UIA_WORKER/_UIA_LOCK live in desktop_input as the single shared
-# instances behind _uia() below (one worker per process).
 from hark.tools import desktop_input as _desktop_input_mod  # noqa: E402
 
 _UI_TREE_PS = _desktop_input_mod._UI_TREE_PS
@@ -670,12 +641,6 @@ def _emit_progress(kind: str, step: str, detail: str = "", pct: Optional[float] 
             pass
 
 
-# ── Web search / ask_web cluster lives in hark.tools.web_search (pure code motion) ──
-# Facade wrapper forwards through live hark_tools globals at call time, so tests
-# monkeypatching _core, _fetch_url_text, _search_snippets, _validate_http_url, or
-# _emit_progress still reach the real consumer (see tests/test_pool.py,
-# tests/test_v3_agent.py, tests/test_v3_api.py). _emit_progress stays here because
-# the v3 tool families below also emit through it.
 from hark.tools import web_search as _web_search_mod  # noqa: E402
 
 _plain = _web_search_mod._plain
@@ -797,12 +762,8 @@ _heal_into_project = _ops_mod._heal_into_project
 _shell_mutating = _ops_mod._shell_mutating
 _act_mutating = _ops_mod._act_mutating
 
-_BROWSER_PROVIDER_ATTR = _browser_dispatch_mod._BROWSER_PROVIDER_ATTR
-_BROWSER_PROVIDER_LOCK = _browser_dispatch_mod._BROWSER_PROVIDER_LOCK
-_BSK_ONLY_BROWSER_ACTIONS = _browser_dispatch_mod._BSK_ONLY_BROWSER_ACTIONS
 _browser_mutating = _browser_dispatch_mod._browser_mutating
-_use_live_bsk = _browser_dispatch_mod._use_live_bsk
-_serialize_browser_provider = _browser_dispatch_mod._serialize_browser_provider
+_serialize_browser = _browser_dispatch_mod._serialize_browser
 _open_instead = _browser_dispatch_mod._open_instead
 
 _parse_forge_params = _forge_dispatch_mod._parse_forge_params
@@ -816,13 +777,9 @@ def v3_shell(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> 
     return _ops_mod.v3_shell(args, context, core_resolver=_core, emit_progress_fn=_emit_progress)
 
 
-def _resolve_browser_provider(web_mod: Any, action: str) -> tuple[Any, Optional[dict[str, str]], bool]:
-    return _browser_dispatch_mod._resolve_browser_provider(web_mod, action, use_live_bsk_fn=_use_live_bsk)
-
-
 def v3_browser(args: dict[str, Any], _context: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     return _browser_dispatch_mod.v3_browser(
-        args, _context, emit_progress_fn=_emit_progress, use_live_bsk_fn=_use_live_bsk,
+        args, _context, emit_progress_fn=_emit_progress,
     )
 
 
@@ -831,7 +788,7 @@ def v3_act(args: dict[str, Any], context: Optional[dict[str, Any]] = None) -> di
         args, context,
         desktop_open_fn=desktop_open, desktop_click_fn=desktop_click,
         media_control_fn=media_control, mouse_guard=MOUSE_GUARD,
-        use_live_bsk_fn=_use_live_bsk, emit_progress_fn=_emit_progress,
+        emit_progress_fn=_emit_progress,
     )
 
 
@@ -874,7 +831,6 @@ def _register_builtin_desktop_tools() -> None:
             "query": {**_S, "description": "Search query or question."},
             "url": {**_S, "description": "Optional URL to read."},
         },
-        required=("query",),
         handler=ask_web,
     ))
     REGISTRY.register(ToolSpec(
@@ -1074,7 +1030,7 @@ def _register_builtin_desktop_tools() -> None:
             "text": {**_S},
             "direction": {**_S, "enum": ["up", "down", "top", "bottom"]},
             "amount": {"type": "INTEGER"},
-            "media_action": {**_S, "enum": ["play", "pause", "toggle", "seek", "next", "previous", "status", "list_tracks", "pick_track", "search_in_tab"]},
+            "media_action": {**_S, "enum": ["play", "pause", "toggle", "seek", "next", "previous", "status", "list_tracks", "pick_track", "search_in_tab", "mute", "unmute", "volume_up", "volume_down"]},
             "seek": {**_S},
             "query": {**_S},
             "index": {"type": "INTEGER"},

@@ -13,7 +13,6 @@ import hark_mcp
 import hark_tools
 from hark.agent import dictate_live
 from hark.core.approvals import ApprovalQueue, ApprovalScopeStore
-from hark.tools.bsk_driver import BskLiveDriver
 from hark.tools.registry import ToolPipeline, ToolRegistry, ToolSpec, _scan_args_for_secrets, derive_scope_key
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,50 +63,11 @@ def test_p4_pcm16_rms_exported_in_all():
     assert "pcm16_rms" in dictate_live.__all__
 
 
-def test_p5_bsk_driver_thread_safe_and_caches_active_url_and_labels():
-    calls = []
-
-    def fake_run(argv, **_kw):
-        calls.append(argv)
-        if "status" in argv:
-            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
-        if "snapshot" in argv or "sync" in argv:
-            return subprocess.CompletedProcess(
-                argv, 0,
-                '{"url":"https://github.com/Stxyu-p/hark","nodes":[{"ref":"@e1","name":"Next page"}]}',
-                "",
-            )
-        return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
-
-    drv = BskLiveDriver(binary="bsk.exe", runner=fake_run)
-    assert drv.available(timeout=0.5) is True
-    snap = drv.snapshot()
-    assert snap["status"] == "snapshot"
-    assert drv.active_tab_url == "https://github.com/Stxyu-p/hark"
-    assert drv.label_for_ref(1) == "Next page"
-
-    # Important #5: switch_tab must update active_tab_url and clear stale _ref_labels
-    drv2 = BskLiveDriver(
-        binary="bsk.exe",
-        runner=lambda argv, **_kw: subprocess.CompletedProcess(
-            argv, 0,
-            '[{"id":"9","scope":"agent","title":"Docs","url":"https://docs.python.org/3/"}]' if ("tab" in argv and "list" in argv) else '{"ok":true}',
-            "",
-        ),
-    )
-    drv2._active_tab_url = "https://old.example.com/"
-    drv2._ref_labels = {1: "Old button"}
-    drv2.switch_tab("Docs")
-    assert drv2.active_tab_url == "https://docs.python.org/3/"
-    assert drv2.label_for_ref(1) == ""
-
-
 def test_p6_derive_scope_key_and_empty_scope_forbids_scope_grant(monkeypatch):
     assert derive_scope_key("files", {"action": "write", "path": "README.md"}) == "files:write:_root_"
     assert derive_scope_key("files", {"action": "write", "path": "hark/core.py"}) == "files:write:hark"
     assert derive_scope_key("browser", {"action": "click", "url": "https://example.com/a"}) == "browser:interact:example.com"
     # Unknown browser host returns empty string (never blanket "active")
-    monkeypatch.setattr("hark.tools.bsk_driver.BSK_DRIVER._active_tab_url", "", raising=False)
     monkeypatch.setattr("hark.tools.browser.SESSION.current_url", lambda: "", raising=False)
     assert derive_scope_key("browser", {"action": "click", "ref": 2}) == ""
 

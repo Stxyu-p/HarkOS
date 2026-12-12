@@ -1,10 +1,7 @@
-"""AUTO (YOLO) approval mode + hybrid browser provider pinning.
+"""AUTO (YOLO) approval mode.
 
 Binary approval gate: confirm mode parks every mutating action; yolo mode
 auto-runs mutating actions without parking and stamps approval_source=auto_yolo.
-Browser hybrid: the live BSK bridge (real Chrome) is used when available,
-otherwise Playwright. The provider is pinned per session; refs never cross
-providers, and BSK-only actions fail closed instead of migrating.
 """
 
 from __future__ import annotations
@@ -12,9 +9,9 @@ from __future__ import annotations
 
 # -- settings -----------------------------------------------------------------
 
-def test_new_settings_default_to_confirm_and_auto_hybrid(core):
+def test_new_settings_default_to_confirm(core):
     assert core.DEFAULT_SETTINGS["approval_mode"] == "confirm"
-    assert core.DEFAULT_SETTINGS["browser_provider"] == "auto"
+    assert "browser_provider" not in core.DEFAULT_SETTINGS
 
 
 def test_settings_enums_clamp_and_reject_bogus_values():
@@ -22,13 +19,13 @@ def test_settings_enums_clamp_and_reject_bogus_values():
 
     cleaned = normalize_settings({"approval_mode": "bogus", "browser_provider": "bogus"})
     assert cleaned["approval_mode"] == "confirm"
-    assert cleaned["browser_provider"] == "auto"
+    assert "browser_provider" not in cleaned
 
     ok = validate_settings_patch(
-        {"approval_mode": "yolo", "browser_provider": "bsk"},
+        {"approval_mode": "yolo"},
         current_settings_fn=lambda: {}, personas_fn=lambda s: {},
     )
-    assert ok == {"approval_mode": "yolo", "browser_provider": "bsk"}
+    assert ok == {"approval_mode": "yolo"}
 
     import pytest
     with pytest.raises(ValueError):
@@ -141,60 +138,6 @@ def test_yolo_browser_click_runs_without_parking(core, monkeypatch):
 
 
 # -- browser provider pinning ---------------------------------------------------
-
-def _provider_session(monkeypatch, live_bsk):
-    """Real BrowserSession + fake live-BSK resolver injected into the dispatch layer."""
-    import hark_tools
-    from hark.tools import browser as web
-    from hark.tools.browser import BrowserSession
-
-    session = BrowserSession()
-    monkeypatch.setattr(web, "SESSION", session)
-    twisted_bsk = {"calls": []}
-
-    class FakeBsk:
-        def open(self, url):
-            twisted_bsk["calls"].append(url)
-            return {"status": "opened", "url": url, "driver": "bsk"}
-
-    live = FakeBsk() if live_bsk else None
-    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: live)
-
-    pw_calls = []
-    monkeypatch.setattr(
-        session, "open",
-        lambda url: pw_calls.append(url) or {"status": "opened", "url": url, "driver": "playwright"},
-    )
-    return hark_tools, session, pw_calls, twisted_bsk["calls"]
-
-
-def test_live_bsk_open_pins_bsk(monkeypatch):
-    hark_tools, session, pw_calls, bsk_calls = _provider_session(monkeypatch, live_bsk=True)
-
-    out = hark_tools.v3_browser({"action": "open", "url": "https://example.com"}, {})
-
-    assert out["driver"] == "bsk"
-    assert bsk_calls == ["https://example.com"] and pw_calls == []
-    assert getattr(session, "_hark_browser_provider") == "bsk"
-
-
-def test_offline_bsk_open_pins_playwright(monkeypatch):
-    hark_tools, session, pw_calls, bsk_calls = _provider_session(monkeypatch, live_bsk=False)
-
-    out = hark_tools.v3_browser({"action": "open", "url": "https://example.com"}, {})
-
-    assert out["driver"] == "playwright"
-    assert pw_calls == ["https://example.com"] and bsk_calls == []
-    assert getattr(session, "_hark_browser_provider") == "playwright"
-
-
-def test_bsk_only_action_fails_closed_without_live_bsk(monkeypatch):
-    hark_tools, session, pw_calls, bsk_calls = _provider_session(monkeypatch, live_bsk=False)
-
-    out = hark_tools.v3_browser({"action": "tabs"}, {})
-
-    assert out.get("code") == "browser_provider_unavailable", out
-    assert not hasattr(session, "_hark_browser_provider")
 
 
 # -- Playwright snapshot find + click ladder -------------------------------------

@@ -211,6 +211,103 @@ def test_browser_snapshot_refs_are_bound_to_captured_nodes():
     assert result["verification"]["dispatched"] is True
 
 
+
+
+def test_playwright_tabs_switch_and_media_without_live_bsk():
+    """Playwright BrowserSession now implements tabs/switch_tab/media_tab
+    natively (same shapes as the BSK driver), so the YouTube flow works
+    with no live BSK bridge."""
+    from hark.tools.browser import BrowserSession
+
+    class Ctx:
+        def __init__(self, pages):
+            self.pages = pages
+
+    class Page:
+        def __init__(self, url, title, media=None):
+            self.url = url
+            self._title = title
+            self._media = media or {}
+            self.visited: list[str] = []
+
+        def title(self):
+            return self._title
+
+        def goto(self, url, wait_until="domcontentloaded", timeout=20000):
+            self.url = url
+            self.visited.append(url)
+
+        def evaluate(self, js):
+            if "'status'" in js or '"status"' in js or "p.action === 'status'" in js:
+                return {
+                    "ok": True, "title": self._title, "paused": False,
+                    "muted": False, "volume": 0.56, "currentTime": 2, "duration": 20,
+                }
+            if "list_tracks" in js:
+                return {
+                    "ok": True,
+                    "tracks": [{"index": 1, "title": "lofi beats to study"}],
+                    "title": self._title,
+                }
+            if "video/audio" in js or "document.querySelector('video" in js:
+                return {
+                    "ok": True, "title": self._title, "paused": False,
+                    "muted": False, "volume": 0.56, "currentTime": 2, "duration": 20,
+                }
+            return {"ok": True}
+
+        def wait_for_selector(self, selector, timeout=5000):
+            return None
+
+    yt = Page("https://www.youtube.com/watch?v=abc", "lofi - YouTube")
+    other = Page("https://example.com/", "Example")
+    session = BrowserSession()
+    session.page = yt
+    session._context = Ctx([yt, other])
+
+    listed = session.tabs()
+    assert listed["driver"] == "playwright" and listed["count"] == 2
+    assert listed["tabs"][0]["active"] is True
+
+    switched = session.switch_tab("example")
+    assert switched["status"] == "switched" and session.page is other
+
+    back = session.switch_tab(listed["tabs"][0]["id"])
+    assert back["status"] == "switched" and session.page is yt
+
+    ambiguous = session.switch_tab("o")
+    assert "ambiguous" in (ambiguous.get("error") or "")
+
+    tracks = session.media_tab("list_tracks", site="youtube")
+    assert tracks["ok"] is True and tracks["tracks"][0]["index"] == 1
+
+    down = session.media_tab("volume_down", site="youtube")
+    assert down["ok"] is True and down["driver"] == "playwright"
+
+    status = session.media_tab("status", site="youtube")
+    assert status["paused"] is False
+
+
+def test_playwright_media_search_opens_results_when_no_media_page():
+    from hark.tools.browser import BrowserSession
+
+    class Page:
+        url = "https://example.com/"
+
+        def title(self):
+            return "Example"
+
+        def goto(self, url, wait_until="domcontentloaded", timeout=20000):
+            self.url = url
+
+    session = BrowserSession()
+    session.page = Page()
+    session._context = None
+
+    res = session.media_tab("search_in_tab", query="lofi beats", site="youtube")
+    assert res["ok"] is True and "youtube.com/results" in res["url"]
+
+
 def test_browser_requires_a_fresh_snapshot_after_an_action():
     from hark.tools.browser import BrowserSession
 
@@ -360,7 +457,6 @@ def test_browser_tool_returns_non_retryable_unknown_outcome_for_playwright_click
     session = BrowserSession()
     session.page = Page()
     monkeypatch.setattr(web, "SESSION", session)
-    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: None)
 
     assert hark_tools.v3_browser({"action": "snapshot"})["status"] == "snapshot"
     result = hark_tools.v3_browser({"action": "click", "ref": 0})
@@ -527,7 +623,6 @@ def test_browser_tool_reports_stale_playwright_ref_as_pre_dispatch_rejection(mon
     session = BrowserSession()
     session.page = Page()
     monkeypatch.setattr(web, "SESSION", session)
-    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: None)
 
     result = hark_tools.v3_browser({"action": "click", "ref": 0})
 

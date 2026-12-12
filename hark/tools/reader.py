@@ -1,16 +1,10 @@
-"""Reader + web-fetch internals for hark tools.
+"""Reader and web-fetch internals for hark tools.
 
-Extracted mechanically from ``hark_tools.py`` (reader/fetch cluster,
-lines 543-879 at rev b9160da) — pure code motion, no logic change.
-The public facade stays in ``hark_tools`` (``read_aloud``, ``ask_web``,
-``_register_builtin_desktop_tools``); this module owns the pure fetch /
-parse / bookmark layer. ``_core`` is passed in as ``core_resolver`` so
-callers resolve the live core module at call time (the previous
-module-global ``_core()`` lookup moved with the code).
-
-Note: ``_READER_STATE`` / ``_READER_LOCK`` here are the single shared
-instance also re-exported by ``hark_tools`` — ``read_aloud`` mutates
-``hark_tools._READER_STATE``, which is this same dict object.
+Owns the pure fetch, parse, and bookmark layer behind ``read_aloud``
+and ``ask_web``. Callers pass ``_core`` as ``core_resolver`` so the live
+core module is resolved at call time. ``_READER_STATE`` and
+``_READER_LOCK`` are the shared instances also re-exported by
+``hark_tools``.
 """
 
 from __future__ import annotations
@@ -32,7 +26,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Optional
 
-from hark.tools.bsk_driver import normalize_http_url
+from hark.tools.browser import normalize_http_url
 
 
 def _normalize_http_url(raw: str) -> str:
@@ -226,11 +220,21 @@ class _PinnedHTTPHandler(urllib.request.HTTPHandler):
 
 
 
+def _default_tls_context() -> ssl.SSLContext:
+    """Return a verified TLS context, loading the certifi CA bundle when available."""
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
     handler_order = 490
 
     def __init__(self, pins):
-        super().__init__(context=ssl.create_default_context())
+        super().__init__(context=_default_tls_context())
         self._pins = pins
 
     def https_open(self, req):
@@ -238,7 +242,7 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
             parsed = urllib.parse.urlsplit("//" + host)
             key = ((parsed.hostname or "").lower(), parsed.port or 443)
             return _PinnedHTTPSConnection(host, pinned_ip=self._pins[key], **kwargs)
-        return self.do_open(connection, req, context=self._context, check_hostname=self._check_hostname)
+        return self.do_open(connection, req, context=self._context)
 
 
 
