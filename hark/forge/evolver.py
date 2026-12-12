@@ -27,6 +27,9 @@ ALLOWED_ROUTINE_TOOLS: frozenset[str] = frozenset({
     "set_timer", "recall_memory", "remember", "shell", "local_mcp",
 })
 
+FORGE_READ_ONLY_ACTIONS: frozenset[str] = frozenset({"list", "show", "health"})
+MAX_FORGE_DEPTH = 2
+
 BANNED_MODELS: frozenset[str] = frozenset({"gemma-4-31b-it"})
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 
@@ -61,12 +64,16 @@ def render_routine_steps(steps: list[dict[str, Any]], params: dict[str, Any] | N
         if not isinstance(step, dict):
             return [], f"Step {idx + 1} must be an object."
         tool = str(step.get("tool") or "").strip()
-        if tool not in ALLOWED_ROUTINE_TOOLS:
-            return [], f"Tool '{tool}' is not allowed inside Forge routines."
         raw_args = step.get("args") if isinstance(step.get("args"), dict) else {}
         args = _subst_value(raw_args, p)
         if not isinstance(args, dict):
             args = {}
+        if tool == "forge":
+            f_action = str(args.get("action") or "list").strip().lower()
+            if f_action not in FORGE_READ_ONLY_ACTIONS and f_action != "run":
+                return [], f"Step {idx + 1}: forge action '{f_action}' is not allowed inside Forge routines. Only read-only actions and run are allowed."
+        elif tool not in ALLOWED_ROUTINE_TOOLS:
+            return [], f"Tool '{tool}' is not allowed inside Forge routines."
         secret_err = _scan_args_for_secrets(args, secret_block_reason)
         if secret_err:
             return [], f"Step {idx + 1} blocked by secret guard: {secret_err}"
@@ -140,6 +147,7 @@ def execute_routine(
     mutating_fn: Callable[[str, dict[str, Any]], bool],
     outer_approved_mutating: bool = False,
     approval_source: str = "",
+    context: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Execute routine steps sequentially with strict non-escalating approval propagation."""
     spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
@@ -147,11 +155,37 @@ def execute_routine(
     if err:
         return {"ok": False, "error": err}
 
+    ctx = context if isinstance(context, dict) else {}
+    caller_depth = int(ctx.get("_forge_depth") or 0)
+    self_id = str(item.get("id") or "").strip().lower()
+    for idx, step in enumerate(rendered, start=1):
+        if step["tool"] == "forge":
+            f_action = str(step["args"].get("action") or "list").strip().lower()
+            if f_action == "run":
+                target = str(step["args"].get("id") or step["args"].get("query") or "").strip().lower()
+                if target and target == self_id:
+                    return {
+                        "ok": False, "status": "error",
+                        "error": f"Step {idx} blocked: a routine cannot run itself.",
+                        "completed_steps": [],
+                    }
+                if caller_depth >= MAX_FORGE_DEPTH:
+                    return {
+                        "ok": False, "status": "error",
+                        "error": f"Step {idx} blocked: Forge routines nest at most {MAX_FORGE_DEPTH} levels deep.",
+                        "completed_steps": [],
+                    }
+
     results: list[dict[str, Any]] = []
     for idx, step in enumerate(rendered, start=1):
         step_mutating = bool(mutating_fn(step["tool"], step["args"]))
         # NEVER escalate: a mutating step runs only when the outer call was approved.
         step_ctx: dict[str, Any] = {}
+        if ctx.get("forge_store") is not None:
+            step_ctx["forge_store"] = ctx["forge_store"]
+        if step["tool"] == "forge":
+            step_ctx["_forge_depth"] = caller_depth + 1
+            step_ctx["_forge_parent"] = self_id
         if step_mutating and outer_approved_mutating:
             step_ctx["approved"] = True
             step_ctx["approval_source"] = approval_source or "ui_click"

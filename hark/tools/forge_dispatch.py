@@ -8,6 +8,11 @@ import time
 from typing import Any, Callable, Optional
 
 
+_KNOWN_FORGE_ACTIONS = frozenset({
+    "run", "list", "show", "create", "update", "merge", "prune", "rollback", "health", "watch_start", "watch_stop",
+})
+
+
 def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
     return None
 
@@ -31,7 +36,15 @@ def _parse_forge_params(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _step_tool_mutating(tool_name: str, step_args: dict[str, Any], *, registry: Any = None) -> bool:
+def _forge_step_ctx(base: dict[str, Any] | None, tool_name: str, _step_args: dict[str, Any]) -> dict[str, Any]:
+    ctx = dict(base) if isinstance(base, dict) else {}
+    if tool_name == "forge":
+        ctx["_forge_depth"] = int(ctx.get("_forge_depth") or 0) + 1
+        ctx.setdefault("_forge_parent", "routine")
+    return ctx
+
+
+def _step_tool_mutating(tool_name: str, step_args: dict[str, Any], *, registry: Any = None, ctx: Optional[dict[str, Any]] = None) -> bool:
     if tool_name == "files":
         act = str(step_args.get("action") or "list").strip().lower()
         if act in ("write", "edit", "create", "append", "undo"):
@@ -43,23 +56,27 @@ def _step_tool_mutating(tool_name: str, step_args: dict[str, Any], *, registry: 
         return True
     if callable(spec.mutating):
         try:
-            return bool(spec.mutating(step_args, {}))
+            return bool(spec.mutating(step_args, ctx if isinstance(ctx, dict) else {}))
         except Exception:
             return True
     return bool(spec.mutating)
 
 
 def _forge_mutating(args: dict[str, Any], _ctx: dict[str, Any], *, registry: Any = None) -> bool:
-    from hark.forge.evolver import compute_routine_mutating
+    from hark.forge.evolver import MAX_FORGE_DEPTH, compute_routine_mutating
     from hark.forge.router import resolve_forge_item
     from hark.forge.store import FORGE_STORE
 
     reg = _resolve_registry(registry)
-    mut_lookup = lambda tn, sa: _step_tool_mutating(tn, sa, registry=reg)
+    mut_lookup = lambda tn, sa: _step_tool_mutating(tn, sa, registry=reg, ctx=_forge_step_ctx(_ctx, tn, sa))
     store = (_ctx or {}).get("forge_store") or FORGE_STORE
     action = str(args.get("action") or "list").strip().lower()
+    if action not in _KNOWN_FORGE_ACTIONS:
+        return False
     if action in ("list", "show", "health", "watch_start", "watch_stop"):
         return False
+    if int((_ctx or {}).get("_forge_depth") or 0) >= MAX_FORGE_DEPTH and (_ctx or {}).get("_forge_parent"):
+        return True
     params = _parse_forge_params(args.get("params"))
     item_id = str(args.get("id") or params.get("id") or "").strip().lower()
     existing = store.get_item(item_id) if item_id else None
@@ -143,7 +160,7 @@ def v3_forge(
     core = core_resolver() if callable(core_resolver) else sys.modules.get("hark_core")
     emit = emit_progress_fn if callable(emit_progress_fn) else _noop_emit
     reg = _resolve_registry(registry)
-    mut_lookup = lambda tn, sa: _step_tool_mutating(tn, sa, registry=reg)
+    mut_lookup = lambda tn, sa: _step_tool_mutating(tn, sa, registry=reg, ctx=_forge_step_ctx(ctx, tn, sa))
 
     ctx = context if isinstance(context, dict) else {}
     store = ctx.get("forge_store") or FORGE_STORE
@@ -227,6 +244,7 @@ def v3_forge(
                 mutating_fn=mut_lookup,
                 outer_approved_mutating=outer_mutating,
                 approval_source=approval_src,
+                context=ctx,
             )
             elapsed = round((time.monotonic() - t0) * 1000.0, 1)
             if out.get("status") != "needs_approval":

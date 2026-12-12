@@ -522,6 +522,7 @@ class MissionRunner:
                 if not tool_calls:
                     self._set_state(rec, MissionState.VERIFYING, bus, "Verifying result", pct=90)
                     rec.result = text
+                    verifier_note = ""
                     if verifier is not None:
                         ok, note = verifier(rec)
                         if rec._cancel_flag:
@@ -529,11 +530,12 @@ class MissionRunner:
                         if not ok:
                             rec.error = note or "Verification failed"
                             return self._set_state(rec, MissionState.FAILED, bus, rec.error, pct=100)
+                        verifier_note = str(note or "")
                     unresolved_actions = [
                         item for item in rec.tool_invocations
                         if item.get("outcome") in {"unknown", "command_completed_unverified"}
                     ]
-                    if unresolved_actions and verifier is None:
+                    if unresolved_actions and not verifier_note.strip():
                         rec.error = (
                             f"Mission cannot be marked done: {len(unresolved_actions)} browser action "
                             "outcome(s) remain unverified. An independent mission postcondition verifier "

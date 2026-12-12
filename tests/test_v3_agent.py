@@ -26,6 +26,60 @@ from hark.agent.runner import _call_tool
 from hark.core.approvals import ApprovalQueue
 
 
+def test_mission_cannot_claim_done_on_bare_ok_from_mutating_shell(tmp_path: Path):
+    """Regression: a handler returning only {'ok': True} to a mutating shell call
+    must not let the mission report completion (it previously ended DONE with
+    verification_status=not_provided)."""
+    import hark_core
+
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages, system=""):
+        if not any(m.get("role") == "tool" for m in messages):
+            return {"text": "renaming", "tool_calls": [
+                {"name": "shell", "args": {"command": "Rename-Item a b"}}]}
+        return {"text": "Done — renamed.", "tool_calls": []}
+
+    mid = runner.start_mission("rename the item", brain, lambda name, args: {"ok": True},
+                               verifier=hark_core._mission_verifier)
+    rec = runner.wait(mid, timeout=5.0)
+
+    assert rec is not None and rec.state == MissionState.FAILED
+    assert "could not be verified" in rec.error
+
+
+def test_mission_cannot_hide_unverified_browser_action_behind_a_clean_read(tmp_path: Path):
+    """Regression: an unverified browser click followed by a clean read must
+    still fail — the verifier used to inspect only the last step."""
+    import hark_core
+
+    runner = MissionRunner(snapshot_root=tmp_path / "snaps")
+
+    def brain(messages, system=""):
+        tool_messages = [m for m in messages if m.get("role") == "tool"]
+        if len(tool_messages) == 0:
+            return {"text": "click save", "tool_calls": [
+                {"name": "browser", "args": {"action": "click", "ref": 1}}]}
+        if len(tool_messages) == 1:
+            return {"text": "inspect page", "tool_calls": [
+                {"name": "browser", "args": {"action": "read"}}]}
+        return {"text": "Saved successfully.", "tool_calls": []}
+
+    def tool(name, args):
+        if args.get("action") == "click":
+            return {"status": "clicked", "outcome": "command_completed_unverified",
+                    "verification": {"command_completed": True, "effect_confirmed": False}}
+        return {"text": "page shows a form",
+                "verification": {"ok": True, "effect_confirmed": True}}
+
+    mid = runner.start_mission("save in browser", brain, tool,
+                               verifier=hark_core._mission_verifier)
+    rec = runner.wait(mid, timeout=5.0)
+
+    assert rec is not None and rec.state == MissionState.FAILED
+    assert "could not be verified" in rec.error
+
+
 def test_approved_tool_dispatch_forwards_source_without_retrying_internal_typeerror():
     calls = []
 
@@ -1196,7 +1250,6 @@ def test_mission_browser_read_then_url_fetch_reaches_agent_with_sources(tmp_path
     session = BrowserSession()
     session.page = Page()
     monkeypatch.setattr(web, "SESSION", session)
-    monkeypatch.setattr(hark_tools, "_use_live_bsk", lambda _web: None)
     monkeypatch.setattr(hark_tools, "_core", lambda: Core())
     monkeypatch.setattr(
         hark_tools, "_fetch_url_text",

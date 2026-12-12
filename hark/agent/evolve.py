@@ -198,13 +198,10 @@ class EvolutionEngine:
                 return dict(entry, deduplicated=False)
 
             stored_fp = str(first.get("fingerprint") or fingerprint)
-            # doing so double-counts after every merge.
-            per_alias: dict[str, int] = {a: 0 for a in aliases}
-            for row in rows:
-                row_fp = str(row.get("fingerprint") or "")
-                if row_fp in per_alias:
-                    per_alias[row_fp] += 1
-            prior_total = sum(per_alias.values())
+            prior_total = sum(
+                1 for row in rows
+                if str(row.get("fingerprint") or "") == stored_fp
+            )
             if not prior_total:
                 prior_total = int(first.get("count") or 1)
             count = prior_total + 1
@@ -217,12 +214,15 @@ class EvolutionEngine:
             }
 
     def list_incidents(self, limit: int = 50, tool: Optional[str] = None) -> list[dict[str, Any]]:
-        """Return legacy incidents plus automatically captured incidents grouped by fingerprint."""
+        """Return legacy incidents plus automatically captured incidents grouped by fingerprint.
+
+        Counts are physical row counts per canonical fingerprint; stored
+        per-row totals from merged aliases are never summed.
+        """
         with self._lock:
             rows = _read_jsonl(self.incidents_path)
         legacy: list[dict[str, Any]] = []
         grouped: dict[str, dict[str, Any]] = {}
-        # totals and must never be summed (that double-counts merges).
         event_counts: dict[str, int] = {}
         last_seen_by_key: dict[str, str] = {}
         for row in rows:

@@ -71,7 +71,7 @@ def test_forge_create_from_instruction_rejects_invalid_draft(tmp_path):
     store = _store(tmp_path)
     # Routine calling a forbidden tool must still die at verify-before-activate,
     # even when the draft came from the brain.
-    brain = _FakeBrain(_valid_routine_json(spec={"steps": [{"tool": "forge", "args": {}}]}))
+    brain = _FakeBrain(_valid_routine_json(spec={"steps": [{"tool": "self_inspect", "args": {}}]}))
     out = hark_tools.v3_forge(
         {"action": "create", "kind": "routine", "instruction": "bad routine"},
         {"forge_store": store, "forge_brain": brain},

@@ -868,11 +868,38 @@ def _mission_verifier(rec: Any) -> tuple[bool, str]:
                        "Report what failed instead of saying it is finished.")
     if steps and steps[-1].get("error"):
         return False, f"The last action failed: {steps[-1]['error']}. Say so instead of reporting success."
-    last = steps[-1].get("output") if steps else None
-    check = last.get("verification") if isinstance(last, dict) else None
-    if isinstance(check, dict) and check.get("ok") is False:
-        return False, ("The action reported success but its result could not be verified: "
-                       f"{check.get('error') or 'postcondition failed'}. Say so instead of reporting success.")
+
+    def _is_mutating(step: dict[str, Any]) -> bool:
+        # Runner-recorded steps always carry args; minimal records without
+        # args expose no callable surface to classify (legacy unit stubs).
+        if not isinstance(step.get("args"), dict):
+            return False
+        try:
+            spec = _tools().REGISTRY.get(str(step.get("tool") or ""))
+            return bool(spec and spec.resolve_mutating(dict(step.get("args") or {}), {"mission": True}))
+        except Exception:
+            return False
+
+    for step in steps:
+        if not isinstance(step, dict) or step.get("error"):
+            continue
+        out = step.get("output") if isinstance(step.get("output"), dict) else None
+        check = out.get("verification") if out and isinstance(out.get("verification"), dict) else None
+        if check and check.get("ok") is False:
+            return False, (f"The action '{step.get('tool')}' reported success but its result could not be verified: "
+                           f"{check.get('error') or 'postcondition failed'}. Say so instead of reporting success.")
+        if out and out.get("outcome") in {"unknown", "command_completed_unverified"}:
+            return False, (f"The action '{step.get('tool')}' completed but its effect could not be verified "
+                           f"(outcome={out.get('outcome')}). Say so instead of reporting success.")
+        if check and check.get("effect_confirmed") is False and check.get("command_completed") is True:
+            return False, (f"The action '{step.get('tool')}' completed but its effect could not be verified. "
+                           "Say so instead of reporting success.")
+        if _is_mutating(step):
+            passed = bool(check) and (check.get("effect_confirmed") is True
+                                      or (check.get("ok") is True and check.get("effect_confirmed") is not False))
+            if not passed:
+                return False, (f"The mutating action '{step.get('tool')}' has no passed postcondition verification, "
+                               "so its effect could not be verified. Say so instead of reporting success.")
     if not str(getattr(rec, "result", "") or "").strip():
         return False, "The mission ended without a written result, so the user cannot tell what happened."
     return True, ""

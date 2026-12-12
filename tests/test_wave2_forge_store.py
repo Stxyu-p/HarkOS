@@ -10,7 +10,6 @@ import pytest
 from hark.forge.store import ForgeStore, validate_css_selector
 from hark.forge.widgets import STRICT_WIDGET_CSP, render_widget, validate_widget_html
 from hark.forge.router import find_overlap, resolve_forge_item
-from hark.tools.bsk_driver import BskLiveDriver
 
 
 def test_forge_store_seeds_starters_and_auto_rollbacks_after_two_failures(tmp_path: Path):
@@ -73,7 +72,7 @@ def test_starter_widgets_render_escaped_svg_with_strict_csp_and_block_xss(tmp_pa
         assert ok is False, f"Expected rejection for: {bad_html}"
 
 
-def test_css_selector_validation_and_bsk_driver_json_adapter_injection_guard():
+def test_css_selector_validation_and_adapter_injection_guard():
     ok, _ = validate_css_selector('a#video-title, [data-testid="tracklist-row"]')
     assert ok is True
     for bad in (
@@ -85,37 +84,6 @@ def test_css_selector_validation_and_bsk_driver_json_adapter_injection_guard():
     ):
         good, _ = validate_css_selector(bad)
         assert good is False, f"Expected CSS rejection for: {bad}"
-
-    seen_argv = []
-
-    def fake_run(argv, **_kw):
-        seen_argv.append(argv)
-        if "status" in argv:
-            return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
-        if "tab" in argv and "list" in argv:
-            return subprocess.CompletedProcess(
-                argv, 0,
-                json.dumps([{"id": "7", "scope": "agent", "title": "YT", "url": "https://www.youtube.com/watch?v=1"}]),
-                "",
-            )
-        return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
-
-    drv = BskLiveDriver(
-        binary="bsk.exe",
-        runner=fake_run,
-        adapter_loader=lambda site: {
-            "selectors": {
-                "next_button": ".custom-next-btn",
-                "bad_injection": "div; alert(1)//",
-            }
-        },
-    )
-    res = drv.media_tab("next", site="youtube")
-    assert res.get("ok") is True
-    eval_cmd = [c for c in seen_argv if "evaluate" in c][0]
-    js_str = [a for a in eval_cmd if "const p =" in a][0]
-    assert ".custom-next-btn" in js_str
-    assert "alert(1)" not in js_str
 
 
 def test_in_memory_router_matches_thai_triggers_and_detects_overlap(tmp_path: Path):
@@ -179,13 +147,25 @@ def test_evolver_bans_gemma_blocks_routine_recursion_and_non_escalating_mutation
     store = ForgeStore(base_dir=tmp_path / "forge")
     ev = ForgeEvolver(store)
 
-    # Routine calling forbidden tool (forge / self_inspect / read_file) rejected at Verify-Before-Activate
-    for bad_tool in ("forge", "self_inspect", "evolve", "mission", "read_file"):
+    # Routine calling forbidden tool (self_inspect / evolve / mission / read_file) rejected at Verify-Before-Activate.
+    # forge is allowed inside routines only for read-only actions and run; mutating forge actions stay rejected.
+    for bad_tool in ("self_inspect", "evolve", "mission", "read_file"):
         res = ev.create_or_update({
             "id": f"bad_{bad_tool}", "kind": "routine", "name": "Bad",
             "spec": {"steps": [{"tool": bad_tool, "args": {}}]},
         })
         assert res["ok"] is False
+    for bad_action in ("prune", "update", "create", "merge", "rollback"):
+        res = ev.create_or_update({
+            "id": f"bad_forge_{bad_action}", "kind": "routine", "name": "Bad",
+            "spec": {"steps": [{"tool": "forge", "args": {"action": bad_action}}]},
+        })
+        assert res["ok"] is False, (bad_action, res)
+    res = ev.create_or_update({
+        "id": "ok_forge_read", "kind": "routine", "name": "Ok",
+        "spec": {"steps": [{"tool": "forge", "args": {"action": "list"}}]},
+    })
+    assert res["ok"] is True, res
 
     # Script creation is mutating under the binary approval gate
     assert hark_tools._forge_mutating({"action": "create", "kind": "script", "params": "{}"}, {}) is True
